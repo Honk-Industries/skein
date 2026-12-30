@@ -68,8 +68,8 @@ impl Home {
     fn thread(&self, name: &str) -> PathBuf {
         self.0.join(".local/state/skein/threads/look").join(name)
     }
-    /// The only route is metered, at an address that can't exist: any attempt to send a request fails with a
-    /// DNS error.
+    /// The only route is metered at an address that cannot exist, so any attempt to send a request
+    /// fails with a DNS error.
     fn paid(&self) {
         let key = self.0.join("key");
         fs::write(&key, "sk-planted-key").unwrap();
@@ -100,8 +100,8 @@ impl Drop for Home {
     }
 }
 
-/// Skein never waits for a thread that is in use. Programs started by other tests briefly hold copies of all
-/// open locks, so these tests have to wait.
+/// Skein never waits for a thread that is in use. Programs started by other tests briefly hold
+/// copies of every open lock, so these tests must retry for a short time.
 fn unlocked<T>(mut act: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     let began = std::time::Instant::now();
     loop {
@@ -224,7 +224,8 @@ fn model_text_cannot_imitate_skein_output() {
     );
 }
 
-/// The command suggested at the end of an error, as arguments of `skein`. The test runs it unchanged.
+/// The command suggested at the end of an error, as arguments of `skein`. The test runs it
+/// unchanged.
 fn advice(o: &Output) -> Vec<String> {
     let err = text(&o.stderr);
     let last = err.lines().last().unwrap();
@@ -258,7 +259,7 @@ fn unknown_options_are_never_sent_as_a_question() {
             "{typo}: {o:?}"
         );
     }
-    // This is parsed as `-h` and `-e lp`, and still displays the help.
+    // `-help` parses as `-h` and `-e lp`, and still displays the help.
     let o = home.skein(&["ask", "-help"]);
     assert!(
         o.status.success() && text(&o.stdout).starts_with("usage: skein ask"),
@@ -316,7 +317,8 @@ fn help_has_no_side_effects() {
         }
     }
     assert_eq!(home.skein(&["--help"]).stdout, home.skein(&["-h"]).stdout);
-    // getopt conventions: combined options, attached values, missing values and repeated options.
+    // These cases follow getopt conventions: combined options, attached values, missing values and
+    // repeated options.
     for (args, why) in [
         (
             &["ask", "-n", "-resend", "q"][..],
@@ -395,7 +397,8 @@ fn thread_name_comes_from_the_question_or_the_user() {
         "skein: thread mine already exists; try: skein show mine\n"
     );
     let sent = seen.lock().unwrap().len();
-    // Asking the same question with the same thread name is a user error, not a retry by the application.
+    // Asking the same question with the same thread name is a user error, not a retry by the
+    // application.
     assert_eq!(
         home.skein(&["ask", "-n", "mine", "q"]).status.code(),
         Some(2)
@@ -445,7 +448,7 @@ fn commands_suggested_after_a_failure_work() {
     assert_eq!(text(&home.go(&home.way()).stdout), "fine\n");
     assert_eq!(seen.lock().unwrap().len(), sent + 1);
 
-    // Damage in the middle can't be repaired. The thread can only be read.
+    // Damage in the middle cannot be repaired. The thread can only be read.
     let whole = fs::read_to_string(&file).unwrap();
     fs::write(&file, whole.replacen("fine", "fake", 1)).unwrap();
     for args in [&["reply", "hello", "more"][..], &["retry", "hello"]] {
@@ -457,7 +460,8 @@ fn commands_suggested_after_a_failure_work() {
     }
     fs::write(&file, whole).unwrap();
 
-    // Rejected before anything was recorded: no empty thread is created, and no command is suggested.
+    // Rejected before anything was recorded: no empty thread is created, and no command is
+    // suggested.
     let before = home.threads().len();
     home.write(
         "routes/mock.json",
@@ -548,7 +552,8 @@ fn resource_usage_is_shown_to_the_user_but_not_the_model() {
     );
 }
 
-/// In a real run, a model claimed to have read every line of a file although the output had been truncated.
+/// In a real run, a model claimed to have read every line of a file although the output had been
+/// truncated.
 #[test]
 #[cfg(target_os = "macos")]
 fn output_the_model_did_not_see_is_counted_for_both() {
@@ -593,7 +598,7 @@ fn output_the_model_did_not_see_is_counted_for_both() {
         )),
         "{notes}"
     );
-    // A command can't forge this message.
+    // A command cannot forge this message.
     assert_eq!(result(3)["omitted_bytes"], Value::Null);
     assert!(
         !text(&short.stderr).contains("output truncated"),
@@ -826,7 +831,8 @@ fn role_allows_only_its_routes_and_resolves_its_directory() {
     assert!(load(None)
         .unwrap_err()
         .contains("line 1: unknown setting \"wibble\"; see skein(1) for the valid names"));
-    // A single typing error: the message suggests the intended setting instead of listing all of them.
+    // A single typing error: the message suggests the intended setting instead of listing all of
+    // them.
     home.write("roles/look.json", &json!({"routes": ["near"]}));
     for (text, why) in [
         (
@@ -934,7 +940,8 @@ fn outdated_thread_copy_is_rejected_but_can_be_forked() {
     assert_ne!(id(&new), id(&name));
 }
 
-/// Two routes to one address: `mock`, and `dear`, which has a provider, a price and a small context.
+/// Two routes to one address: `mock`, and `dear`, which has a provider, a price and a small
+/// context.
 fn two_routes(home: &Home, url: &str, checked: &str) {
     home.write(
         "routes/dear.json",
@@ -1027,7 +1034,7 @@ fn selected_route_persists_in_the_thread() {
         );
     }
 
-    // Changed defaults and files: a thread keeps its settings or reports why it can't.
+    // Changed defaults and files: a thread keeps its settings or reports why it cannot continue.
     home.write("roles/look.json", &json!({"routes": ["dear", "mock"]}));
     assert!(home
         .skein(&["ask", "-n", "y", "-m", "mock", "one"])
@@ -1054,7 +1061,7 @@ fn selected_route_persists_in_the_thread() {
     );
 }
 
-/// Three routes to one address with different effort levels. `bare` doesn't list any.
+/// Three routes to one address with different effort levels. `bare` lists no effort levels.
 fn levels(home: &Home, url: &str) {
     let route = |efforts: Value, own: Value| {
         json!({"base_url": url, "model": "mock", "billing": "metered", "provider_only": ["acme"],
@@ -1093,7 +1100,7 @@ fn pinned_effort_is_never_substituted() {
         "* default  low\n  low\n  high\n  xhigh\n"
     );
 
-    // Without a pinned effort, the one of the route applies and isn't described as pinned.
+    // Without a pinned effort, the effort of the route applies and is not described as pinned.
     let (_, _, err) = run(&["ask", "-n", "x", "one"]);
     assert!(err.contains(" · effort low · ") && last() == "low", "{err}");
     let before = home.records("x");
@@ -1116,7 +1123,7 @@ fn pinned_effort_is_never_substituted() {
         "{err}"
     );
 
-    // `slim` doesn't support it. OpenRouter would silently use `high`; Skein sends nothing.
+    // `slim` does not support it. OpenRouter would silently use `high`; Skein sends nothing.
     let (count, before) = (sent(), home.records("x"));
     let why = "route \"slim\" supports effort low, high, not \"xhigh\"";
     for args in [
@@ -1159,7 +1166,7 @@ fn pinned_effort_is_never_substituted() {
     assert!(reply(&[]).2.contains(" · effort high, pinned · ") && last() == "high");
     assert_eq!(run(&["model", "x", "wide"]).0, 0);
     assert!(reply(&[]).2.contains(" · effort high, pinned · ") && last() == "high");
-    // Changed defaults don't affect a thread with a pinned effort.
+    // Changed defaults do not affect a thread with a pinned effort.
     let mut wide: Value =
         serde_json::from_slice(&fs::read(home.config().join("routes/wide.json")).unwrap()).unwrap();
     wide["reasoning_effort"] = json!("xhigh");
@@ -1184,7 +1191,8 @@ fn pinned_effort_is_never_substituted() {
     assert_eq!(reply(&["-m", "wide", "-e", "low"]).0, 0);
     assert_eq!(run(&["fork", "x"]).0, 0);
     assert!(run(&["effort", "x-2"]).1.contains("* low  pinned"));
-    // The route no longer supports it: this is reported, nothing is sent, and the pin can be removed.
+    // The route no longer supports it: this is reported, nothing is sent, and the pin can be
+    // removed.
     wide["efforts"] = json!([]);
     wide.as_object_mut().unwrap().remove("reasoning_effort");
     home.write("routes/wide.json", &wide);
@@ -1347,7 +1355,7 @@ fn settings_facts_and_results_are_reported_separately() {
         "a price change must be reported before the request: {err}"
     );
     assert!(!reply(&[]).1.contains("price has changed"));
-    // Recorded results don't change.
+    // Recorded results do not change.
     let paid: Vec<String> = journal::read(&home.thread("x"))
         .unwrap()
         .0
@@ -1429,7 +1437,7 @@ fn thread_without_recorded_settings_can_continue() {
     let route = json!({"base_url": url, "model": "mock", "billing": "local", "max_tokens": 50});
     home.write("routes/mock.json", &route);
     assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
-    // As written by an older version.
+    // An older version wrote these records without the settings.
     let mut records = journal::read(&home.thread("x")).unwrap().0.records;
     for r in &mut records {
         if let Record::Terms(t) = r {
@@ -1590,8 +1598,8 @@ fn full_context_is_reported_but_not_shortened_automatically() {
         4,
         "the whole history must be sent"
     );
-    // For a different model, the measured size is only an estimate. Without a known context size, no
-    // percentage is given.
+    // For a different model, the measured size is only an estimate. Without a known context size,
+    // no percentage is given.
     home.skein(&["model", "x", "mock"]);
     let err = ask(&["reply", "x", "hi"]);
     assert!(
@@ -1696,7 +1704,8 @@ fn cost_report_groups_by_day_and_model_without_mixing_billing_types() {
                 json!({"status": "verified_zero", "reason": "local"}),
             ),
             {
-                // Interrupted. A local proxy may have forwarded it to a paid provider.
+                // The request was interrupted. A local proxy may have forwarded it to a paid
+                // provider.
                 let mut r = sent(day, "i", "chat", "here");
                 r["effect"]["billing"] = json!("local");
                 r
@@ -1921,7 +1930,7 @@ fn spending_threshold_uses_an_estimate_and_reports_unknown_costs() {
     assert!(spend(vec![(Chat, paid("5.00"))])
         .may_send_request(&stop, true)
         .is_err());
-    // Requests on a subscription don't cost money, whether answered or not.
+    // Requests on a subscription cost no money, whether answered or not.
     let s = spend(vec![
         (Responses, Some(BillingOutcome::NotMetered)),
         (Responses, None),
@@ -1957,7 +1966,7 @@ fn unsent_request_costs_nothing_and_can_be_retried() {
         );
     }
 
-    // No server is listening, or it doesn't support TLS.
+    // No server is listening, or the server does not support TLS.
     let closed = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -2009,7 +2018,8 @@ fn unknown_cost_error_names_the_option_to_continue() {
         },
     );
 
-    // Without the option, the request is rejected, and the error names the option. The message is kept.
+    // Without the option, the request is rejected, and the error names the option. The message is
+    // kept.
     let refused = home.skein(&["reply", &name, "more"]);
     assert!(
         refused.status.code() == Some(1)
@@ -2058,7 +2068,7 @@ fn unknown_cost_error_names_the_option_to_continue() {
         refused.status.code() == Some(1) && err.contains("stop line $5") && !err.contains("try:"),
         "{err}"
     );
-    // This depends on the cost, not on the wording of the recorded reason.
+    // The suggestion depends on the cost, not on the wording of the recorded reason.
     let limit = |detail: &str| {
         let mut j = unlocked(|| Journal::open_existing(&home.thread(&name), Some("look"))).unwrap();
         j.append(Record::End {
@@ -2077,7 +2087,8 @@ fn unknown_cost_error_names_the_option_to_continue() {
     assert_eq!(home.way(), ["retry", "hello"]);
 }
 
-/// The stop line applies to metered routes only, so it doesn't prevent a thread from continuing on another one.
+/// The stop line applies to metered routes only, so it does not prevent a thread from continuing on
+/// an unmetered route.
 #[test]
 fn unmetered_route_can_continue_after_the_stop_line() {
     let (url, _) = serve(vec![json!({"error": "busy"})]);
@@ -2330,7 +2341,7 @@ fn engine_rejects_an_outdated_copy_instead_of_resending() {
     let r = Runs::new(3);
     let thread = r.home.0.join("thread");
     r.run(&thread, &["--prompt", "do it once"]).unwrap();
-    // As in a backup: it contains the message, but not the resulting request.
+    // The copy resembles a backup: it contains the message but not the resulting request.
     let old = r.copy(&thread, "old");
     let whole = fs::read(old.join(journal::FILE)).unwrap();
     let cut = whole.windows(8).position(|w| w == b"HJNL2 3 ").unwrap();
@@ -2350,7 +2361,7 @@ fn engine_rejects_an_outdated_copy_instead_of_resending() {
         &whole[..cut],
         "a rejected copy must not be modified"
     );
-    // Restored in place of the original, it is still older than the recorded request.
+    // A copy restored in place of the original remains older than the recorded request.
     fs::write(thread.join(journal::FILE), &whole[..cut]).unwrap();
     assert!(r
         .run(&thread, &[])
@@ -2462,7 +2473,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
             "{o:?}"
         );
     }
-    // Two concurrent starts don't interfere with each other's new files.
+    // Two concurrent starts must not interfere with each other's new files.
     let twice = || {
         let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
         config
@@ -2508,7 +2519,8 @@ fn first_run_suggests_config_which_creates_the_settings() {
     let edit: Value =
         serde_json::from_slice(&fs::read(home.config().join("roles/edit.json")).unwrap()).unwrap();
     assert_eq!(edit["routes"], json!([]), "{edit}");
-    // Without a terminal, no confirmation is requested, and piped input isn't accepted as one.
+    // Without a terminal, Skein does not request confirmation, and it does not accept piped input
+    // as an answer.
     let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
     config
         .arg("config")
@@ -2523,7 +2535,8 @@ fn first_run_suggests_config_which_creates_the_settings() {
         "{o:?}"
     );
 
-    // ChatGPT route files are seeded only when chatgpt.json exists; unconfirmed routes stay out of look.json.
+    // ChatGPT route files are seeded only when chatgpt.json exists, and unconfirmed routes stay
+    // out of look.json.
     fs::remove_dir_all(home.config()).unwrap();
     home.write(
         "chatgpt.json",
@@ -2613,7 +2626,8 @@ fn first_run_suggests_config_which_creates_the_settings() {
     let o = home.skein(&["login", "gemini"]);
     assert_eq!(o.status.code(), Some(2), "{o:?}");
 
-    // A key is saved with private permissions and not displayed. This can be the first command.
+    // A key is saved with private permissions and not displayed. Saving the key can be the first
+    // command.
     fs::remove_dir_all(home.config()).unwrap();
     let mut login = Command::new(env!("CARGO_BIN_EXE_skein"));
     login
@@ -2638,7 +2652,8 @@ fn first_run_suggests_config_which_creates_the_settings() {
         skein::credential::read_key(file.to_str().unwrap()).unwrap(),
         "sk-or-planted"
     );
-    // Its route specifies one provider and is metered. A subscription would come first, but there is none.
+    // The seeded route specifies one provider and is metered. A subscription would come first, but
+    // none exists.
     assert!(
         said.contains("look with openrouter: ready (offline unchecked), metered"),
         "{said}"

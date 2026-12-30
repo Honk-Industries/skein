@@ -1,5 +1,6 @@
-//! A mock of Claude Code for the tests. It implements the protocol of `claude -p` and sends nothing.
-//! `.claude/script` in the home directory defines its responses. Its input is written to `.claude/heard`.
+//! A mock of Claude Code for the tests. It implements the protocol of `claude -p` and sends
+//! nothing. `.claude/script` in the home directory defines its responses. Its input is written to
+//! `.claude/heard`.
 
 use serde_json::{json, Value};
 use std::io::Write;
@@ -36,8 +37,8 @@ fn main() {
         "response": {"account": script["account"], "models": script["models"]}}}),
     );
     let message = read();
-    // On a subscription, Claude Code caches its own part of the prompt for an hour unless configured
-    // otherwise. The provider rejects this after a part that is cached for five minutes.
+    // On a subscription, Claude Code caches its own part of the prompt for an hour unless
+    // configured otherwise. The provider rejects this after a part that is cached for five minutes.
     let blocks = message["message"]["content"].as_array().unwrap();
     if blocks.iter().any(|b| b["cache_control"]["ttl"] == "5m")
         && std::env::var_os("FORCE_PROMPT_CACHING_5M").is_none()
@@ -133,7 +134,8 @@ fn main() {
             std::fs::write(home.join(".claude/hangs"), "").unwrap();
             std::thread::sleep(std::time::Duration::from_secs(60));
         }
-        // The billing type is reported shortly after the first response, and later only if it changes.
+        // The billing type is reported shortly after the first response, and later only if it
+        // changes.
         let usage = match &step["usage"] {
             Value::Null if n == from => json!({"status": "allowed", "overageStatus": "rejected"}),
             usage => usage.clone(),

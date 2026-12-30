@@ -1,4 +1,4 @@
-"""Tests for skein-login. Offline: OpenAI is a mock on this computer, and the browser is a function."""
+"""Tests for skein-login. Offline: OpenAI is a mock here, and the browser is a function."""
 import hashlib, http.server, importlib.machinery, importlib.util, json, os, random, socket, stat, tempfile
 import threading, time, unittest, urllib.error, urllib.parse, urllib.request
 
@@ -9,6 +9,7 @@ loader.exec_module(login)
 
 
 def prime(rng, bits):
+    """A prime of `bits` bits, accepted by trial division and Fermat tests rather than a proof."""
     while True:
         p = rng.getrandbits(bits) | 1 | (3 << (bits - 2))
         if all(p % q for q in (3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37)) and p % 65537 != 1 and all(

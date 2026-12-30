@@ -1,5 +1,5 @@
-# Completion for bash. As in _skein for zsh, everything is read from skein and its directories, so there is no
-# list to maintain here. Nothing is sent.
+# Completion for bash. As in _skein for zsh, everything is read from skein and its directories, so
+# there is no list to maintain here. These calls send no model request.
 _skein() {
   local word=${COMP_WORDS[COMP_CWORD]} cmd=${COMP_WORDS[1]} config=~/.config/skein all i n=0
   names() { local f; for f in "$config/$1"/*.json; do [[ -e $f ]] && f=${f##*/} && echo "${f%.json}"; done; }
@@ -42,7 +42,7 @@ _skein() {
         esac ;;
     esac
   fi
-  # Add words individually instead of using compgen -W, which would execute $( ) in a name.
+  # Add words one at a time because `compgen -W` would run a command substitution in a name.
   COMPREPLY=()
   while read -r all; do
     [[ $all =~ ^[A-Za-z0-9:/@=_-]+$ && $all == "$word"* ]] && COMPREPLY+=("$all")

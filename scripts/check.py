@@ -87,9 +87,9 @@ ALLOWED_SPDX_TOKENS = frozenset({
     "0BSD",
 })
 
-# Five critical properties: cost accounting, no unsolicited requests, no writes by disabled components,
-# rejection of invalid settings, and recovery after a kill. They are named here so that none of these tests can
-# disappear unnoticed. The gate also runs all other tests that Cargo discovers.
+# Five critical properties: cost accounting, no unsolicited requests, no writes by disabled
+# components, rejection of invalid settings, and recovery after a kill. They are named here so
+# that none of these tests can disappear unnoticed. The gate also runs every other test.
 REQUIRED_SUITE_TESTS = {
     "1_accounting": "pico_usd_amounts_are_exact_and_conserved",
     "2_idle_and_unsolicited_inference": "no_request_is_sent_without_user_input",
@@ -100,7 +100,7 @@ REQUIRED_SUITE_TESTS = {
 
 
 def check_style(repo_root: Path) -> str | None:
-    """Check formatting and lints for all targets, including the demo. Returns the errors, if any."""
+    """Check formatting and lints for every target, including the demo, and return the errors."""
     for cmd in (
         ["cargo", "fmt", "--all", "--check"],
         ["cargo", "clippy", "--offline", "--locked", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"],
@@ -112,7 +112,10 @@ def check_style(repo_root: Path) -> str | None:
 
 
 def language_notes(repo_root: Path) -> str:
-    """Comments and test names worth rereading in the changes to be pushed. They don't affect the result."""
+    """Comments and test names worth rereading in the changes to be pushed.
+
+    The notes never affect the result of the gate.
+    """
     cmd = [sys.executable, "scripts/check_language.py", "origin/main"]
     try:
         return subprocess.run(cmd, cwd=repo_root, capture_output=True, text=True, check=True, timeout=60).stdout
@@ -121,6 +124,7 @@ def language_notes(repo_root: Path) -> str:
 
 
 def check_core_loc(src_dir: Path) -> dict[str, Any]:
+    """Measure the core sources and list the files and totals at or above the review thresholds."""
     files: dict[str, dict[str, int]] = {}
     review: list[str] = []
     total_physical = 0
@@ -161,6 +165,7 @@ def check_core_loc(src_dir: Path) -> dict[str, Any]:
 
 
 def _host_triple() -> str | None:
+    """The `rustc` host triple, or `None` when rustc cannot be run."""
     try:
         out = subprocess.check_output(["rustc", "-vV"], text=True, timeout=10.0)
     except Exception:
@@ -207,7 +212,7 @@ def load_cargo_metadata(repo_root: Path) -> tuple[dict[str, Any] | None, str | N
 
 
 def parse_cargo_lock_packages(cargo_lock: Path) -> list[tuple[str, str, str]]:
-    """Return list of (name, version, source) for all packages in Cargo.lock."""
+    """Return `(name, version, source)` for every package in Cargo.lock."""
     pkgs: list[tuple[str, str, str]] = []
     cur: dict[str, str] = {}
     for raw in cargo_lock.read_text(encoding="utf-8").splitlines():
@@ -248,6 +253,7 @@ def _is_permissive_spdx(expr: str) -> bool:
 
 
 def check_dependencies_and_spdx(repo_root: Path) -> dict[str, Any]:
+    """Audit direct dependencies, banned crates and SPDX licences against the allowlists."""
     cargo_toml = repo_root / "Cargo.toml"
     cargo_lock = repo_root / "Cargo.lock"
     violations: list[str] = []
@@ -494,7 +500,7 @@ def check_app(repo_root: Path) -> dict[str, Any]:
     if disallowed or bad_local:
         violations.append(f"application: dependencies not allowed: {deps}")
 
-    # Always the current working tree, regardless of CARGO_TARGET_DIR.
+    # Always build into this working tree, whatever CARGO_TARGET_DIR the environment names.
     env = {**os.environ, "CARGO_TARGET_DIR": str(repo_root / "target")}
     build = ["cargo", "build", "--release", "--offline", "--locked"]
     builds = [
@@ -507,7 +513,8 @@ def check_app(repo_root: Path) -> dict[str, Any]:
     def run(step: tuple[list[str], dict[str, str]]) -> subprocess.CompletedProcess[str]:
         return subprocess.run(step[0], cwd=repo_root, env=step[1], capture_output=True, text=True, check=False, timeout=1800)
 
-    # In parallel, because they are independent. The tests start only once both are built.
+    # Both steps of a group run in parallel because they are independent. Application tests start
+    # only after both builds have finished, and a failure stops the gate before the next group.
     for steps in (builds, checks):
         with ThreadPoolExecutor(2) as pool:
             done = list(pool.map(run, steps))
@@ -540,7 +547,7 @@ def run_login_tests(repo_root: Path) -> dict[str, Any]:
 
 
 def run_release_tests(repo_root: Path) -> dict[str, Any]:
-    """Run offline regression tests for release safety, failure recovery, and workspace version inheritance."""
+    """Run the offline tests for release safety, failure recovery and version inheritance."""
     proc = subprocess.run(
         [sys.executable, "-B", "-W", "ignore", str(repo_root / "scripts" / "test_release.py")],
         capture_output=True, text=True, check=False, timeout=120,
@@ -561,7 +568,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--out", type=Path, default=None, help="Optional JSON report path")
     args = ap.parse_args(argv)
 
-    # A temporary directory for all tests, so that files left behind by a killed Skein process are removed as well.
+    # A temporary directory for all tests, so that files left behind by a killed Skein process are
+    # removed as well.
     with tempfile.TemporaryDirectory(prefix="skein-gate-", ignore_cleanup_errors=True) as room:
         os.environ["TMPDIR"] = room
         return gate(args)

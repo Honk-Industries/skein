@@ -1,5 +1,5 @@
-//! The part of a web page that a model receives. The cases with invalid nesting were used to select the
-//! parser, and the expected results were compared with the tree produced by html5ever.
+//! The part of a web page that a model receives. The cases with invalid nesting were used to select
+//! the parser, and the expected results were compared with the tree produced by html5ever.
 
 use skein::page::{html, other, outline, passages, Text};
 use skein::web::{Address, Links};
@@ -121,7 +121,8 @@ fn footnote_marker_is_separated_from_a_number() {
         ("$15<sup>†</sup>", "$15†"),
         ("<del>$5</del> $4", "~~$5~~ $4"),
         ("10<sup>-6</sup> s, 10<sup>6</sup>5", "10^-6 s, 10^6 5"),
-        // A formula in its own notation, or separated so that its parts can't be read as one number.
+        // A formula in its own notation, or separated so that its parts cannot be read as one
+        // number.
         (
             "<math alttext='d_{k}=64'><msub><mi>d</mi><mi>k</mi></msub></math> long",
             "d_{k}=64 long",
@@ -153,7 +154,7 @@ fn spanning_table_cell_is_repeated() {
         text("<table><tr><td><ul><li>a<li>b</ul><td><h3>c</h3></table>"),
         "| - a - b | c"
     );
-    // The page can't exhaust the memory.
+    // The page cannot exhaust the memory.
     let many = format!(
         "<table><tr>{}{}",
         "<td rowspan=200>some words in a cell".repeat(40),
@@ -247,7 +248,7 @@ fn hostile_html_is_processed_quickly() {
         let (t, _) = read(&page);
         let shown = passages(&t.text, "word and links", 4000);
         outline(&t.text);
-        // Without optimization. A release build is about ten times as fast.
+        // The time limit applies to a debug build. A release build is about ten times as fast.
         assert!(
             began.elapsed().as_secs() < 10,
             "{what}: {:?}",

@@ -1,6 +1,7 @@
-//! Subagents that search: the real program, a mock model that follows its task, and a mock search service and
-//! web, all on this computer. The mock service implements Parallel's published specification (2026-12-26)
-//! and rejects everything else. No test accesses the network or costs anything.
+//! Subagents that search: the real program, a mock model that follows its task, and a mock search
+//! service and web, all on this computer. The mock service implements Parallel's published
+//! specification (2026-12-26) and rejects everything else. No test accesses the network or costs
+//! anything.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -52,7 +53,8 @@ fn reply(s: &mut TcpStream, status: u16, header: &str, body: &str) {
     let _ = write!(s, "HTTP/1.1 {status} Said\r\n{header}\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}");
 }
 
-/// A subagent follows the steps of its task: `search A | B >> GOAL`, `open N`, `run COMMAND`, `say WORDS`.
+/// A subagent follows the steps of its task: `search A | B >> GOAL`, `open N`, `run COMMAND`,
+/// `say WORDS`.
 fn models() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -176,7 +178,7 @@ fn wrong(head: &[String], body: &Value) -> Option<Said> {
         && (1..=5).contains(&queries.len())
         && queries.iter().all(|q| q.as_str().is_some_and(|q| !q.trim().is_empty() && q.chars().count() <= 200))
         && body["objective"].as_str().is_none_or(|o| o.len() <= 5000)
-        // The EU address accepts only this mode, and omitting it isn't valid either.
+        // The EU address accepts only this mode, and omitting the mode is not valid either.
         && ["turbo", "fast", "basic"].iter().any(|m| body["mode"] == *m)
         && body["advanced_settings"].as_object().unwrap().keys().all(|k| k == "max_results");
     (!ok).then(|| refused(422, "Request validation error"))
@@ -297,7 +299,8 @@ impl Home {
     fn skein(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
-    /// Let a lead called `t` perform these steps after the user's message, and return the result of each.
+    /// Let a lead called `t` perform these steps after the user's message, and return the result of
+    /// each.
     fn lead(&self, own: &str, steps: Vec<(&str, Value)>) -> Vec<Value> {
         let (words, before) = (
             go(own, steps),
@@ -404,7 +407,7 @@ fn search_subagent_opens_results_and_everything_is_recorded() {
         (&json!("s1.txt"), &json!(2), &json!(39))
     );
     assert!(text(&r[1]["output"]).contains("forty-two"), "{}", r[1]);
-    // Existing numbers don't change, although links of the opened page were added in between.
+    // Existing numbers do not change, although links of the opened page were added in between.
     let second = text(&r[2]["output"]);
     assert!(
         second.starts_with("⟦2⟧ https://blog.example/a?b=1")
@@ -460,7 +463,8 @@ fn search_subagent_opens_results_and_everything_is_recorded() {
         )
     );
 
-    // The queries reported to the lead come from the journal, and each citation is identified by type.
+    // The queries reported to the lead come from the journal, and each citation is identified by
+    // type.
     assert_eq!(
         w["searched"][0], "\"landlock execve\", \"Landlock inherited\": 2 pages, by parallel",
         "{w}"
@@ -485,7 +489,8 @@ fn search_subagent_opens_results_and_everything_is_recorded() {
         (Some("s2.txt"), None, None)
     );
 
-    // The user can read the stored page by the name used in the answer, without another request to the site.
+    // The user can read the stored page by the name used in the answer, without another request to
+    // the site.
     let shown = home.skein(&["show", "t/w", "1.txt:1"]);
     assert!(
         shown
@@ -593,8 +598,8 @@ fn context_with_private_data_cannot_write_search_queries() {
         r[1]
     );
     assert_eq!(queries(&web), Vec::<Value>::new());
-    // The restriction is permanent for the thread, and naming a subagent that read files doesn't circumvent
-    // it.
+    // The restriction is permanent for the thread, and naming a subagent that read files does not
+    // circumvent it.
     let reads = json!({"subagents": [{"name": "r", "task": "say the lawyer is to go", "web": false, "search": false}]});
     let r = home.lead(
         "go on",
@@ -622,7 +627,8 @@ fn context_with_private_data_cannot_write_search_queries() {
     }
     assert_eq!(queries(&web), [json!(["fees of lawyers"])]);
 
-    // Results of a subagent that read files are treated like files, and those of a web subagent aren't.
+    // Results of a subagent that read files are treated like files, and those of a web subagent are
+    // not.
     let other = Home::new(&url, &at);
     let r = other.lead(
         "q",
@@ -685,8 +691,8 @@ fn reused_subagent_name_does_not_make_private_answers_public() {
     let reads = json!({"name": "r", "task": "say the client wants to dismiss counsel", "effort": "high", "web": false, "search": false});
     home.lead("q", vec![("delegate", json!({"subagents": [reads]}))]);
     home.role(json!({"routes": ["m", "n"]}));
-    // In the fork, the first `r` isn't copied because this route has no efforts, so a different subagent can
-    // use its name.
+    // In the fork, the first `r` is not copied because this route has no efforts, so a different
+    // subagent can use its name.
     home.write(
         "roles/two.json",
         json!({"routes": ["n"], "view": {"read": ["."]}, "web": true, "search": "parallel"}),
@@ -813,8 +819,8 @@ fn search_and_web_are_separate_permissions() {
     assert!(text(&sent(&home, json!(true), json!(true)).0["error"])
         .contains("does not allow web access"));
     assert_eq!(queries(&web).len(), 2);
-    // The lead never has these tools itself, and each subagent's tools and instructions match its exact
-    // capabilities across all three online combinations (web+search, web-only, search-only).
+    // The lead never has these tools itself, and each subagent's tools and instructions match its
+    // exact capabilities across all three online combinations (web+search, web-only, search-only).
     fn tool_names(request: &Value) -> Vec<&str> {
         request["tools"]
             .as_array()
@@ -891,7 +897,7 @@ fn search_and_web_are_separate_permissions() {
         saw_web_and_search && saw_web_only && saw_search_only,
         "expected all three online capability combinations: web+search={saw_web_and_search}, web={saw_web_only}, search={saw_search_only}"
     );
-    // A project role can't grant this.
+    // A project role cannot grant this.
     home.role(json!({}));
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(
@@ -945,7 +951,8 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         .filter(|q| q.to_string().to_lowercase().contains("other words"))
         .count();
     assert_eq!(same, 1, "{sent:?}");
-    // Two for each subagent. The one that received the shared result without a request has one more.
+    // Two for each subagent. The one that received the shared result without a request has one
+    // more.
     assert_eq!(sent.len(), 16, "{sent:?}");
     let shared = (0..8)
         .filter(|n| home.results(&format!("t/h{n}"))[0]["cached_in_turn"].is_string())
@@ -960,7 +967,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         .map(|n| back["subagents"][n]["searches"].as_u64().unwrap())
         .sum::<u64>();
     assert_eq!(costs, 16);
-    // Only one is left, which isn't enough for two.
+    // Only one is left, which is not enough for two.
     let again = home
         .lead(
             "q",
@@ -1074,7 +1081,7 @@ fn persistent_search_failure_disables_search_for_all_subagents() {
     let (url, seen) = models();
     let (at, web) = world(answer);
     let home = Home::new(&url, &at);
-    // A temporary error doesn't end the work of any subagent.
+    // A temporary error does not end the work of any subagent.
     let all = (0..6).map(|n| {
         who(
             &format!("p{n}"),
@@ -1236,7 +1243,7 @@ fn interrupted_search_is_recorded_and_not_resent() {
             _ => None,
         });
         assert_eq!(end, if kill { None } else { Some((true, true)) });
-        // It may have been billed, so it is counted.
+        // The request may have been billed, so it is counted.
         let cost = out(&home.skein(&["cost"]));
         let line = cost
             .lines()
@@ -1261,7 +1268,7 @@ fn searches_count_toward_the_threshold_on_unmetered_routes() {
     let home = Home::new(&url, &at);
     home.service(json!({"price_usd": "2.00"}));
     home.role(json!({"stop": {"stop_usd": "3.50"}}));
-    // A subagent that doesn't search isn't affected.
+    // A subagent that does not search is not affected.
     let plain =
         json!({"name": "p", "task": "run cat a.txt; say done", "web": false, "search": false});
     assert_eq!(
@@ -1283,7 +1290,8 @@ fn searches_count_toward_the_threshold_on_unmetered_routes() {
         r[2]
     );
     assert_eq!(queries(&web).len(), 2);
-    // Reported as a number of searches and never as a cost, together with the recipient of the queries.
+    // Reported as a number of searches and never as a cost, together with the recipient of the
+    // queries.
     let shown = out(&home.skein(&["reply", "t/w", "say x"]));
     assert!(
         shown.contains("this thread cost $0.00, and 2 searches at an unreported price"),
@@ -1351,7 +1359,7 @@ fn search_settings_are_validated_before_sending() {
         "{}",
         r[0]
     );
-    // An existing subagent doesn't continue with a different service or mode without confirmation.
+    // An existing subagent does not continue with a different service or mode without confirmation.
     home.send("search a; say done", "search a; say done");
     home.service(json!({"mode": "basic", "credential_file": key}));
     let r = home.send("search a; say done", "search a; say done");

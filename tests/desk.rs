@@ -1,5 +1,5 @@
-//! The commands that read, search and delete stored threads (`src/cli/desk.rs`). Reading a thread must not have
-//! side effects. The tests of the application are in `app/tests`.
+//! The commands that read, search and delete stored threads (`src/cli/desk.rs`). Reading a thread
+//! must not have side effects. The tests of the application are in `app/tests`.
 
 use serde_json::{json, Value};
 use skein::config::Billing;
@@ -308,7 +308,7 @@ fn thread_state_is_derived_from_the_journal() {
     assert_eq!(state("working"), ("working", ""));
     assert_eq!(list.len(), 9);
 
-    // The suggested command works as printed. A new question doesn't need one.
+    // The suggested command works as printed. A new question does not need one.
     let way = |n: &str| list[n]["resume_command"].as_str().unwrap_or("").to_string();
     for name in ["lost-request", "between", "lost-command", "failed"] {
         assert_eq!(
@@ -320,8 +320,8 @@ fn thread_state_is_derived_from_the_journal() {
         assert_eq!(way(name), "", "{name}");
     }
 
-    // It can't be determined whether the thread is in use, so it isn't reported as free, and no command is
-    // suggested.
+    // The list cannot determine whether the thread is in use, so it does not report the thread as
+    // free and suggests no command.
     use std::os::unix::fs::PermissionsExt;
     let lock = h.dir("look", "working").join("writer.lock");
     fs::set_permissions(&lock, fs::Permissions::from_mode(0o0)).unwrap();
@@ -502,8 +502,8 @@ fn events_report_cost_losses_and_outcome() {
             "not_recorded"
         ]
     );
-    // An unanswered request costs nothing on a subscription but may on other routes. A lost command has no
-    // cost.
+    // An unanswered request costs nothing on a subscription but may on other routes. A lost command
+    // has no cost.
     let lost: Vec<&Value> = of("lost").iter().map(|e| &e["cost"]).collect();
     assert_eq!(
         lost,
@@ -530,7 +530,7 @@ fn events_report_cost_losses_and_outcome() {
             &json!(0)
         )
     );
-    // The peak memory of a process is unknown here, which isn't the same as zero.
+    // The peak memory of a process is unknown here, which is not the same as zero.
     assert_eq!(
         end["used"],
         json!({"user_us": 1_500_000, "system_us": 20_000})
@@ -558,7 +558,7 @@ fn events_report_cost_losses_and_outcome() {
     );
 }
 
-/// From before times, speakers and settings were recorded. Missing data isn't invented.
+/// From before times, speakers and settings were recorded. Missing data is not invented.
 #[test]
 fn missing_data_in_older_threads_stays_missing() {
     let h = Home::new();
@@ -603,7 +603,7 @@ fn missing_data_in_older_threads_stays_missing() {
     );
     assert_eq!(h.everything(), before);
 
-    // A fork names its origin, and doesn't invent data for the copied part.
+    // A fork names its origin, and does not invent data for the copied part.
     let fork = h.skein(&["fork", "older"]);
     assert_eq!(String::from_utf8(fork.stdout).unwrap(), "older-2\n");
     let copy = journal::export(&h.dir("look", "older-2")).unwrap();
@@ -811,7 +811,7 @@ fn last_prints_an_answer_or_fails() {
     }
 }
 
-/// A crash interrupted the next question. The answer before it isn't the last answer.
+/// A crash interrupted the next question. The answer before it is not the last answer.
 #[test]
 fn partial_read_of_a_damaged_thread_is_reported() {
     let h = Home::new();
@@ -886,7 +886,7 @@ fn deleting_a_thread_keeps_only_its_usage() {
         "a needle in an unsent draft",
     )
     .unwrap();
-    // As in a fork: the same requests again.
+    // The other threads repeat the same requests, as a fork would.
     drop((
         j,
         h.thread("look", "second", talk()),
@@ -1081,7 +1081,7 @@ fn stats_distinguish_reported_from_unavailable_figures() {
     );
 }
 
-/// A copy can't be made while the thread or one of its subagents is working.
+/// A copy cannot be made while the thread or one of its subagents is working.
 #[test]
 fn cannot_fork_a_working_thread() {
     let h = Home::new();
@@ -1204,7 +1204,7 @@ fn deleting_usage_records_requires_confirmation() {
     assert!(String::from_utf8_lossy(&h.skein(&["cost"]).stdout).contains("$0.12"));
 }
 
-/// A deletion isn't reported while the content still exists.
+/// A deletion is not reported while the content still exists.
 #[test]
 fn thread_outside_the_data_directory_is_not_deleted() {
     let h = Home::new();
@@ -1419,8 +1419,8 @@ fn closed_pipe_and_missing_application_do_not_crash() {
     assert!(String::from_utf8_lossy(&o.stderr).contains("skein-app"));
 }
 
-/// A copy that ends before a message contains nothing that came later, also in its subagents. Its spending
-/// total includes what was not copied.
+/// A copy that ends before a message contains nothing that came later, also in its subagents. Its
+/// spending total includes what was not copied.
 #[test]
 fn fork_before_a_message_omits_later_records_and_keeps_the_spending_total() {
     let h = Home::new();
@@ -1513,8 +1513,8 @@ fn fork_before_a_message_omits_later_records_and_keeps_the_spending_total() {
     }
 }
 
-/// The spending total of a copy also includes subagents that can't be copied, and a damaged one prevents the
-/// copy.
+/// The spending total of a copy also includes subagents that cannot be copied, and a damaged one
+/// prevents the copy.
 #[test]
 fn fork_never_lowers_the_spending_total() {
     let h = Home::new();
@@ -1564,7 +1564,8 @@ fn fork_never_lowers_the_spending_total() {
     );
 }
 
-/// A copy contains neither the settings recorded for the omitted message nor unread messages sent with it.
+/// A copy contains neither the settings recorded for the omitted message nor unread messages sent
+/// with it.
 #[test]
 fn copy_ends_before_everything_sent_with_the_message() {
     let h = Home::new();
@@ -1595,7 +1596,7 @@ fn copy_ends_before_everything_sent_with_the_message() {
     assert_eq!(copied.records.iter().filter(says).count(), 1);
 }
 
-/// A role without web access can't have a web subagent, but its cost still counts for the copy.
+/// A role without web access cannot have a web subagent, but its cost still counts for the copy.
 #[test]
 fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
     let h = Home::new();
@@ -1635,9 +1636,9 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
     assert_eq!(total("plain", &copy), total("look", "t"));
 }
 
-/// Interrupted model and tool intents must never claim delivery or execution, must keep billing
-/// classification independent and route-appropriate, and must share a single source of truth between
-/// `lost` events, `stopped` events, and `skein list` / `skein show -l`.
+/// Interrupted model and tool intents must never claim delivery or execution, must keep the billing
+/// classification independent and appropriate to the route, and must share a single source of truth
+/// between `lost` events, `stopped` events, and `skein list` / `skein show -l`.
 #[test]
 fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
     let h = Home::new();
@@ -1689,7 +1690,8 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
             intent("l1", Api::Chat, Some(Billing::Local), "http://127.0.0.1:1"),
         ],
     ));
-    // Legacy journal with no Record::Terms and no `billing` on the intent (historical compatibility).
+    // Legacy journal with no Record::Terms and no `billing` on the intent (historical
+    // compatibility).
     let legacy_dir = h.dir("look", "legacy-lost");
     let mut legacy_j = Journal::open_for(&legacy_dir, Some("look")).unwrap();
     legacy_j.append(say("q")).unwrap();

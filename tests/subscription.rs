@@ -42,7 +42,8 @@ impl Drop for Dir {
     }
 }
 
-/// Answers each request with the next (status, body), repeating the last. Records complete requests.
+/// Answers each request with the next (status, body), repeating the last. Records complete
+/// requests.
 fn serve(replies: Vec<(u16, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -548,7 +549,7 @@ fn only_a_completed_response_is_accepted() {
             "{why}"
         );
         assert!(kept.items.is_empty() && kept.tool_calls.is_empty(), "{why}");
-        // The partial text isn't sent to the model.
+        // The partial text is not sent to the model.
         assert_eq!(
             ask(&cfg, "second", &thread).unwrap().assistant_text,
             "whole"
@@ -999,8 +1000,8 @@ fn files_next_to_the_credential_file_are_protected() {
     );
 }
 
-/// OpenAI's own backend has silently changed the effort before. The response contains the actual one, and
-/// Skein reports it.
+/// OpenAI's own backend has silently changed the effort before. The response contains the actual
+/// one, and Skein reports it.
 #[test]
 fn changed_effort_is_reported() {
     let dir = Dir::new();
@@ -1045,8 +1046,8 @@ fn changed_effort_is_reported() {
         (&told()["differs"], &told()["effort_used"]),
         (&Value::Null, &Value::Null)
     );
-    // No effort was requested, so the one used is information, not a warning. Its tier isn't conclusive
-    // here.
+    // No effort was requested, so the effort used is information, not a warning. Its tier is not
+    // conclusive here.
     cfg["route"]
         .as_object_mut()
         .unwrap()

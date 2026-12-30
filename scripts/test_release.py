@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Offline regression tests for release publication safety, failure recovery, workspace version inheritance,
-and targeted Homebrew upgrades (Python 3 stdlib only)."""
+"""Offline regression tests for release publication safety, failure recovery, workspace version
+inheritance, and targeted Homebrew upgrades (Python 3 stdlib only)."""
 from __future__ import annotations
 
 import hashlib
@@ -18,6 +18,7 @@ import release  # noqa: E402
 
 
 def write_workspace(root: Path, version: str = "0.2.0", app_override: str | None = None) -> None:
+    """Write a minimal Cargo workspace whose members inherit the `[workspace.package]` version."""
     (root / "app").mkdir(parents=True, exist_ok=True)
     (root / "shared").mkdir(parents=True, exist_ok=True)
     (root / "Cargo.toml").write_text(
@@ -95,7 +96,7 @@ class ReleaseSafetyTests(unittest.TestCase):
                 release.run_release_verification(None, "targeted Rust + release tests passed on HEAD", root=root)
                 mock_sub.assert_not_called()
 
-            # Default fails clearly if scripts/check.py is absent instead of silently skipping verification.
+            # The default fails clearly when scripts/check.py is absent, rather than skipping it.
             with self.assertRaises(SystemExit) as ctx:
                 release.run_release_verification(None, None, root=root)
             self.assertIn("scripts/check.py not found", str(ctx.exception))
@@ -117,7 +118,7 @@ class ReleaseSafetyTests(unittest.TestCase):
             release.ensure_tag("v0.2.0", head, "0.2.0")
             self.assertEqual(mock_sub.call_count, 1)
 
-        # Missing local tag with matching remote tag fetches the remote tag instead of minting a new one.
+        # A missing local tag with a matching remote tag fetches that tag, and mints nothing.
         with (
             mock.patch.object(release.subprocess, "run") as mock_sub,
             mock.patch.object(release, "run", return_value=f"{head}\trefs/tags/v0.2.0^{{}}\n"),

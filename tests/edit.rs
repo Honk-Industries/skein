@@ -223,7 +223,7 @@ fn command_can_change_only_the_writable_directory() {
         fs::read_to_string(home.0.join("outside.txt")).unwrap(),
         "mine\n"
     );
-    // The system doesn't report that it omits this.
+    // The operating system does not report that it clears the setuid bit.
     ends("chmod u+s a.txt");
     assert_eq!(
         fs::metadata(home.work("a.txt"))
@@ -661,7 +661,7 @@ fn deleted_file_that_is_too_large_to_store_is_recorded() {
     );
 }
 
-/// A volume of its own, on which files can't be cloned from or to the thread.
+/// A volume of its own, on which files cannot be cloned from or to the thread.
 struct Volume(PathBuf);
 
 impl Volume {
@@ -768,7 +768,7 @@ fn copies_from_another_volume_are_limited_and_reported() {
     assert!(code == 0, "{err}");
     assert_eq!(small(), "2\n");
 
-    // The files are sorted by size and name, so the last one doesn't fit.
+    // The files are sorted by size and name, so the last one does not fit.
     assert_eq!(skein(&["reply", "x", "and now"]).0, 0);
     let (code, err) = skein(&["undo", "x"]);
     assert!(
@@ -872,7 +872,8 @@ fn file_that_changes_while_it_is_copied_is_reported_as_not_copied() {
 fn files_that_cannot_be_copied_are_reported_again_after_a_failed_copy() {
     let work = Arc::new(Mutex::new(PathBuf::new()));
     let data = Arc::clone(&work);
-    // The first command is refused because the disk is full. Then the file that didn't fit is deleted.
+    // The first command is refused because the disk is full. Then the file that did not fit is
+    // deleted.
     let free = move |n: usize| {
         if n == 1 {
             fs::remove_file(data.lock().unwrap().join("data")).unwrap();
@@ -1402,7 +1403,7 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
     );
     assert_eq!(home.skein(&["undo", "x-2"]).0, 0);
     assert_eq!(home.read("a.txt"), "90\n");
-    // The original thread is unchanged and can't change any files.
+    // The original thread is unchanged and cannot change any files.
     let (code, _, err) = home.skein(&["reply", "x", "And you?"]);
     assert!(
         code == 0 && err.contains("look · mock") && !err.contains("can change"),
@@ -1955,7 +1956,8 @@ fn concurrent_editor_saves_do_not_disrupt_recording() {
         .all(|b| !b.contains("can't copy")));
 }
 
-/// The model of a copy must not assume that a change is still in place if it was undone in the original.
+/// The model of a copy must not assume that a change is still in place if it was undone in the
+/// original.
 #[test]
 fn copy_of_a_part_includes_later_undos_of_its_changes() {
     let (url, seen) = serve(vec![
@@ -1973,7 +1975,8 @@ fn copy_of_a_part_includes_later_undos_of_its_changes() {
     assert_eq!(home.skein(&["reply", "x", "two"]).0, 0);
     assert_eq!(home.skein(&["reply", "x", "three"]).0, 0);
     let last = || -> Value { serde_json::from_str(&home.skein(&["diff", "-j", "x"]).1).unwrap() };
-    // The user restored the file manually. Undo then only records this, so that earlier changes can be undone.
+    // The user restored the file manually. Undo then only records this, so that earlier changes can
+    // be undone.
     home.put("b.txt", "0\n");
     assert_eq!(last()["can_undo"], true, "{}", last());
     let id = last()["change"].as_str().unwrap().to_string();
@@ -1987,7 +1990,7 @@ fn copy_of_a_part_includes_later_undos_of_its_changes() {
         sent.contains("were undone") && !sent.contains("three"),
         "{sent}"
     );
-    // A copy that doesn't contain the change doesn't mention the undo.
+    // A copy that does not contain the change does not mention the undo.
     let copy = home.skein(&["fork", "-b", "2", "x"]).1;
     assert_eq!(home.skein(&["diff", copy.trim()]).0, 0);
     let events = home.skein(&["show", "-j", copy.trim()]).1;

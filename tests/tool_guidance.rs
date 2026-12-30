@@ -199,7 +199,7 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     )
     .unwrap();
 
-    // Mutate host tool inventory: install `fd`, `ast-grep`, `gh`, `bbedit`, and remove `jq`!
+    // Mutate the host tool inventory: install `fd`, `ast-grep`, `gh` and `bbedit`, and remove `jq`.
     fs::remove_file(bin_dir.join("jq")).unwrap();
     make_exec(&bin_dir, "fd");
     make_exec(&bin_dir, "ast-grep");
@@ -209,7 +209,8 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
         render_tool_guidance(&discover_optional_tools_in(&[bin_dir.as_path()]), writable)
     };
 
-    // Turn 2 (normal reply without `-C`): MUST keep persisted guidance A unchanged!
+    // Turn 2 (a normal reply without `-C`) MUST keep the persisted guidance from inventory A
+    // unchanged.
     let (thread_after_1, _) = journal::read(&thread_dir).unwrap();
     let old_terms = thread_after_1.terms().cloned().unwrap();
     let second = Terms::next_with_guidance(
@@ -245,13 +246,14 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     )
     .unwrap();
 
-    // Verify Turn 1 and Turn 2 sent identical system prompt & tools, and Turn 2 preserved Claude reasoning!
+    // Turn 1 and Turn 2 must send an identical system prompt and tools, and Turn 2 must preserve
+    // Claude's reasoning.
     {
         let reqs = seen.lock().unwrap();
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[0]["messages"][0], reqs[1]["messages"][0]);
         assert_eq!(reqs[0]["tools"], reqs[1]["tools"]);
-        // No per-command model tools added: only `exec` and `delegate`.
+        // No per-command model tools are added: only `exec` and `delegate` are available.
         let tool_names: Vec<&str> = reqs[0]["tools"]
             .as_array()
             .unwrap()
@@ -259,7 +261,7 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
             .map(|t| t["function"]["name"].as_str().unwrap())
             .collect();
         assert_eq!(tool_names, ["exec", "delegate"]);
-        // Turn 2 forwarded Claude's reasoning_details from Turn 1 without stripping!
+        // Turn 2 must forward Claude's `reasoning_details` from Turn 1 without stripping them.
         let r1_msg = &reqs[1]["messages"][2];
         assert!(
             r1_msg["reasoning_details"]
@@ -269,7 +271,7 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
         );
     }
 
-    // Turn 3 (explicit adoption with `here: true`, i.e. `-C`): adopts inventory B!
+    // Turn 3 (explicit adoption with `here: true`, that is, `-C`) adopts inventory B.
     let (thread_after_2, _) = journal::read(&thread_dir).unwrap();
     let prev_terms = thread_after_2.terms().cloned().unwrap();
     let third = Terms::next_with_guidance(
@@ -305,7 +307,8 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     )
     .unwrap();
 
-    // Every historical request (both before and after `-C`) must still rebuild to its exact `request_sha256`!
+    // Every historical request, both before and after `-C`, must still rebuild to its exact
+    // `request_sha256`.
     let (final_thread, tail) = journal::read(&thread_dir).unwrap();
     assert_eq!(tail, skein::frame::Tail::Clean);
     let mut checked = 0;
@@ -326,7 +329,8 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     }
     assert_eq!(checked, 3);
 
-    // Pre-guidance historical thread (`tool_guidance: None`) stays `None` on normal continuation!
+    // A pre-guidance historical thread (`tool_guidance: None`) must stay `None` on normal
+    // continuation.
     let mut legacy_terms = first.terms.clone();
     legacy_terms.tool_guidance = None;
     let continued_legacy = Terms::next_with_guidance(
@@ -341,7 +345,8 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     assert_eq!(continued_legacy.terms.tool_guidance, None);
     assert!(!continued_legacy.tool_guidance_changed);
 
-    // Role without a view (`talk`) and role with `tool_guidance: false` receive no local tool guidance.
+    // Role without a view (`talk`) and role with `tool_guidance: false` receive no local tool
+    // guidance.
     fs::write(
         config.join("roles/quiet.json"),
         json!({

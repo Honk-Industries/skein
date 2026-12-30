@@ -1,5 +1,5 @@
-//! Offline integration tests for persistent interactive clarification, separate permission requests,
-//! stale-answer rejection, withdrawal on stop, and exact journal replay.
+//! Offline integration tests for persistent interactive clarification, separate permission
+//! requests, stale-answer rejection, withdrawal on stop, and exact journal replay.
 
 mod support;
 
@@ -28,6 +28,8 @@ impl Drop for Dir {
     }
 }
 
+/// Answers each reply in order over one connection per request and records the parsed request
+/// bodies.
 fn serve(replies: Vec<Value>) -> (String, Arc<Mutex<Vec<Value>>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
@@ -192,7 +194,7 @@ fn persistent_clarification_pauses_answers_by_choice_rejects_stale_and_resumes()
         "expected question on stderr: {stderr}"
     );
 
-    // `list -j` reports `needs_you` with full `ask` payload and zero running worker.
+    // `list -j` reports `needs_you` with the full `ask` payload and no running worker.
     let list_out = home.run(&["list", "-j"]);
     assert!(list_out.status.success());
     let list: Value = serde_json::from_slice(&list_out.stdout).unwrap();
@@ -217,7 +219,7 @@ fn persistent_clarification_pauses_answers_by_choice_rejects_stale_and_resumes()
     let blocked_retry = home.run(&["retry", "report"]);
     assert!(!blocked_retry.status.success());
 
-    // Wrong question ID is rejected as stale.
+    // An unknown question ID is rejected as stale.
     let stale = home.run(&["answer", "--id", "q-wrong", "--choice", "1", "report"]);
     assert!(!stale.status.success());
     assert!(
@@ -226,7 +228,7 @@ fn persistent_clarification_pauses_answers_by_choice_rejects_stale_and_resumes()
         String::from_utf8_lossy(&stale.stderr)
     );
 
-    // Valid choice resumes the thread and delivers structured JSON answer to the model.
+    // A valid choice resumes the thread and delivers a structured JSON answer to the model.
     let answered = home.run(&["answer", "--id", &ask_id, "--choice", "1", "report"]);
     assert!(
         answered.status.success(),
@@ -244,7 +246,7 @@ fn persistent_clarification_pauses_answers_by_choice_rejects_stale_and_resumes()
     assert!(!stale_after.status.success());
     assert!(String::from_utf8_lossy(&stale_after.stderr).contains("no open question"));
 
-    // Model received the exact structured tool answer on the resumed request.
+    // The model receives the exact structured tool answer on the resumed request.
     let requests = seen.lock().unwrap();
     assert_eq!(requests.len(), 2);
     let second_messages = requests[1]["messages"].as_array().unwrap();
@@ -272,7 +274,7 @@ fn clarification_accepts_free_text_and_stop_withdraws_open_question() {
     ]);
     let home = Home::new(&url, false);
 
-    // Opt in with `--clarify` on the CLI even when role defaults to off.
+    // The user opts in with `--clarify` on the command line even when the role defaults to off.
     let first = home.run(&[
         "ask",
         "--clarify",
@@ -292,7 +294,7 @@ fn clarification_accepts_free_text_and_stop_withdraws_open_question() {
     );
     assert!(String::from_utf8_lossy(&answered.stdout).contains("Checked release/2.0."));
 
-    // Second question can be cleanly withdrawn via `skein stop`.
+    // `skein stop` withdraws the open second question.
     let second = home.run(&["reply", "--clarify", "branch-check", "Continue"]);
     assert!(second.status.success());
     let stopped = home.run(&["stop", "branch-check"]);
@@ -330,7 +332,7 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
         })
         .unwrap();
 
-    // Free text (even "yes") MUST be rejected for a permission request.
+    // Free text, including a plain `"yes"`, MUST be rejected for a permission request.
     let free_text = journal.append(Record::Answer {
         id: "perm-1".into(),
         choice: None,
@@ -344,7 +346,7 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
         "expected permission_requires_choice, got {free_text:?}"
     );
 
-    // Out-of-bounds choice is rejected.
+    // A choice outside the offered range is rejected.
     let bad_choice = journal.append(Record::Answer {
         id: "perm-1".into(),
         choice: Some(5),
@@ -372,7 +374,7 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
         .as_ref()
         .is_err_and(|e| e.starts_with("stale_question:")));
 
-    // Journal replays cleanly from disk with zero open ask.
+    // The journal replays cleanly from disk and reports no open question.
     let (replayed, tail) = journal::read(&thread_dir).unwrap();
     assert_eq!(tail, skein::frame::Tail::Clean);
     assert!(replayed.open_ask().is_none());

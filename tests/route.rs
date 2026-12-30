@@ -1,5 +1,5 @@
-//! The allowed destinations of requests, the key they use, and the responses that are accepted. Offline:
-//! every request is sent to a mock on this computer.
+//! The allowed destinations of requests, the key they use, and the responses that are accepted.
+//! Offline: every request is sent to a mock on this computer.
 
 mod support;
 use serde_json::{json, Value};
@@ -36,8 +36,8 @@ impl Drop for Dir {
     }
 }
 
-/// Answers each request with the next (content type, body), repeating the last. Records complete requests,
-/// including headers.
+/// Answers each request with the next (content type, body), repeating the last. Records complete
+/// requests, including headers.
 fn serve(replies: Vec<(&'static str, String)>) -> (String, Arc<Mutex<Vec<String>>>) {
     serve_status(200, replies)
 }
@@ -178,8 +178,8 @@ fn route_requires_an_address_and_billing_type() {
         let cfg = RunConfig::parse_strict_json(&json!({"route": r}).to_string()).unwrap();
         skein::provider::attribution(&cfg.route)
     };
-    // OpenRouter may add a date to the model name, which is still the same model. At other providers, it
-    // isn't.
+    // OpenRouter may add a date to the model name, which is still the same model. Other providers
+    // do not.
     let is = |url: &str, answered: &str| {
         let mut r = pinned.clone();
         r["base_url"] = json!(url);
@@ -288,7 +288,8 @@ fn route_requires_an_address_and_billing_type() {
         let err = change(&pairs).expect_err(why);
         assert!(err.contains(why), "{pairs:?}: {err}");
     }
-    // Notations that a different URL parser would interpret as openrouter.ai, or as a different host.
+    // Notations that a different URL parser would interpret as openrouter.ai, or as a different
+    // host.
     for odd in [
         "https://openrouter%2eai/api/v1",
         "https://openrouter.ai\t/api/v1",
@@ -544,8 +545,8 @@ fn streamed_tool_calls_are_assembled_completely() {
     }
 }
 
-/// Writing to the cache costs more than not using it, so it is requested only if the route is configured to
-/// do so.
+/// Writing to the cache costs more than not writing, so prompt caching is requested only when the
+/// route enables it.
 #[test]
 fn prompt_caching_is_requested_only_if_configured() {
     let dir = Dir::new();
@@ -558,7 +559,7 @@ fn prompt_caching_is_requested_only_if_configured() {
         json!({"route": r})
     };
     let thread = dir.0.join("t");
-    // It can be added to a route that a thread already uses.
+    // Prompt caching can be added to a route that a thread already uses.
     ask(&route(json!({})), "a", &thread).unwrap();
     ask(&route(json!({"prompt_cache": true})), "b", &thread).unwrap();
     let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|r| body_of(r)).collect();
@@ -567,8 +568,8 @@ fn prompt_caching_is_requested_only_if_configured() {
     assert!(!bodies[1]["messages"].to_string().contains("cache_control"));
 }
 
-/// Claude through OpenRouter: the effort is sent in a way that no provider can silently ignore, and the
-/// reasoning is returned unchanged, only to the model that produced it.
+/// Claude through OpenRouter: the effort is sent in a way that no provider can silently ignore, and
+/// the reasoning is returned unchanged, only to the model that produced it.
 #[test]
 fn reasoning_is_returned_only_to_the_model_that_produced_it() {
     let dir = Dir::new();
@@ -638,7 +639,8 @@ fn reasoning_is_returned_only_to_the_model_that_produced_it() {
     }
 }
 
-/// DeepSeek's own API: once there are tools, it rejects a history in which a response lacks its reasoning.
+/// DeepSeek's own API: once there are tools, it rejects a history in which a response lacks its
+/// reasoning.
 #[test]
 fn deepseek_receives_the_reasoning_of_every_response() {
     let dir = Dir::new();
@@ -738,7 +740,8 @@ fn deepseek_receives_the_reasoning_of_every_response() {
             body
         );
     }
-    // At DeepSeek's own address, a response without reasoning is marked as such, regardless of the model.
+    // At DeepSeek's own address, a response without reasoning is marked as such, regardless of the
+    // model.
     let params = json!({"model": "deepseek-flash"});
     let there = journal::request(
         Api::Chat,
@@ -811,7 +814,7 @@ fn busy_provider_is_retried_but_a_lost_response_is_not() {
         (said.unwrap().as_str(), waits),
         ("ok", vec![Some(1), Some(1), None])
     );
-    // It doesn't specify a time.
+    // The response does not specify a time.
     let (said, waits) = run("mute", "local", vec![no(503, ""), yes()]);
     assert_eq!((said.unwrap().as_str(), waits), ("ok", vec![Some(2), None]));
     let (said, waits) = run("always", "local", vec![no(429, soon)]);
@@ -865,7 +868,7 @@ fn retries_respect_the_turn_limits() {
         run("two", 90, json!({"max_requests": 2, "max_tool_calls": 4})),
         2
     );
-    // There would be too little time left for an answer.
+    // A retry is not attempted when too little time would remain for an answer.
     assert_eq!(
         run(
             "late",
@@ -921,7 +924,8 @@ fn rejection_is_free_only_at_openrouter() {
             && explain_restriction(&there, "busy").is_empty()
     );
     for status in [400, 401, 402, 403, 404, 408, 429, 500, 502, 503, 504] {
-        // These may have started a response or incurred a charge (including ambiguous OpenRouter 429s).
+        // These statuses may have started a response or incurred a charge, including ambiguous
+        // OpenRouter 429 responses.
         let open = [408, 429, 500, 502, 504].contains(&status);
         let zero = matches!(
             refused_cost(&there, status),
@@ -1037,7 +1041,7 @@ fn response_with_only_reasoning_is_rejected() {
     assert!(ask(&route, "a", &thread)
         .unwrap_err()
         .contains("response was empty"));
-    // It was still billed.
+    // The rejected request was still billed.
     let r = last_reply(&thread);
     assert!(
         matches!(r.billing, BillingOutcome::Settled { .. }),
@@ -1074,7 +1078,7 @@ fn truncated_or_malformed_response_is_rejected() {
             "used twice",
         ),
         (stream(&[call(Value::Null, "a")]), "missing index"),
-        // A later valid ending or model name doesn't make a response valid.
+        // A later valid ending or model name does not make a response valid.
         (
             stream(&[
                 delta(json!({"content": "half"}), json!("length")),
@@ -1203,8 +1207,8 @@ fn claude_thread_continues_after_a_tool_change() {
         json!({"route": {"base_url": url, "model": model, "billing": "local"}, "system_prompt": "Be brief.",
             "view": {"read": [dir.0], "max_output_bytes": max}})
     };
-    // The third request uses the original settings again, but reasoning from before the change is still
-    // omitted.
+    // The third request uses the original settings again, but reasoning from before the change is
+    // still omitted.
     for (n, max) in [4096, 4096, 8192, 8192, 4096, 4096].into_iter().enumerate() {
         ask(&with("claude", max), &format!("op{n}"), &thread).unwrap();
     }

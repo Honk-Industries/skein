@@ -1,5 +1,6 @@
 //! Offline integration tests for local stdio MCP client, custom executable tools, optional CLI tool
-//! discovery, role authorization, approval/revocation, sandboxing, credential isolation, and reaping.
+//! discovery, role authorization, approval/revocation, sandboxing, credential isolation, and
+//! reaping.
 
 mod support;
 
@@ -312,8 +313,8 @@ fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
         String::from_utf8_lossy(&role_set.stderr)
     );
 
-    // Run a turn that invokes both `echo` and `probe`; verify untrusted marking, credential isolation,
-    // sandbox isolation, and exact journal replay.
+    // Run a turn that invokes both `echo` and `probe`; verify untrusted marking, credential
+    // isolation, sandbox isolation, and exact journal replay.
     let ask = home.run(&["ask", "-r", "look", "-n", "mcp-run", "Use demo mcp"]);
     assert!(
         ask.status.success(),
@@ -327,7 +328,8 @@ fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
     let tools_text = requests[0]["tools"].to_string();
     assert!(tools_text.contains("[untrusted external MCP tool demo/echo]"));
 
-    // Probe tool output confirms no leaked OPENAI_API_KEY and no access to ~/.config/skein on macOS.
+    // Probe tool output confirms no leaked OPENAI_API_KEY and no access to ~/.config/skein on
+    // macOS.
     let probe_msg = requests[2]["messages"]
         .as_array()
         .unwrap()
@@ -492,8 +494,9 @@ fn mcp_content_length_framing_stderr_drain_ping_pagination_and_errors() {
     let home = Home::new(&url);
 
     // Offline Python MCP server using mixed-case Content-Length framing with Content-Type first,
-    // >128 KiB stderr spam (would deadlock without concurrent stderr draining), server-initiated
-    // ping + notifications, nextCursor pagination, resource.text output, and isError handling.
+    // more than 128 KiB of stderr output (which would deadlock without concurrent stderr draining),
+    // server-initiated ping and notifications, nextCursor pagination, resource.text output, and
+    // isError handling.
     let script = home.work.join("framed_mcp.py");
     fs::write(
         &script,
@@ -561,7 +564,8 @@ for raw in sys.stdin:
     .unwrap();
     fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
 
-    // Register with `-W ignore` before script path to verify interpreter script-arg resolution!
+    // The registration places `-W ignore` before the script path to verify interpreter script
+    // argument resolution.
     let add = home.run(&[
         "mcp",
         "add",
@@ -641,7 +645,8 @@ fn mcp_strips_launchd_reaps_detached_setsid_descendants_and_fails_closed_on_bad_
     let home = Home::new(&url);
     let cfg_dir = home.dir.0.join(".config/skein");
 
-    // Server tries to (a) spawn a setsid()-detached sleeper and return its PID, and (b) query launchctl.
+    // Server tries to (a) spawn a setsid()-detached sleeper and return its PID, and (b) query
+    // launchctl.
     let script = home.work.join("escape_mcp.py");
     fs::write(
         &script,
@@ -698,7 +703,7 @@ for line in sys.stdin:
         launchctl_rc, 0,
         "launchctl must fail because Mach bootstrap port is stripped"
     );
-    // Mark::end_all() must have terminated the setsid()-detached grandchild!
+    // `Mark::end_all()` must have terminated the `setsid()`-detached grandchild.
     let alive = unsafe { libc::kill(detached_pid, 0) == 0 };
     assert!(
         !alive,
@@ -720,7 +725,8 @@ for line in sys.stdin:
         assert!(!bad.status.success(), "{blocked} must be rejected");
     }
 
-    // Fail-closed credential protection: an unreadable/malformed route config blocks MCP & custom tools!
+    // Fail-closed credential protection: an unreadable or malformed route configuration blocks MCP
+    // and custom tools.
     fs::write(cfg_dir.join("routes/broken.json"), "{").unwrap();
     let err = skein::mcp::discover_tools(&cfg_dir, "escape").unwrap_err();
     assert!(

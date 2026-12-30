@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""End-to-end tests with the real `skein`, the real application and a mock model on this computer. All files
-are in a temporary home directory.
+"""End-to-end tests with the real `skein`, the real application and a mock model on this computer.
+All files are in a temporary home directory.
 
 usage: real.py [DIRECTORY]     the directory of both programs; default: target/release
 """
@@ -224,7 +224,8 @@ def role_choice(t, value, attempts=20):
 
 
 def upgraded(url):
-    """Homebrew installs each version in its own directory, updates the links to it, and deletes the old one."""
+    """Homebrew installs each version in its own directory, repoints the links and deletes the
+    old one."""
     h = Home(url)
     h.ask("-n", "earlier", "What came first?", replies=["The egg."])
     prefix = tempfile.mkdtemp(prefix="skein-prefix-", dir=h.dir)
@@ -308,7 +309,7 @@ def many(url):
 
 
 def landing(url):
-    """The landing screen continues the previous thread, while an explicit new thread stays blank."""
+    """The landing screen continues the previous thread. An explicit new thread stays blank."""
     h = Home(url)
     talk = h.dir + "/.config/skein/roles/talk.json"
     json.dump({"routes": ["mock"], "system_prompt": "Talk."}, open(talk, "w"))
@@ -411,6 +412,7 @@ def landing(url):
 
 
 def one_thread(url):
+    """One thread through the shell and the application: answers, references, costs and sources."""
     h = Home(url)
     open(h.work + "/lib/a.rs", "w").write("".join(f"fn step_{n}() {{}}\n" for n in range(1, 31)))
 
@@ -530,7 +532,7 @@ def one_thread(url):
     ok("skein show names a cited line that no longer exists", "Sources that should be checked again:\nlib/a.rs:5" in text, text)
     os.rename(h.work + "/lib/b.rs", h.work + "/lib/a.rs")
 
-    # A file that the application doesn't open isn't reported as changed.
+    # A file that the application does not open is not reported as changed.
     os.makedirs(h.work + "/.hidden")
     shutil.copy(h.work + "/lib/a.rs", h.work + "/.hidden/a.rs")
     closed = h.ask("And the hidden one?", replies=[{"command": "nl -ba .hidden/a.rs"}, "It is at .hidden/a.rs:5."])[0]
@@ -701,7 +703,7 @@ def one_thread(url):
     ok("the application shows the continued work once", s.count("Found again.") == 1, s)
     t.close()
 
-    # Killed during a command and then resumed: later output isn't hidden behind it.
+    # Killed during a command and then resumed: later output is not hidden behind that command.
     Model.replies[:] = [{"command": "sleep 20; echo a command long enough to have a page of its own"}]
     n = Model.asked
     p = h.run("ask", "What about the command?", wait=False)
@@ -742,7 +744,7 @@ def one_thread(url):
     t.close()
     open(journal, "wb").write(whole)
 
-    # She stays away, whoever sent her.
+    # Gossamer stays away after each restart, whichever session dismissed her.
     pixels = lambda t: bool(re.search("[▀▄█]", t.screen()))
     t = Window(h, h=40)
     ok("the goose is visible while nothing is running", pixels(t), t.screen())
@@ -799,7 +801,8 @@ def one_thread(url):
     r = subprocess.run([alone + "/skein-app", "show", "x"], env=h.env, capture_output=True, text=True)
     ok("thread data without a state is rejected", r.returncode == 2 and "different versions" in r.stderr and not r.stdout, r)
 
-    # Records with unusual but valid content: subscription and metered routes, a time in the far future, very large amounts.
+    # Records with unusual but valid content: subscription and metered routes, a time in the far
+    # future, and very large amounts.
     model = lambda i, api: {"kind": "intent", "id": i, "effect": {"effect": "model", "api": api, "base_url": "http://x", "params": {"model": "m"}}}
     done = lambda i, bill, ms=5: {"kind": "receipt", "id": i, "duration_ms": ms, "outcome": {"outcome": "model", "status": "completed", "text": f"answer {i}", "tool_calls": [], "billing": bill}}
     say = lambda t: {"kind": "say", "text": t}
@@ -872,7 +875,7 @@ def one_thread(url):
 
 
 def anchoring(url):
-    """The input line is at the bottom of the window, and the scrollback contains only the conversation."""
+    """The input line is at the bottom, and the scrollback holds only the conversation."""
     h = Home(url)
     Model.replies[:] = ["Short answer.", "\n".join(f"line {i}" for i in range(40)), "Last one."]
     t = Window(h, 100, 24, desk=False)
@@ -928,7 +931,7 @@ def anchoring(url):
 
 
 def picking(url):
-    """Models and roles in the menus: quick selection, and confirmation before permissions are extended."""
+    """Models and roles in the menus: quick selection, and confirmation before permissions widen."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     route = lambda name, **more: json.dump({"base_url": url, "model": name, "billing": "local", "stream": True, **more}, open(f"{conf}routes/{name}.json", "w"))
@@ -1188,7 +1191,7 @@ def roles(url):
     t.until("No fault found")
     system = Model.bodies[-1]["messages"][0]["content"]
     ok("the model receives the prompt of the role", Model.asked == n + 1 and "Review a change for defects" in system and "# Reviews a change" not in system, system)
-    # An editor opened from a page contains the message being written, and the page shows the result.
+    # An editor opened from a page holds the message being written, and the page shows the result.
     t.type("Half of it")
     t.key("C-t", wait=0.3)
     t.key("C-g", wait=0.8)
@@ -1196,7 +1199,7 @@ def roles(url):
     t.key("Escape", "Left", wait=0.3)
     t.key("C-u", "Up", wait=0.2)
     t.key("C-c", wait=0.2)
-    # Within a thread, this offers a copy of that thread.
+    # Within a thread, /role offers a copy of that thread.
     t.type("/role notes", wait=0.4)
     t.key("Right", wait=0.4)
     ok("the page of a project role shows its prompt", "As CHANGES.md does." in t.screen() and "project role · read-only" in t.screen(), t.screen())
@@ -1233,7 +1236,7 @@ def roles(url):
         t.key("Up", wait=0.15)
     t.key("Enter", wait=0.4)
     ok("Enter in the role menu selects that role, not one with the same prefix", "look-write" not in t.flat() and "role review" not in t.flat(), t.screen())
-    # A role selected in a different directory isn't replaced by a project role with the same name.
+    # A role selected in a different directory is not replaced by a project role with the same name.
     t.type("/role review", wait=0.3)
     t.key("Enter", wait=0.4)
     ok("a built-in role remains selected after a restart", "role review" in t.flat(), t.screen())
@@ -1273,7 +1276,7 @@ def widening(url):
 
 
 def elsewhere(url):
-    """Work continues while the user reads something else, and its end is reported in the status line."""
+    """Work continues while the user reads elsewhere, and its end is reported in the status line."""
     h = Home(url)
     h.ask("-n", "old", "What was that?", replies=["An old answer."])
     Model.hold.clear()
@@ -1296,7 +1299,7 @@ def elsewhere(url):
     ok("the terminal title shows the finished thread", title() == f"skein: {slow} finished", title())
     t.key("C-n")
     ok("Ctrl-N opens the finished thread and removes the notice", t.until("Slow, but done") and f"Say something to {slow}" in t.screen() and "Ctrl-N" not in t.screen(), t.screen())
-    # Work stopped by the user isn't reported, and neither is anything already shown in the list.
+    # Work that the user stopped is not reported, and neither is anything already shown in the list.
     Model.hold.clear()
     Model.replies[:] = [("Again", " done.")]
     t.type("Once more")
@@ -1307,7 +1310,8 @@ def elsewhere(url):
     t.type(f"/stop {slow}")
     t.key("Enter", wait=1)
     ok("a thread stopped by the user produces no notice", "Ctrl-N" not in t.screen(), t.screen())
-    # While reading a working thread, the user changes a different one. The open thread is still updated.
+    # While reading a working thread, the user changes a different one. The open thread is still
+    # followed.
     Model.replies[:] = [("One", " end."), ("Two", " end.")]
     for word, text in (("One", "First of two"), ("Two", "Second of two")):
         t.type(text)
@@ -1320,7 +1324,7 @@ def elsewhere(url):
     t.key("Enter", wait=1)
     Model.hold.set()
     ok("a command for another thread does not interrupt following the open one", t.until("Two end.") and "Ctrl-N" not in t.screen(), t.screen())
-    # A failed command for another thread doesn't interrupt following the open one either.
+    # A failed command for another thread does not interrupt following the open one either.
     Model.hold.clear()
     Model.replies[:] = [("Kept", " end.")]
     t.type("Go on once more")
@@ -1375,7 +1379,7 @@ def helping(url):
     Model.to["Wait for me."] = [("Waiting", " no more.")]
     h.run("ask", "-d", "-n", "old", "Wait for me.")
     t = Window(h, 100, 40, desk=False)
-    # Long enough to fill the window. In an emptier one, tmux moves rows out of reach when wrapping them.
+    # Long enough to fill the window. In an emptier window, tmux moves wrapped rows out of reach.
     t.paste("Where is step five, and how many are there?\n" + "\n".join(f"{n} is a line of text." for n in range(24)))
     t.key("Enter")
     ok("each subagent has a row while it works", t.until(r"finder +writing +small-mock.*\n.*counter +writing +mock.*\n.*moon +failed") and "waiting for 2 of 3 subagents" in t.screen(), t.screen())
@@ -1464,7 +1468,7 @@ def helping(url):
     show(t, "list")
     t.type("/search quaggafinch")
     ok("search finds text from a subagent", t.until(r"Enter opens [\w-]+/finder", 5), t.screen())
-    # Subagents started by the user, which the lead model can't prevent.
+    # Subagents started by the user, which the lead model cannot prevent.
     t.key("C-u", "Escape")
     t.key("n", wait=0.2)
     t.type("/with ")
@@ -1515,7 +1519,7 @@ def helping(url):
     t.key("Enter", wait=0.3)
     ok("/cost shows the exact total and the subagents' share", "$0.500000000 for 4 requests" in t.flat() and "Subagents $0.50 of this" in t.flat(), t.screen())
     t.close()
-    # A web subagent. The host name can't exist, so no request is sent.
+    # A web subagent. The host name cannot exist, so no request is sent.
     json.dump({"routes": ["mock"], "web": True, "view": {"read": ["."]}}, open(h.dir + "/.config/skein/roles/far.json", "w"))
     out = h.ask("-r", "far", "-n", "far", "Look at https://nobody.invalid/x.", replies=[{"subagents": [{"name": "page", "task": "Read it.", "web": True}]}, {"number": 1}, "There is no such site.", "Nobody is there."])
     ok("skein show lists the pages a web subagent requested and their outcome", out[1] == 0 and "https://nobody.invalid/x" in h.run("show", "far/page")[1] and "could not be resolved" in h.run("show", "far/page")[1], (out, h.run("show", "far/page")))
@@ -1573,7 +1577,7 @@ def show(t, name):
 
 
 def typing(url):
-    """The input line with the usual shell keys, and the description of a role without restrictions."""
+    """The input line with the usual shell keys, and a role description without restrictions."""
     h = Home(url)
     r = h.ask("Look around.", replies=[{"command": "ls"}, {"command": "ls lib"}, {"command": "ls -a"}, "Three."])
     ok("a role without limits can run several commands", r[1] == 0 and "Three." in r[2], r)
@@ -1606,12 +1610,13 @@ def typing(url):
 
 
 def conversing(url):
-    """A new thread where file access isn't possible: its permissions, and continuing where files are available."""
+    """A new thread where file access is not possible: its permissions, and continuing where files
+    are available."""
     h = Home(url)
     conf, work = h.dir + "/.config/skein/roles/", h.work
     json.dump({"routes": ["mock"], "system_prompt": "Look.", "view": {"read": ["."]}}, open(conf + "look.json", "w"))
     json.dump({"routes": ["mock"], "system_prompt": "Do.", "view": {"read": ["."], "write": ["."]}}, open(conf + "edit.json", "w"))
-    # The role was selected for a new thread elsewhere, but can't be used in the home directory.
+    # The role was selected for a new thread elsewhere, but cannot be used in the home directory.
     drafts = h.dir + "/.local/state/skein/drafts"
     os.makedirs(drafts, exist_ok=True)
     open(drafts + "/new.role", "w").write("edit")
@@ -1766,7 +1771,7 @@ def beginning(url):
     t = Window(h, desk=False)
     ok("without a sign-in no new thread is offered", t.until("not ready: run skein login chatgpt in the shell") and "a new thread in" not in t.flat(), t.screen())
     t.close()
-    # A typing error in a file edited by the user, which `skein config` doesn't overwrite.
+    # A typing error in a file edited by the user, which `skein config` does not overwrite.
     json.dump({"base_url": url, "model": "mock", "billing": "local", "streem": True}, open(conf + "/routes/mock.json", "w"))
     t = Window(h, desk=False)
     ok("a misspelled setting is reported with a suggestion", t.until("Skein is not ready yet") and 'unknown setting "streem"; did you mean "stream"?' in t.flat() and "?." not in t.flat() and "Nothing needs your attention" not in t.flat() and "not ready: correct that file, then press Enter here" in t.flat(), t.screen())
@@ -1848,7 +1853,8 @@ sys.exit(p.wait())
 
 
 def rewording(url):
-    """The application makes the same decisions if the engine words its descriptions, reasons and errors differently."""
+    """The application decides the same way when the engine words its descriptions, reasons and
+    errors differently."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     write = lambda name, v: open(conf + name, "w").write(v if isinstance(v, str) else json.dumps(v))
@@ -1986,7 +1992,8 @@ def known(url):
     t.key("Enter", wait=0.3)
     ok("Enter does not select an unusable model", "m0 is not usable" in t.flat() and "Model for" in t.flat(), t.screen())
     t.key("Escape")
-    # A complete name selects that model regardless of its position, and the list starts with the current one.
+    # An exact name wins over a longer name with the same prefix, and the list starts with the
+    # current model.
     json.dump({"routes": ["m13", "m12", "m1", "mock"]}, open(h.dir + "/.config/skein/roles/look.json", "w"))
     t.close()
     t = Window(h, desk=False)
@@ -1997,7 +2004,7 @@ def known(url):
     ok("the menu opens at the current model", re.search("(?m)^› +m1 .* now$", t.screen()), t.screen())
     t.key("Escape")
     t.close()
-    # In a small window, the suggested command isn't truncated, and the cost stays visible.
+    # In a small window, the suggested command is not truncated, and the cost stays visible.
     json.dump({**good, "model": "mock", "stream": True, "context_tokens": 100}, open(h.dir + "/.config/skein/routes/m1.json", "w"))
     t = Window(h, 50, 16, desk=False)
     Model.replies[:] = ["Done."]
@@ -2125,7 +2132,7 @@ def editing(url):
     t.key("Enter", wait=0.6)
     t.key("Enter", wait=0.6)
     ok("the undo notice shortens a long message", t.until("undone +one is as it was before “Make a file called one, and …”\\."), t.screen())
-    # This window doesn't know about a change made from a shell in a thread that had not changed any files.
+    # This window does not know of a change made from a shell in a thread that changed no files.
     h.ask("-r", "edit", "-n", "idle", "Hello", replies=["Hi."])
     t.type("/show idle")
     t.key("Enter")
@@ -2177,7 +2184,7 @@ def editing(url):
     sent = lambda: Model.bodies[-1]["messages"][-1]["content"]
     ok("the thread shows the name of the image", t.until(r"% \[at 7\.31.PM\.png\] What is off\?") and t.until("too low\\."), t.screen())
     ok("the image is sent", [p["type"] for p in sent()] == ["text", "image_url", "text"], sent())
-    # It starts with a slash but is a message.
+    # The draft starts with a slash but is still a message.
     drag = shot.replace(" ", "\\ ")
     t.type("Is it better?")
     t.key("C-a")
@@ -2189,7 +2196,7 @@ def editing(url):
     t.key("Enter", wait=0)
     ok("the message is sent", t.until("Much\\.\\s+●"), t.screen())
     ok("a sent draft does not reappear", "Is it better" not in t.screen().split("Much.")[1], t.screen())
-    # An attachment that wasn't sent isn't displayed as sent.
+    # An attachment that was not sent is not displayed as sent.
     n = Model.asked
     t.paste(f"Why no {h.work}/out.png and {drag}")
     os.remove(shot)
@@ -2214,7 +2221,7 @@ def editing(url):
     t.type("Again")
     t.key("Enter", wait=0)
     ok("a failed request reports the changed files", t.until("HTTP 500\\s+1 file changed, no command since\\."), t.screen())
-    # As in a shell: a partial path, and Tab.
+    # A partial path and Tab complete as they do in a shell.
     t.type("What does (li")
     t.key("Tab", wait=0.4)
     ok("Tab completes a path within a sentence", "% What does (lib/a.rs" in t.screen(), t.screen())
@@ -2260,7 +2267,7 @@ def editing(url):
     t.key("Enter", wait=0)
     ok("the thread lists additional readable directories after the writable one", t.until("can change files here only · can read ~/tools too"), t.screen())
     t.close()
-    # On another volume, copies need space, so large files aren't copied.
+    # On another volume, copies need space, so large files are not copied.
     volume, image = h.dir + "/volume", h.dir + "/image.sparseimage"
     os.makedirs(volume)
     subprocess.run(["hdiutil", "create", "-quiet", "-size", "200m", "-fs", "APFS", "-type", "SPARSE", "-volname", "skein", image], check=True)
@@ -2286,7 +2293,7 @@ def editing(url):
 
 
 def manual(url):
-    """Every example in skein.1, unchanged and in the same order, in a directory with uncommitted changes."""
+    """Every example in skein.1, unchanged and in order, in a directory with uncommitted changes."""
     page = open(os.path.join(check.ROOT, "skein.1")).read()
     # Every setting must be documented there.
     code = "".join(open(os.path.join(check.ROOT, "src", f)).read() for f in ("config.rs", "price.rs"))
@@ -2535,7 +2542,7 @@ def choosing(url):
 
 
 def pinning(h, conf, url):
-    """A pinned effort: it persists, is displayed, and isn't changed by selecting a model."""
+    """A pinned effort: it persists, is displayed, and is not changed by selecting a model."""
     def route(name, **more):
         json.dump({"base_url": url, "model": "mock", "billing": "metered", "stream": True, "provider_only": ["acme"], **more}, open(f"{conf}routes/{name}.json", "w"))
     old = open(conf + "roles/look.json").read()
@@ -2678,7 +2685,7 @@ def acting(h):
     t.key("Enter", wait=0.6)
     ok("a thread started elsewhere is found by name", "I am." in t.screen(), t.screen())
     h.run("rm", "newcomer")
-    # Moving up by one row in an output doesn't return to its start.
+    # Moving up by one row in an output does not return to its start.
     h.ask("-n", "steps", "Which steps?", replies=[{"command": "grep -rn 'fn step' lib"}, "These."])
     t.type("/show steps")
     t.key("Enter", wait=0.4)
@@ -2758,7 +2765,7 @@ def acting(h):
     t.type("/show five")
     t.key("Enter", wait=0.4)
 
-    # The same conversation, with more permissions.
+    # The conversation of five continues in a copy with more permissions.
     json.dump({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}, open(h.dir + "/.config/skein/roles/edit.json", "w"))
     t.type("/role ", wait=0.3)
     ok("/role in a thread shows its current role", t.until(r"(?m)^› look .* now$"), t.screen())
@@ -2925,7 +2932,7 @@ def acting(h):
     os.unlink(h.work)
     os.rename(h.work + ".was", h.work)
 
-    # A message that can't be sent is kept, and the reason is displayed.
+    # A message that cannot be sent is kept, and the reason is displayed.
     role = h.dir + "/.config/skein/roles/look.json"
     old = open(role).read()
     t = Window(h, desk=False)
@@ -2990,7 +2997,7 @@ def acting(h):
     h.run("role", "-s", "clarify=off", "look")
 
     if sys.platform == "darwin":
-        # A provider that doesn't respond for a while.
+        # A provider that does not respond for a while.
         Model.hold.clear()
         Model.replies[:] = [("Quiet ", "now.")]
         t = Window(h, desk=False, env="SKEIN_GOOSE=0")
@@ -3181,7 +3188,7 @@ def preferred_tui(url):
 
 
 def phase3(url):
-    """Readiness badges, the web-without-search hint, and guided Parallel search setup from /role."""
+    """Readiness badges, the web-without-search hint, and guided Parallel setup from /role."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     key = conf + "remote.key"
@@ -3331,7 +3338,8 @@ def research_home(url):
 
 
 def extending(url):
-    """Permissions added in the editor have to be confirmed, also when it is opened from the application."""
+    """The editor's added permissions must be confirmed, also when the editor is opened inside the
+    application."""
     h = Home(url)
     file = h.dir + "/.config/skein/roles/look.json"
     before = open(file).read()
@@ -3358,7 +3366,8 @@ def extending(url):
 
 
 def refreshing(url):
-    """The models of a subscription are requested from the model menu, and a new one is added only after confirmation."""
+    """The model menu requests the models of a subscription, and adds a new one only after
+    confirmation."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     os.makedirs(h.dir + "/.claude")
@@ -3679,15 +3688,15 @@ def phase4(url):
 
 
 def daily_driver(url):
-    """The daily driver: model selection, role transitions, Desk organization, background switching and
-    multiline input with @file completion."""
+    """The daily driver: model selection, role transitions, Desk organization, background switching
+    and multiline input with @file completion."""
     h = Home(url)
     conf = h.dir + "/.config/skein/"
     Model.to = {}
     Model.hold.set()
     Model.replies[:] = []
-    # A local model with a context size, and a metered model whose credential is missing, so /model has to
-    # show its context, readiness and price although it can't be used.
+    # A local model with a context size, and a metered model whose credential is missing, so that
+    # /model must show its context, readiness and price although it cannot be used.
     json.dump({"base_url": url, "model": "mock", "billing": "local", "stream": True,
                "efforts": ["low", "high"], "context_tokens": 128000},
               open(conf + "routes/fast.json", "w"))
@@ -3703,7 +3712,7 @@ def daily_driver(url):
     def listed():
         return {x["name"] for x in json.loads(h.run("list", "-aj")[1])["threads"]}
 
-    # 1. Selecting a model: Alt-M, pricing on an unready route, the role default, and a preserved draft.
+    # 1. Selecting a model: Alt-M, an unready route's price, the role default, and a kept draft.
     t = Window(h, desk=False)
     t.until("What shall we do")
     t.type("Keep this draft")
@@ -3723,7 +3732,7 @@ def daily_driver(url):
     t.key("C-s", wait=0.4)
     ok("Ctrl-S refuses to bypass consent for a model the role doesn't allow",
        "Allow paid-unready for role look with Enter first" in t.flat() or "paid-unready is not usable yet" in t.flat(), t.screen())
-    # Ctrl-S also refuses to make an allowed metered route the default without permission confirmation.
+    # Ctrl-S also refuses to make an allowed metered route the default without confirmation.
     json.dump(
         {"base_url": url, "model": "paid-mock", "billing": "metered", "stream": True, "provider_only": ["acme"],
          "price": {"input_usd": "3", "output_usd": "15", "checked_on": "2026-12-01"}},
@@ -3912,7 +3921,7 @@ def daily_driver(url):
     t.key("C-x", wait=0.6)
     ok("Ctrl-X backgrounds the delegating thread cleanly", "What shall we do" in t.flat(), t.screen())
     Model.hold.set()
-    # Wait for the live event-driven background follower to report completion, then restore via Ctrl-X.
+    # Wait for the background follower to report the end, then restore the thread with Ctrl-X.
     ok(
         "backgrounded delegating thread updates live to finished on Start",
         t.until("established-delegation +finished", 15) is not None,
@@ -3949,7 +3958,8 @@ def main(parts):
     return bool(check.failed)
 
 
-# Tests that take about the same time run in parallel. Each has its own model, home directories and terminals.
+# Tests that take about the same time run in parallel. Each has its own model, home directory and
+# terminals.
 PARTS = [["one_thread", "landing"], ["records", "refreshing", "extending", "editing", "known", "typing", "rewording", "research_home"], ["upgraded", "choosing", "conversing", "beginning", "manual", "many", "helping", "widening", "elsewhere", "roles", "picking", "anchoring", "batching", "preferred_tui", "phase3", "phase4", "daily_driver"]]
 
 if __name__ == "__main__":

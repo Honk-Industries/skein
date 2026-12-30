@@ -1,6 +1,6 @@
-//! Asking, quitting and returning, with the real program and a slow mock model on this computer: the context
-//! of a thread, work that continues after the window is closed, following, stopping, and `skein` as a shell
-//! command.
+//! Asking, quitting and returning, with the real program and a slow mock model on this computer:
+//! the context of a thread, work that continues after the window is closed, following, stopping,
+//! and `skein` as a shell command.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -17,8 +17,8 @@ use std::time::{Duration, Instant};
 
 const PIECE: &str = "piece ";
 
-/// Answers every request with `pieces` pieces of text at intervals of `gap`. The first words of a question
-/// can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`.
+/// Answers every request with `pieces` pieces of text at intervals of `gap`. The first words of a
+/// question can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`.
 struct Model {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
@@ -86,7 +86,8 @@ impl Model {
                                 json!({"model": "mock", "choices": [{"delta": {"content": piece}}]}),
                             );
                         }
-                        // Either the server is stopped here, or the connection ends here.
+                        // The test either stops the server at this point or lets the connection
+                        // end here.
                         thread::sleep(if text == "KEY and wait" {
                             Duration::from_secs(60)
                         } else {
@@ -200,7 +201,8 @@ impl Home {
         assert!(o.status.success(), "{o:?}");
         text(&o.stdout).trim().to_string()
     }
-    /// As the application does it: the message on standard input, and the state that was displayed.
+    /// Mimics the application: the message arrives on standard input, together with the state that
+    /// was displayed.
     fn begin(&self, name: &str, words: &str) -> Output {
         self.piped(
             &["ask", "-d", "--typed", "--after", "0", "-n", name, "-"],
@@ -488,7 +490,7 @@ fn changed_billing_account_requires_confirmation() {
         o.status.code() == Some(2) && text(&o.stderr).contains("key file was not set, is "),
         "{o:?}"
     );
-    // A different directory doesn't change the account.
+    // A different directory does not change the account.
     let o = h.skein("two", &["reply", "-C", ".", &name, "hi"]);
     assert!(
         o.status.code() == Some(2) && text(&o.stderr).contains("to accept this, use -m mock"),
@@ -499,7 +501,7 @@ fn changed_billing_account_requires_confirmation() {
     assert!(o.status.success() && m.asked() == 2, "{o:?}");
 }
 
-/// Reported once, before anything is sent, even if the user doesn't wait for the answer.
+/// Reported once, before anything is sent, even if the user does not wait for the answer.
 #[test]
 fn new_recipient_is_named_before_receiving_the_thread() {
     let (m, far) = (Model::new(1, Duration::ZERO), Model::new(1, Duration::ZERO));
@@ -559,7 +561,7 @@ fn stdout_contains_the_complete_answer_or_nothing() {
         (Some(0), format!("{}\n", whole(5).trim_end())),
         "{o:?}"
     );
-    // The next question fails: the previous answer isn't printed instead.
+    // The next question fails: the previous answer is not printed in its place.
     for (words, code) in [("FAIL", 1), ("HANG", 130)] {
         assert!(h
             .skein("one", &["reply", "-d", "good", words])
@@ -636,7 +638,8 @@ fn provider_text_cannot_influence_suggested_commands() {
     );
 }
 
-/// A thread directory copied from elsewhere can't determine the suggested commands or control the terminal.
+/// A thread directory copied from elsewhere cannot determine the suggested commands or control the
+/// terminal.
 #[test]
 fn crafted_thread_cannot_influence_suggested_commands() {
     let m = Model::new(1, Duration::ZERO);
@@ -671,7 +674,7 @@ fn crafted_thread_cannot_influence_suggested_commands() {
     assert_eq!(m.asked(), 1);
 }
 
-/// Commands can't read settings, keys of other routes, or other threads.
+/// Commands cannot read settings, keys of other routes, or other threads.
 #[test]
 fn commands_cannot_read_skein_data() {
     let m = Model::new(1, Duration::ZERO);
@@ -701,7 +704,7 @@ fn commands_cannot_read_skein_data() {
         .status
         .success());
     assert!(!m.body(3)["messages"].to_string().contains("sk-other"));
-    // Skein's own directories can't be used as the working directory either.
+    // Skein's own directories cannot be used as the working directory either.
     h.role("Be brief.", &["."]);
     let o = h.skein(
         ".config/skein/routes",
@@ -903,7 +906,7 @@ fn streamed_text_is_never_treated_as_a_record() {
         events.push(l);
     }
     assert!(w.wait().unwrap().success());
-    // This includes the time to start the follower.
+    // The delay includes the time to start the follower.
     assert!(late.unwrap() < Duration::from_millis(200), "{late:?}");
     assert_eq!(partial, whole(10));
     let kinds: Vec<&str> = events
@@ -1084,8 +1087,8 @@ fn stop_is_prompt_recorded_and_keeps_partial_results() {
     assert_eq!(o.status.code(), Some(130), "{o:?}");
 }
 
-/// Scripts and terminals behave the same: a termination signal ends the work, but a closed output or
-/// terminal does not.
+/// Scripts and terminals behave the same: a termination signal ends the work, but a closed output
+/// or terminal does not.
 #[test]
 fn script_can_stop_work_but_not_lose_it() {
     let m = Model::new(10, Duration::from_millis(100));
@@ -1143,7 +1146,7 @@ fn script_can_stop_work_but_not_lose_it() {
     // A reader that exits after one line has received what it needed.
     let o = sh("\"$SKEIN\" ask -n first hello | head -1");
     assert_eq!(text(&o.stdout).trim_end(), whole(10).trim_end(), "{o:?}");
-    // SIGKILL or SIGHUP.
+    // SIGKILL and SIGHUP terminate the reader, and the work still finishes.
     for (name, signal) in [("killed", libc::SIGKILL), ("hung-up", libc::SIGHUP)] {
         let mut c = h
             .command("one", &["ask", "-n", name, "hello"])
@@ -1170,7 +1173,8 @@ fn script_can_stop_work_but_not_lose_it() {
     }
 }
 
-/// A worker is suspended while a stop is requested and then killed, and new work starts in the thread.
+/// A worker is suspended while a stop is requested and then killed, and new work starts in the
+/// thread.
 #[test]
 fn stop_does_not_affect_later_work() {
     let m = Model::new(1, Duration::ZERO);
@@ -1185,7 +1189,7 @@ fn stop_does_not_affect_later_work() {
         stop.wait_with_output().unwrap().status.success(),
         "the targeted engine must have ended"
     );
-    // Killed: no lock, no worker, and its partial output has no owner.
+    // The killed engine leaves no lock and no worker, and its partial output has no owner.
     assert_eq!(skein::follow::worker(&h.thread(&name)).unwrap(), None);
     assert_eq!(h.state(&name)["state"], "stopped");
     assert!(h
@@ -1205,7 +1209,7 @@ fn stop_does_not_affect_later_work() {
         .map(|_| h.command("one", &["stop", &name]).spawn().unwrap())
         .collect();
     for s in stops {
-        // A stop request after the end reports that the thread isn't working.
+        // A stop request after the end reports that the thread is not working.
         let o = s.wait_with_output().unwrap();
         assert!(
             o.status.success() || text(&o.stderr) == "skein: the thread is not working\n",
@@ -1222,7 +1226,7 @@ fn stop_does_not_affect_later_work() {
     );
 }
 
-/// If the writer can't be identified, a stop could affect the wrong process.
+/// If the writer cannot be identified, a stop could affect the wrong process.
 #[test]
 fn unidentified_writer_is_neither_stopped_nor_waited_for() {
     let m = Model::new(1, Duration::ZERO);
@@ -1260,7 +1264,7 @@ fn writer_of_an_attended_thread_is_identified() {
             .spawn()
             .unwrap();
         while c.try_wait().unwrap().is_none() {
-            // Checked before and after, so that a start and end in between doesn't count.
+            // Checked before and after, so that a start and end in between does not count.
             let (before, writes, after) = (named(), journal::in_use(&dir).unwrap(), named());
             assert!(!writes || before || after);
             seen += u32::from(writes);
@@ -1269,7 +1273,7 @@ fn writer_of_an_attended_thread_is_identified() {
     assert!(seen > 0);
 }
 
-/// A process that waits for a pipe to close isn't blocked by detached work.
+/// A process that waits for a pipe to close is not blocked by detached work.
 #[test]
 fn detached_work_inherits_nothing_from_its_caller() {
     let m = Model::new(1, Duration::ZERO);
@@ -1295,7 +1299,7 @@ fn detached_work_inherits_nothing_from_its_caller() {
     assert!(h.skein("one", &["stop", "far"]).status.success());
 }
 
-/// However early it is stopped, the stop is recorded, and an unsent request isn't uncertain.
+/// However early it is stopped, the stop is recorded, and an unsent request is not uncertain.
 #[test]
 fn stop_immediately_after_start_is_not_lost() {
     let m = Model::new(1, Duration::ZERO);
@@ -1350,8 +1354,8 @@ fn replaced_live_file_is_not_modified() {
     assert_eq!(m.asked(), asked);
 }
 
-/// A thread directory from elsewhere can contain links. The process that holds the target file isn't
-/// affected.
+/// A thread directory from elsewhere can contain links. The process that holds the target file is
+/// not affected.
 #[test]
 fn stop_ignores_the_owner_of_a_planted_file() {
     let m = Model::new(1, Duration::ZERO);
@@ -1387,7 +1391,7 @@ fn stop_ignores_the_owner_of_a_planted_file() {
     assert!(h.skein("one", &["stop", &other]).status.success());
 }
 
-/// FIFOs in place of files don't block either.
+/// FIFOs in place of files do not block either.
 #[test]
 fn planted_fifo_is_rejected_without_blocking() {
     let m = Model::new(1, Duration::ZERO);
@@ -1444,7 +1448,7 @@ fn starting_worker_can_be_stopped() {
     assert_eq!(h.state(&other)["state"], "stopped");
 }
 
-/// The reader was slow, and new work started before it had read everything.
+/// The reader was slow, and new work started before the reader had read everything.
 #[test]
 fn slow_follower_does_not_report_a_premature_end() {
     let m = Model::new(1, Duration::ZERO);
@@ -1516,8 +1520,8 @@ fn unseen_change_prevents_sending() {
     assert_eq!(m.asked(), 1);
 }
 
-/// A run was killed while renewing the token, which isn't an event. After checking again, the user can
-/// continue.
+/// A run was killed while renewing the token, which is not an event. After checking again, the user
+/// can continue.
 #[test]
 fn record_without_an_event_does_not_block_the_next_question() {
     let m = Model::new(1, Duration::ZERO);
@@ -1585,7 +1589,7 @@ fn identical_request_id_is_sent_once() {
     let s = h.until("what-this-is", "finished");
     taken(h.begin("what-this-is", "What is this?"), "what-this-is");
     assert_eq!(s["folder"], h.0.join("one").to_str().unwrap());
-    // A different question with an existing name isn't treated as the same one.
+    // A different question with an existing name is not treated as the same question.
     let o = h.begin("what-this-is", "And this?");
     assert!(
         o.status.code() == Some(2) && text(&o.stderr).contains("already exists"),
@@ -1612,7 +1616,8 @@ fn identical_request_id_is_sent_once() {
         2
     );
 
-    // Without a message: the first command sends the request again, the second one finds that this is done.
+    // Without a message: the first command sends the request again, the second one finds that this
+    // is done.
     let name = name_in(&h.skein("one", &["ask", "FAIL"]));
     let seen = h.records(&name).len().to_string();
     let asked = m.asked();
@@ -1625,8 +1630,8 @@ fn identical_request_id_is_sent_once() {
     }
     assert_eq!(m.asked(), asked + 1);
 
-    // Twelve concurrent requests. Those made before the answer is available are rejected, and nothing is sent
-    // twice.
+    // Twelve concurrent requests. Those made before the answer is available are rejected, and
+    // nothing is sent twice.
     let asked = m.asked();
     let all: Vec<Child> = (0..12)
         .map(|_| {
@@ -1672,7 +1677,8 @@ fn identical_request_id_is_sent_once() {
     }
 }
 
-/// Two processes can both find that the question is new. The second one checks again once it has the lock.
+/// Two processes can both find that the question is new. The second one checks again once it has
+/// the lock.
 #[test]
 fn duplicate_check_is_repeated_under_the_lock() {
     use skein::engine::{
@@ -1702,7 +1708,8 @@ fn duplicate_check_is_repeated_under_the_lock() {
         )
         .map(|_| ())
     };
-    // A program started by a different test briefly holds copies of all open locks of this process.
+    // Another test's program briefly holds copies of this process's open locks, so retry while the
+    // writer lock is contended.
     let ask = |op: &str, words: &str| loop {
         match once(op, words) {
             Err(e) if e.starts_with("writer_locked") => thread::sleep(Duration::from_millis(5)),
@@ -1872,7 +1879,7 @@ fn sender_of_a_queued_message_receives_its_answer() {
         text(&o.stderr).contains("will read this before its next step"),
         "{o:?}"
     );
-    // The model or directory can't be changed while work is running.
+    // The model or directory cannot be changed while work is running.
     let name = h.leave(&["-n", "u", "RUN sleep 1"]);
     waits_for(|| h.records(&name).len() > 4);
     let o = h.skein("one", &["reply", "-m", "other", &name, "x"]);
@@ -1881,7 +1888,7 @@ fn sender_of_a_queued_message_receives_its_answer() {
         "{o:?}"
     );
     h.until(&name, "finished");
-    // If the thread isn't working, this is an ordinary reply.
+    // If the thread is not working, `--later` sends an ordinary reply.
     let o = h.skein("one", &["reply", "--later", &name, "now?"]);
     assert!(
         o.status.success() && asked(&m).last().unwrap().last().unwrap() == "now?",
@@ -1889,7 +1896,7 @@ fn sender_of_a_queued_message_receives_its_answer() {
     );
 }
 
-/// After a stop, queued messages aren't read until the user continues, and they aren't lost.
+/// After a stop, queued messages are not read until the user continues, and they are not lost.
 #[test]
 fn queued_messages_survive_a_stop_and_a_crash() {
     let m = Model::new(2, Duration::from_millis(50));
@@ -1934,7 +1941,7 @@ fn queued_messages_survive_a_stop_and_a_crash() {
             vec!["HANG", "one", "go on", "two"]
         ]
     );
-    // Once recorded, it isn't delivered again.
+    // Once the message is recorded, it is not delivered again.
     let id = first.file_name().unwrap().to_str().unwrap();
     fs::write(
         first.with_extension("taken"),
@@ -1959,7 +1966,7 @@ fn no_message_is_lost_between_two_turns() {
     for (n, words) in all.iter().enumerate() {
         thread::sleep(Duration::from_millis(n as u64 % 13));
         let said = || h.skein("one", &["reply", "-d", "t", words]);
-        // A worker that is starting or ending rejects the message, which is then not taken.
+        // A worker that is starting or ending rejects the message, and the test then retries it.
         waits_for(|| said().status.success());
     }
     waits_for(|| h.state("t")["state"] == "finished" && h.state("t")["waiting"] == json!([]));
@@ -2174,7 +2181,8 @@ fn resending_after_a_crash_is_delivered_once() {
 
 #[test]
 fn withdrawn_message_is_complete_and_a_limit_reads_no_more_messages() {
-    // It requests a command although only an answer is allowed, and takes its time.
+    // The mock model requests a command although only an answer is allowed, and the request is
+    // slow.
     let m = Model::new(1, Duration::from_secs(1));
     let h = Home::new(&m);
     let role = json!({"routes": ["mock"], "system_prompt": "Be brief.", "view": {"read": ["."]},
@@ -2331,7 +2339,7 @@ fn image_is_sent_and_stored_with_the_thread() {
             )
         );
     }
-    // Events mention the image but don't contain all of its data.
+    // Events mention the image but do not contain all of its data.
     let told = h.skein("one", &["show", "-j", "x"]);
     let told = text(&told.stdout);
     assert!(told.contains(
@@ -2404,7 +2412,7 @@ fn invalid_image_is_rejected_and_a_text_only_model_can_continue() {
         "no work may be started"
     );
     fs::write(h.0.join("one/a.png"), b"\x89PNG1").unwrap();
-    // Regardless of its share of the total.
+    // The image is omitted regardless of its share of the total size.
     assert!(h
         .skein(
             "one",
@@ -2428,16 +2436,17 @@ fn invalid_image_is_rejected_and_a_text_only_model_can_continue() {
     );
 }
 
-/// Regression test for the macOS post-multithreaded-fork `SIGABRT` in `getaddrinfo()` -> `dlopen(libnetwork)`:
-/// parallel thread discovery (`>= 32` threads) must never poison the detached worker across `ask`, `reply`,
-/// `retry`, or `answer`, including on non-numeric hostnames that exercise system DNS/libnetwork initialization.
+/// Regression test for a macOS `SIGABRT` after a multithreaded fork in `getaddrinfo()` and
+/// `dlopen(libnetwork)`: parallel thread discovery immediately below, at and above the 32-thread
+/// threshold must never poison the detached worker for `ask`, `reply`, `retry` or `answer`,
+/// including on non-numeric host names that initialize system DNS.
 #[test]
 fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
     for count in [31usize, 32, 33] {
         let m = Model::new(1, Duration::ZERO);
         let h = Home::new(&m);
-        // Add an offline RFC 2606 `.invalid` metered route that triggers `getaddrinfo` -> `libnetwork`
-        // without contacting any real provider.
+        // Add an offline RFC 2606 `.invalid` metered route that triggers the `getaddrinfo` path to
+        // `libnetwork` without contacting any real provider.
         let key_file = h.0.join(".config/skein/test.key");
         fs::write(&key_file, "sk-offline-test").unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -2460,8 +2469,8 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
                 "view": {"read": ["."]}
             }),
         );
-        // Seed `count - 1` completed background threads plus 1 target thread = `count` total directories
-        // (immediately below, at, and above the parallel discovery threshold of 32).
+        // Seed `count - 1` completed background threads plus 1 target thread = `count` total
+        // directories (immediately below, at, and above the parallel discovery threshold of 32).
         let target = h.leave(&["-n", "target", "seed"]);
         assert_eq!(target, "target");
         h.until("target", "finished");
@@ -2477,7 +2486,7 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
             "expected exactly {count} top-level thread directories"
         );
 
-        // 1. `skein reply` on existing thread (mock route) -> must succeed cleanly.
+        // 1. `skein reply` on the existing thread through the mock route must succeed cleanly.
         let o = h.skein("one", &["reply", "target", "hello again"]);
         assert!(
             o.status.success(),
@@ -2488,8 +2497,9 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
         let (_, tail) = journal::read(&h.thread("target")).unwrap();
         assert_eq!(tail, skein::frame::Tail::Clean, "count={count}");
 
-        // 2. `skein ask` (without `--after`) on `.invalid` hostname -> must NOT crash with SIGABRT;
-        //    must record a NotSent/VerifiedZero receipt and clean End instead of an orphan Intent.
+        // 2. `skein ask` without `--after` on the `.invalid` host name must not crash with SIGABRT.
+        //    It must record a NotSent/VerifiedZero receipt and a clean End instead of an orphaned
+        //    intent.
         let o = h.skein("one", &["ask", "-m", "dnsfail", "check dns"]);
         assert_eq!(
             o.status.code(),
@@ -2522,8 +2532,9 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
             "count={count}: NotSent DNS failure must not count as unknown cost"
         );
 
-        // 3. `skein reply -d` on the `.invalid` thread (same path as the reported incident) ->
-        //    must NOT crash with SIGABRT; must record a NotSent receipt and fail cleanly without an open Intent.
+        // 3. `skein reply -d` on the `.invalid` thread, the same path as the reported incident,
+        //    must not crash with SIGABRT and must record a NotSent receipt and fail cleanly without
+        //    an open intent.
         let o = h.skein("one", &["reply", "-d", &dns_name, "reply on dnsfail"]);
         assert!(o.status.success(), "count={count}: reply -d failed: {o:?}");
         let state = h.until(&dns_name, "failed");
@@ -2544,7 +2555,7 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
         assert_eq!(dns_tail, skein::frame::Tail::Clean, "count={count}");
         assert_eq!(skein::spend::Spend::of(&dns_thread).unwrap().unknown, 0);
 
-        // 4. `skein retry` on the `.invalid` thread -> must NOT crash with SIGABRT.
+        // 4. `skein retry` on the `.invalid` thread must not crash with SIGABRT.
         let o = h.skein("one", &["retry", &dns_name]);
         assert_eq!(
             o.status.code(),
@@ -2554,7 +2565,7 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
         let (dns_thread, _) = journal::read(&h.thread(&dns_name)).unwrap();
         assert!(!dns_thread.last_call_unanswered(), "count={count}");
 
-        // 5. `skein answer` resuming a paused persistent question -> must succeed cleanly.
+        // 5. `skein answer` resumes a paused persistent question and must succeed cleanly.
         {
             let mut j = journal::Journal::open_existing(&h.thread("target"), Some("look")).unwrap();
             j.append(Record::Ask {
@@ -2590,7 +2601,8 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
 }
 
 /// Relative `-C` paths must resolve against the caller's working directory before the fresh worker
-/// changes directory to `/`, and malformed `--worker` input must fail cleanly without leaving locks.
+/// changes directory to `/`, and malformed `--worker` input must fail cleanly without leaving
+/// locks.
 #[test]
 fn fresh_worker_handles_relative_chdir_and_malformed_worker_input() {
     let m = Model::new(1, Duration::ZERO);
@@ -2642,7 +2654,8 @@ fn fresh_worker_handles_relative_chdir_and_malformed_worker_input() {
         Record::Say { piped: Some(p), .. } if p.len() == big_pipe.len()
     )));
 
-    // `skein --worker` must fail closed if `expected_terms` drifted from disk settings before startup.
+    // `skein --worker` must fail closed if `expected_terms` has drifted from the settings on disk
+    // before startup.
     let mut drifted_terms = thread.terms().cloned().unwrap();
     drifted_terms.route.model = "tampered-model".into();
     let drifted_job = json!({
@@ -2682,12 +2695,13 @@ fn fresh_worker_handles_relative_chdir_and_malformed_worker_input() {
     );
 }
 
-/// Option B diagnostic guarantees:
-/// 1. Watched worker termination delivers exact kernel signal via `kqueue NOTE_EXITSTATUS`.
+/// Diagnostic guarantees for a watched worker:
+/// 1. Watched worker termination delivers the exact kernel signal through
+///    `kqueue NOTE_EXITSTATUS`.
 /// 2. `worker.err` is private (`0o600`) while active, removed automatically on clean completion,
 ///    and retained with bounded sanitized diagnostics on abnormal termination.
-/// 3. Unattended `SIGKILL` with empty `worker.err` degrades honestly to conservative fallback without
-///    inventing a failure cause or altering billing classification.
+/// 3. Unattended `SIGKILL` with an empty `worker.err` degrades to the conservative fallback without
+///    inventing a failure cause or altering the billing classification.
 #[test]
 fn watched_worker_termination_and_stderr_capture() {
     use std::os::unix::fs::PermissionsExt;
@@ -2703,7 +2717,8 @@ fn watched_worker_termination_and_stderr_capture() {
         "clean turn must remove worker.err"
     );
 
-    // Handled provider failure (HTTP 500) also records `Record::End` cleanly and removes `worker.err`.
+    // Handled provider failure (HTTP 500) also records `Record::End` cleanly and removes
+    // `worker.err`.
     let o = h.skein("one", &["ask", "-n", "err500", "FAIL"]);
     assert_eq!(o.status.code(), Some(1), "{o:?}");
     assert!(
@@ -2804,8 +2819,9 @@ fn watched_worker_termination_and_stderr_capture() {
         "unattended kill without stderr evidence must not invent a failure cause: {unattended_state}"
     );
 
-    // 4. Retained `worker.err` (e.g. panic or native runtime message) is bounded, sanitized, surfaced
-    //    unattended, and automatically cleared when the next turn completes cleanly.
+    // 4. Retained `worker.err`, such as a panic or a native runtime message, is bounded, sanitized
+    //    and surfaced unattended, and it is automatically cleared when the next turn completes
+    //    cleanly.
     let noisy = format!(
         "panic: boom (src/test.rs:42)\n\x1b[31mextra\x1b[0m\n{}",
         "x".repeat(6000)
@@ -2830,7 +2846,8 @@ fn watched_worker_termination_and_stderr_capture() {
         "billing/resend must remain conservative"
     );
 
-    // Foreground CLI watching a SIGKILLed worker reports both the kernel signal and unknown outcome.
+    // Foreground CLI watching a SIGKILLed worker reports both the kernel signal and unknown
+    // outcome.
     let fg = h
         .command("one", &["ask", "-n", "fg-kill", "HANG"])
         .spawn()
@@ -2870,7 +2887,8 @@ fn watched_worker_termination_and_stderr_capture() {
         .thread(&stopped_name)
         .join(skein::follow::WORKER_ERR)
         .exists());
-    // A racing pre-`attend` rejection (invalid option/retry while working) must not delete the active worker's `worker.err`.
+    // A racing pre-`attend` rejection (invalid option or retry while working) must not delete the
+    // active worker's `worker.err`.
     let racing = h.skein("one", &["retry", &stopped_name]);
     assert!(!racing.status.success());
     assert!(

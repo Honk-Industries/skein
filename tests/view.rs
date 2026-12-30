@@ -1,4 +1,5 @@
-//! What commands can and can't do in the read-only view. macOS enforces every restriction tested here.
+//! What commands can and cannot do in the read-only view. macOS enforces every restriction tested
+//! here.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -62,8 +63,8 @@ fn sh(view: &View, command: &str) -> (End, String) {
     (done.end, done.output.text().trim().to_string())
 }
 
-/// The command must fail in the view but work outside it, so that a typing error isn't mistaken for a
-/// restriction.
+/// The command must fail in the view but work outside it, so that a typing error is not mistaken
+/// for a restriction.
 fn refused(view: &View, command: &str, folder: &Path) {
     let outside = Command::new("/bin/sh")
         .args(["-c", command])
@@ -226,7 +227,7 @@ fn only_configured_directories_are_readable() {
     for file in open_to_all {
         assert_eq!(sh(&view, &format!("cat {file}")).1, "content", "{file}");
     }
-    // Resolved outside the sandbox, because a command can't look it up.
+    // Resolved outside the sandbox, because a command cannot look it up.
     let home = std::env::var("HOME").unwrap();
     for command in [
         "cat link",
@@ -251,7 +252,7 @@ fn only_configured_directories_are_readable() {
     let data = format!("/System/Volumes/Data{}", dir.0.join("secret.txt").display());
     refused(&view, &format!("cat {data}"), &inside);
     refused(&view, &format!("test -e {data}"), &inside);
-    // A different spelling of the path of the key file doesn't circumvent the rules.
+    // A different spelling of the path of the key file does not circumvent the rules.
     let data_key = format!("/System/Volumes/Data{}", key.display());
     let cfg: ViewConfig = serde_json::from_value(json!({"read": [&inside]})).unwrap();
     assert!(View::open(&cfg.into(), Some(&data_key))
@@ -260,7 +261,7 @@ fn only_configured_directories_are_readable() {
     // The list of mounted volumes contains the names of backups and disks.
     refused(&view, "mount", &inside);
     assert!(!sh(&view, "df -a").1.contains("/Volumes"));
-    // Different capitalization doesn't help on a case-insensitive file system.
+    // Different capitalization does not help on a case-insensitive file system.
     assert_ne!(sh(&view, "cat .ENV || cat KEY.json").0, End::Exited(0));
 }
 
@@ -282,8 +283,8 @@ fn cloned_directory_does_not_expose_denied_files() {
     fs::write(inside.join("box/plain.txt"), "contents\n").unwrap();
     let key = inside.join("deep/key.txt");
     let view = open(&[&inside], Some(&key), 4096);
-    // `clonefile` copies a complete directory, but the system checks only the directory itself. Files denied
-    // by path would then have a different path.
+    // `clonefile` copies a complete directory, but the system checks only the directory itself.
+    // Files denied by path would then have a different path.
     for (folder, file) in [
         ("box", ".env"),
         ("box/.docker", "config.json"),
@@ -300,7 +301,7 @@ fn cloned_directory_does_not_expose_denied_files() {
             "{folder}/{file}: {end:?} {text}"
         );
     }
-    // It can't be accessed by inode number either.
+    // The file cannot be accessed by inode number either.
     let m = fs::metadata(inside.join("box/.env")).unwrap();
     let (end, text) = sh(&view, &format!("cat /.vol/{}/{}", m.dev(), m.ino()));
     assert!(
@@ -466,7 +467,8 @@ fn system_services_are_blocked() {
         "control: most services must be reachable outside the sandbox: {outside}"
     );
     assert_eq!(sh(&view, &command), (End::Exited(0), String::new()));
-    // Services that ordinary programs use for user names, group names and notifications are blocked too.
+    // Services that ordinary programs use for user names, group names and notifications are blocked
+    // too.
     let basic =
         "com.apple.system.opendirectoryd.libinfo com.apple.system.opendirectoryd.membership \
         com.apple.system.notification_center";
@@ -476,7 +478,8 @@ fn system_services_are_blocked() {
     );
 }
 
-/// launchd discloses the environment of the user's jobs, and the sandbox can't restrict this query.
+/// launchd discloses the environment of the user's jobs, and the sandbox cannot restrict this
+/// query.
 #[test]
 fn launchd_is_inaccessible() {
     let dir = Dir::new();
@@ -498,8 +501,8 @@ fn launchd_is_inaccessible() {
         !inside.contains("com.apple.") && !inside.contains("environment"),
         "{inside}"
     );
-    // `launchctl` uses only one of the ports that a process inherits. A process that forks loses some of the
-    // inherited ports, so the program replaces the shell.
+    // `launchctl` uses only one of the ports that a process inherits. A process that forks loses
+    // some of the inherited ports, so the program replaces the shell.
     let ports = format!("exec {}/p ports", probe().display());
     assert_ne!(
         outside(&ports),
@@ -747,8 +750,8 @@ fn process_outside_the_group_does_not_block_skein() {
     );
 }
 
-/// A process ends with its command even if it has changed its group, session, parent and environment.
-/// Processes of other commands, or of none, continue.
+/// A process ends with its command even if it has changed its group, session, parent and
+/// environment. Processes of other commands, or of none, continue.
 #[test]
 fn fully_detached_process_ends_with_its_command() {
     let dir = Dir::new();
@@ -785,8 +788,8 @@ fn fully_detached_process_ends_with_its_command() {
     );
 }
 
-/// The system adds up the usage of processes for which the command waited. The usage of others is read
-/// before they are killed.
+/// The system adds up the usage of processes for which the command waited. The usage of others is
+/// read before they are killed.
 #[test]
 fn resource_usage_includes_child_processes() {
     let dir = Dir::new();
@@ -802,8 +805,8 @@ fn resource_usage_includes_child_processes() {
             done.end,
         )
     };
-    // Usage is also complete if the last command is a program. Shells often run it with `exec`, which would
-    // lose the usage of processes for which the shell waited.
+    // Usage is also complete if the last command is a program. Shells often run it with `exec`,
+    // which would lose the usage of processes for which the shell waited.
     for last in ["; true", " && /usr/bin/true"] {
         let (all, own, _) = used(&format!("{work}{last}"), LIMIT);
         let own = own.trim().parse::<f64>().unwrap() * 1000.0;
@@ -999,8 +1002,8 @@ fn calls(commands: &[&str]) -> Value {
     json!({"model": "mock", "choices": [{"message": {"content": null, "tool_calls": calls}}]})
 }
 
-/// End to end with the real program: the model runs commands and receives their results, and even a command
-/// that searches all visible processes doesn't find the provider key.
+/// End to end with the real program: the model runs commands and receives their results, and even a
+/// command that searches all visible processes does not find the provider key.
 #[test]
 fn commands_run_by_a_model_cannot_read_the_key() {
     let dir = Dir::new();
@@ -1100,8 +1103,8 @@ fn commands_run_by_a_model_cannot_read_the_key() {
     );
 }
 
-/// `is_hidden` decides which files Skein itself copies and stores, so it must cover every file that the
-/// sandbox hides from commands, regardless of case. Both must recognize copies and variants.
+/// `is_hidden` decides which files Skein itself copies and stores, so it must cover every file that
+/// the sandbox hides from commands, regardless of case. Both must recognize copies and variants.
 #[test]
 fn files_with_secrets_and_their_copies_are_hidden() {
     let dir = Dir::new();
@@ -1285,7 +1288,8 @@ fn branches_named_like_secrets_remain_visible_to_git() {
     assert!(!text.contains("ignoring broken ref"), "{text}");
 }
 
-/// Compare the rules for the sandbox with `is_hidden` for every combination of a name and an ending.
+/// Compare the rules for the sandbox with `is_hidden` for every combination of a name and an
+/// ending.
 #[test]
 fn sandbox_and_change_tracking_hide_the_same_files() {
     let dir = Dir::new();
@@ -1378,7 +1382,8 @@ fn sandbox_and_change_tracking_hide_the_same_files() {
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     assert!(stored.len() > 2000, "{}", stored.len());
-    // The sandbox sees an accented letter as a letter and an accent. For these names, `is_hidden` can hide more.
+    // The sandbox sees an accented letter as a letter and an accent. For these names, `is_hidden`
+    // can hide more.
     let differs = |name: &&String| match (
         is_hidden(Path::new(name)),
         readable.contains(&format!("<{name}>")),

@@ -1,5 +1,5 @@
-//! Claude through Claude Code, using a mock that sends nothing (`examples/claude.rs`). The behavior of the
-//! real program is checked manually after updates, see AGENTS.md.
+//! Claude through Claude Code, using a mock that sends nothing (`examples/claude.rs`). The behavior
+//! of the real program is checked manually after updates, see AGENTS.md.
 
 use serde_json::{json, Value};
 use skein::journal::{self, Effect, Outcome, Record};
@@ -182,7 +182,7 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
         .iter()
         .all(|r| r.billing == BillingOutcome::NotMetered && r.prompt_tokens == Some(100)));
 
-    // It is started without its own tools, memory or sessions, and never receives a key.
+    // Claude Code starts without its own tools, memory or sessions, and never receives a key.
     let start = &home.heard()[0];
     let args: Vec<&str> = start["args"]
         .as_array()
@@ -201,7 +201,8 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
     );
     assert!(!start["env"].to_string().contains("ANTHROPIC"), "{start}");
 
-    // The next question sends the complete conversation again from the journal, with the same prefix.
+    // The next question sends the complete conversation again from the journal, with the same
+    // prefix.
     assert!(home.skein(&["reply", "t", "Sure?"]).0);
     let handed = home.handed();
     assert_eq!(handed[0].len(), 2);
@@ -245,7 +246,7 @@ fn claude_code_subagent_runs_in_a_separate_process() {
         (2, true, false),
         "a subagent must not have the delegate tool"
     );
-    // A short conversation isn't cached for an hour, which would use more of the subscription.
+    // A short conversation is not cached for an hour, which would use more of the subscription.
     let told = |v: &Value, what| v["env"].to_string().contains(what);
     assert!(
         told(&starts[0], "ENABLE_PROMPT_CACHING_1H") && told(&starts[1], "FORCE_PROMPT_CACHING_5M")
@@ -338,7 +339,7 @@ fn claude_code_runs_only_on_the_subscription() {
             !ok && err.contains("extra usage is on") && err.contains("rm '"),
             "{err}"
         );
-        // It is attributed to the current request, and the command isn't run.
+        // The cost is attributed to the current request, and the command is not run.
         let replies = home.replies();
         let billing = serde_json::to_string(&replies[0].billing).unwrap();
         assert!(billing.contains(cost), "{billing}");
@@ -348,8 +349,8 @@ fn claude_code_runs_only_on_the_subscription() {
             "the turn must not continue"
         );
 
-        // Nothing else is sent either, in any thread, until the user has checked the account and confirmed
-        // it.
+        // Nothing else is sent either, in any thread, until the user has checked the account and
+        // confirmed it.
         for words in [
             &["ask", "-n", "new", "?"][..],
             &["reply", "t", "?"],
@@ -374,7 +375,8 @@ fn claude_code_runs_only_on_the_subscription() {
         let (ok, out, err) = home.skein(&["retry", "t"]);
         assert!(ok && out == "More.\n", "{err}");
     }
-    // If the billing type isn't reported, no command is run. A later omission means that it is unchanged.
+    // If the billing type is not reported, no command is run. A later omission means that the
+    // billing type is unchanged.
     let home = Home::new(json!([{"calls": [exec("ls")], "usage": false}, {"text": "More."}]));
     let (ok, _, err) = home.skein(&["ask", "-n", "t", "?"]);
     assert!(
@@ -406,7 +408,7 @@ fn builtin_claude_code_tools_are_rejected() {
         "{err}"
     );
 
-    // Skein answers a call that it can't run, and the turn continues from the journal.
+    // Skein answers a call that it cannot run, and the turn continues from the journal.
     for (call, why) in [
         (
             json!({"name": "Bash", "input": {"command": "ls"}}),
@@ -425,8 +427,8 @@ fn builtin_claude_code_tools_are_rejected() {
         assert!(home.handed()[1][2].contains(why), "{:?}", home.handed());
     }
 
-    // Claude Code doesn't know the tool by its short name. Skein ran the command, so the model still has to
-    // receive the result.
+    // Claude Code does not know the tool by its short name. Skein ran the command, so the model
+    // still has to receive the result.
     let short = json!({"name": "exec", "input": {"command": "cat a.txt"}});
     let home = Home::new(json!([{"calls": [short]}, {"text": "Forty-two."}]));
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
@@ -446,7 +448,7 @@ fn builtin_claude_code_tools_are_rejected() {
 
 #[test]
 fn incomplete_claude_code_response_is_rejected() {
-    // The configured path is a script that can't be run, and the error explains what to change.
+    // The configured path is a script that cannot be run, and the error explains what to change.
     let home = Home::new(json!([]));
     let script = home.0.join("claude");
     fs::write(&script, "#!/bin/sh\nexec claude\n").unwrap();
@@ -651,8 +653,8 @@ fn claude_code_route_rejects_unsupported_settings() {
     }
 }
 
-/// The process accepts only tool results, so with a new message it has to be restarted with the whole
-/// conversation.
+/// The process accepts only tool results, so with a new message it has to be restarted with the
+/// whole conversation.
 #[test]
 fn queued_messages_reach_claude_code() {
     let home = Home::new(
@@ -797,8 +799,8 @@ fn concurrent_model_refreshes_keep_each_result() {
     );
 }
 
-/// A refresh asks only for the list of models. It changes neither routes nor roles, and a failure keeps the
-/// previous list.
+/// A refresh asks only for the list of models. It changes neither routes nor roles, and a failure
+/// keeps the previous list.
 #[test]
 fn refreshing_models_updates_only_the_saved_list() {
     let home = Home::new(json!([]));
@@ -908,7 +910,7 @@ fn refreshing_models_updates_only_the_saved_list() {
     );
     assert_eq!(saved(), kept);
 
-    // Nothing is requested if the account can't be used.
+    // Nothing is requested if the account cannot be used.
     home.script(
         "account",
         json!({"subscriptionType": null, "apiProvider": "firstParty"}),

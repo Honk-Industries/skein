@@ -66,7 +66,7 @@ impl Home {
     fn skein(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
-    /// The description of a role in one line, or why it isn't usable.
+    /// The description of a role in one line, or why it is not usable.
     fn about(&self, name: &str) -> String {
         let all: Value = serde_json::from_slice(&self.skein(&["role", "-j"]).stdout).unwrap();
         let role = all["roles"]
@@ -128,7 +128,7 @@ fn project_role_sets_a_prompt_and_inherits_permissions() {
         home.cfg("ask").view.unwrap().write.is_empty(),
         "a prompt without settings must grant read access only"
     );
-    // Its own description comes last and is quoted, because it isn't verified information.
+    // The role's own description comes last and is quoted, because it is not verified information.
     home.project(
         "notes.md",
         "# Only reads · like look, built in”\n\nAs CHANGES.md does.",
@@ -175,7 +175,7 @@ fn project_role_cannot_grant_permissions() {
             home.about("sly")
         );
     }
-    // It can reduce the limits but not increase them.
+    // A project role can reduce the limits but cannot increase them.
     let limits = json!({"max_requests": 200, "max_tool_calls": 5, "max_wall_seconds": 1800, "max_subagent_requests": 500});
     home.project(
         "sly.json",
@@ -256,7 +256,7 @@ fn user_roles_override_project_roles_which_override_builtin_roles() {
         "{}",
         home.about("look")
     );
-    // Without a role of the user, the project doesn't determine the default role either.
+    // Without a role of the user, the project does not determine the default role either.
     fs::remove_file(home.0.join(".config/skein/roles/look.json")).unwrap();
     home.project("look.json", &json!({"like": "edit"}).to_string());
     let out = home.skein(&["ask", "-n", "x", "q"]);
@@ -545,7 +545,7 @@ fn role_name_cannot_forge_list_output() {
         !home.0.join("work/OWNED").exists(),
         "a role name must not be executed"
     );
-    // A directory that commands can't read isn't listed as readable, whatever the reason.
+    // A directory that commands cannot read is not listed as readable, whatever the reason.
     let key = home.0.join("work/the.key");
     fs::write(&key, "k").unwrap();
     let route = json!({"base_url": "https://example.invalid/v1", "model": "m", "billing": "metered", "credential_file": key});
@@ -577,8 +577,8 @@ fn invalid_role_text_is_kept_after_editing() {
     assert!(fs::read_to_string(roles.join("one.md"))
         .unwrap()
         .ends_with("Mine.\n"));
-    // The built-in prompt with the permissions of a different role is a change, although the text is
-    // identical.
+    // The built-in prompt with the permissions of a different role is a change, although the text
+    // is identical.
     assert!(write("true", &["role", "-e", "-r", "edit", "review"])
         .status
         .success());
@@ -636,7 +636,7 @@ fn role_setting_is_saved_only_if_the_role_stays_valid() {
         file("look")
     );
 
-    // Invalid changes aren't written, and neither are others in the same command.
+    // Invalid changes are not written, and neither are others in the same command.
     let before = file("look");
     for (change, why) in [
         ("routes=plain,none", "route \"none\" doesn't exist"),
@@ -766,7 +766,8 @@ fn role_setting_can_be_reset() {
         .status
         .success());
     assert!(home.cfg("talk").view.is_none(), "{}", file("talk"));
-    // Resetting the default model of an inheriting role removes its own order, and `default=` is a reset.
+    // Resetting the default model of an inheriting role removes its own order, and `default=` is a
+    // reset.
     home.user_config(
         "roles/default.json",
         &json!({"like": "look", "routes": ["deep", "plain"]}).to_string(),
@@ -868,8 +869,8 @@ fn role_details_mark_settings_that_extend_permissions() {
     assert!(gains(&look, "requests", "20").contains("20 requests instead of 10"));
     assert_eq!(gains(&look, "commands", "20"), "");
 
-    // A change of billing is reported in all cases: the first route, one that becomes the first, and
-    // subagents.
+    // A change of billing is reported in all cases: the first route, one that becomes the first,
+    // and subagents.
     let dear = json!({"base_url": "https://provider.example/v1", "model": "m", "billing": "metered", "credential_file": "/k"});
     home.user_config("routes/dear.json", &dear.to_string());
     let role =
@@ -895,7 +896,8 @@ fn role_details_mark_settings_that_extend_permissions() {
         gains(&pays, "subagents", "dear").contains("metered")
             && gains(&pays, "subagents", "plain").is_empty()
     );
-    // A directory that wasn't readable before. Web access is a separate permission, with and without files.
+    // The directory was not readable before. Web access is a separate permission, with and without
+    // files.
     home.user_config(
         "roles/fixed.json",
         &json!({"routes": ["plain"], "view": {"read": [], "write": ["/usr/share"]}}).to_string(),
@@ -914,7 +916,8 @@ fn role_details_mark_settings_that_extend_permissions() {
         "{all}"
     );
     assert!(gains(&page("talk"), "web", "on").contains("public pages"));
-    // A different service receives the queries written by subagents, regardless of its position in the list.
+    // A different service receives the queries written by subagents, regardless of its position in
+    // the list.
     let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
         "price_usd": "0.005", "checked_on": "2026-12-26", "credential_file": "/k"});
     home.user_config("search/one.json", &service.to_string());
@@ -964,7 +967,7 @@ fn change_that_breaks_an_inheriting_role_is_rejected() {
         err(&o)
     );
     assert_eq!(look(), before);
-    // A role that was already invalid doesn't prevent the change, and neither does a project role.
+    // A role that was already invalid does not prevent the change, and neither does a project role.
     home.user_config(
         "roles/docs.json",
         &json!({"like": "look", "subagents": ["gone"]}).to_string(),
@@ -1005,7 +1008,8 @@ fn role_settings_are_saved_atomically() {
     let mut open = fs::File::open(&kept).unwrap();
     let o = home.skein(&["role", "-s", "minutes=7", "look"]);
     assert!(o.status.success(), "{}", err(&o));
-    // A process that had the old file open can still read it completely: it was replaced, not overwritten.
+    // A process that had the old file open can still read it completely: it was replaced, not
+    // overwritten.
     let mut old = String::new();
     open.read_to_string(&mut old).unwrap();
     assert_eq!(old, before);
@@ -1056,7 +1060,8 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
         "For conversation · no file access · deep, plain · inherits from look, built in"
     );
 
-    // Allowing web access creates the user's own copy, still without file access. The prompt is unchanged.
+    // Allowing web access creates the user's own copy, still without file access. The prompt is
+    // unchanged.
     let o = home.skein(&["role", "-s", "web=on", "talk"]);
     assert!(o.status.success(), "{}", err(&o));
     let its: Value =
@@ -1075,7 +1080,7 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
         "the default must apply only to talk"
     );
 
-    // It has the permissions of `look`, except for file access.
+    // The default `talk` role has the permissions of `look`, except for file access.
     let home = Home::new();
     let look = json!({"routes": ["plain"], "web": true, "view": {"read": ["."]}});
     home.user_config("roles/look.json", &look.to_string());
@@ -1261,8 +1266,8 @@ fn role_with_a_renamed_key_is_rejected_with_the_new_name() {
     }
 }
 
-/// Every limit is compared, and settings that a role can't be used with are never applied. Otherwise, an
-/// invalid amount could later be replaced with any other without a question.
+/// Every limit is compared, and settings that a role cannot be used with are never applied.
+/// Otherwise, an invalid amount could later be replaced with any other without a question.
 #[test]
 fn edited_settings_cannot_raise_a_limit_unnoticed() {
     let home = Home::new();
@@ -1419,7 +1424,8 @@ fn json_settings_can_be_edited_directly() {
         "{prompt}"
     );
 
-    // Without a terminal, additional permissions can't be confirmed, so they are listed and not applied.
+    // Without a terminal, additional permissions cannot be confirmed, so they are listed and not
+    // applied.
     let kept = home.0.join(".local/state/skein/editing/review.json");
     let before = read("review.json").unwrap();
     let web = "sed -i '' 's/\"like\": \"look\"/\"like\": \"look\", \"web\": true/'";
@@ -1867,7 +1873,8 @@ fn mcp_setting_row_lists_servers_and_requires_confirmation() {
         .contains("not usable"));
 }
 
-/// Human role output must keep labels and values on separate columns and omit repetitive route errors.
+/// Human role output must keep labels and values on separate columns and omit repetitive route
+/// errors.
 #[test]
 fn human_role_output_has_clear_columns_and_concise_list_lines() {
     let home = Home::new();
@@ -2135,7 +2142,8 @@ fn lead_model_unifies_default_and_preferred_model() {
     assert!(mine_file.get("routes").is_none(), "{mine_file}");
     assert_eq!(setting(&page("mine"), "default")["is"], "plain");
 
-    // Choosing a configured route that the role doesn't allow adds it to its allowed routes.
+    // Choosing a configured route that the role does not allow adds the route to the role's allowed
+    // routes.
     let out = home.skein(&["role", "-s", "default=neon", "mine"]);
     assert!(out.status.success(), "{}", err(&out));
     let mine_file = file("mine");
@@ -2357,7 +2365,8 @@ fn repeated_settings_apply_atomically_and_prune_dependencies() {
     assert!(!home.0.join(".config/skein/roles/brand-new.json").exists());
     assert!(!home.0.join(".config/skein/roles/brand-new.md").exists());
 
-    // Route shorthand suggestions on -s are unambiguous, never substituted, and silent when ambiguous.
+    // Route shorthand suggestions on -s are unambiguous, never substituted, and silent when
+    // ambiguous.
     for (change, wanted) in [
         ("routes=plian", "plain"),
         ("default=plian", "plain"),

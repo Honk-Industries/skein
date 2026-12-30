@@ -68,7 +68,7 @@ def licences(tree, env, target):
 
 
 def workspace_version(tree):
-    """Read the single authoritative version from `[workspace.package]` and require all workspace crates to inherit it."""
+    """Read the version from `[workspace.package]` and require every crate to inherit it."""
     root_data = tomllib.loads((tree / "Cargo.toml").read_text(encoding="utf-8"))
     ws_version = root_data.get("workspace", {}).get("package", {}).get("version")
     if not isinstance(ws_version, str) or not ws_version:
@@ -82,7 +82,8 @@ def workspace_version(tree):
 
 
 def version_of(tree, tags):
-    """The workspace version, if every version tag of the commit agrees with `[workspace.package]`."""
+    """The workspace version, if every version tag of the commit agrees with
+    `[workspace.package]`."""
     ws_version = workspace_version(tree)
     mismatched = [t for t in tags if t.removeprefix("v") != ws_version]
     if mismatched:
@@ -98,7 +99,7 @@ def require_clean_tree(root=ROOT):
 
 
 def _parse_sha256sums(text, source_label):
-    """Parse a SHA256SUMS file strictly into `{filename: digest}`, rejecting malformed or conflicting lines."""
+    """Parse SHA256SUMS into `{filename: digest}`, rejecting malformed or conflicting lines."""
     entries = {}
     for lineno, raw in enumerate(text.splitlines(), 1):
         if not raw.strip():
@@ -170,7 +171,7 @@ def build(target):
             "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(f"--remap-path-prefix={a}={b}" for a, b in reversed(places)),
             "CFLAGS": " ".join(f"-ffile-prefix-map={a}={b}" for a, b in reversed(places)),
             "CARGO_TARGET_DIR": str(room / "target"),
-            # Strip debuginfo so C dependencies' unremapped source paths are not embedded in the binary.
+            # Strip debuginfo: C dependencies' unremapped source paths would otherwise be embedded.
             "CARGO_PROFILE_RELEASE_STRIP": "debuginfo",
             "SOURCE_DATE_EPOCH": when,
             "ZERO_AR_DATE": "1",
@@ -204,7 +205,8 @@ def pack(files, top, when):
     """Identical files produce an identical archive."""
     raw = io.BytesIO()
     with tarfile.open(fileobj=raw, mode="w", format=tarfile.USTAR_FORMAT) as tar:
-        # Omit directory entries: tar would replace a symbolic link of the same name with a directory.
+        # Omit directory entries. On extraction, tar replaces a symbolic link of the same name with
+        # a directory.
         for name in sorted(files):
             info = tarfile.TarInfo(f"{top}/{name}")
             data, info.mode = files[name]
@@ -264,7 +266,7 @@ def verify_archive_manifest(archive):
 
 
 def formula(archive, url=None, github=False, tag=None):
-    """Generate a Homebrew formula referring to one verified Apple Silicon archive by SHA-256."""
+    """Generate a Homebrew formula that refers to one verified Apple silicon archive by SHA-256."""
     version = verify_archive_manifest(archive)
     if tag and tag.removeprefix("v") != version:
         sys.exit(f"release: tag {tag!r} does not match archive version {version!r}")
@@ -307,7 +309,7 @@ end
 
 
 def write_tap(tap_dir, archive, url=None, github=False, tag=None):
-    """Write Formula/skein.rb into a Homebrew tap checkout (`honk-industries/homebrew-tap`)."""
+    """Write `Formula/skein.rb` into a checkout of `honk-industries/homebrew-tap`."""
     content = formula(archive, url=url, github=github, tag=tag)
     formula_path = tap_dir / "Formula" / "skein.rb"
     formula_path.parent.mkdir(parents=True, exist_ok=True)
@@ -317,7 +319,10 @@ def write_tap(tap_dir, archive, url=None, github=False, tag=None):
 
 
 def _remote_tag_commit(tag, root=ROOT):
-    """Return the commit OID referenced by remote `origin` tag `tag` (peeling annotated tags), or `None`."""
+    """Return the commit that tag `tag` on `origin` refers to, peeling annotated tags.
+
+    Returns `None` when the remote has no such tag.
+    """
     out = run("git", "ls-remote", "--tags", "origin", f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}", cwd=root)
     refs = {}
     for line in out.splitlines():
@@ -328,7 +333,7 @@ def _remote_tag_commit(tag, root=ROOT):
 
 
 def ensure_tag(tag, commit, version, root=ROOT):
-    """Ensure local and remote tag `tag` both exist and point strictly to `commit`; fail closed on mismatch."""
+    """Require local and remote tag `tag` to point to `commit`, and fail closed on a mismatch."""
     local_probe = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"], cwd=root, capture_output=True, text=True)
     if local_probe.returncode == 0:
         local_commit = run("git", "rev-list", "-n", "1", tag, cwd=root).strip()
@@ -348,7 +353,7 @@ def ensure_tag(tag, commit, version, root=ROOT):
 
 
 def verify_existing_release(tag, archive, expected_sha, room, root=ROOT, meta=None):
-    """Verify an existing GitHub release is published, complete, and byte-identical before reusing it on resume."""
+    """Verify that an existing release is published, complete and byte-identical for reuse."""
     if meta is None:
         meta = json.loads(run("gh", "release", "view", tag, "--json", "isDraft,assets", cwd=root))
     if meta.get("isDraft"):
@@ -376,7 +381,7 @@ def verify_existing_release(tag, archive, expected_sha, room, root=ROOT, meta=No
 
 
 def ensure_release(tag, version, archive, out_dir, notes, room, root=ROOT):
-    """Publish GitHub release `tag`, or verify and reuse it when resuming an interrupted publication."""
+    """Publish GitHub release `tag`, or verify and reuse it when resuming a publication."""
     expected_sha = archive_sha256(archive)
     probe = subprocess.run(["gh", "release", "view", tag, "--json", "isDraft,assets"], cwd=root, capture_output=True, text=True)
     if probe.returncode == 0:
@@ -394,7 +399,10 @@ def ensure_release(tag, version, archive, out_dir, notes, room, root=ROOT):
 
 
 def upgrade_homebrew(version, tap_name=DEFAULT_TAP_NAME, formula_ref=DEFAULT_FORMULA_REF):
-    """Refresh only the private tap checkout and install/upgrade/reinstall and test Skein without global `brew update`."""
+    """Refresh only the private tap, then install, upgrade or reinstall Skein and test it.
+
+    No global `brew update` runs, so unrelated formulae stay untouched.
+    """
     brew_env = {**os.environ, "HOMEBREW_NO_AUTO_UPDATE": "1"}
     tap_repo_dir = Path(run("brew", "--repository", tap_name, env=brew_env).strip())
     if tap_repo_dir.is_dir():
@@ -412,7 +420,7 @@ def upgrade_homebrew(version, tap_name=DEFAULT_TAP_NAME, formula_ref=DEFAULT_FOR
 
 
 def run_release_verification(verify_cmd, verified, root=ROOT):
-    """Run or record release verification without requiring `scripts/check.py`."""
+    """Run or record the release verification without requiring `scripts/check.py`."""
     if verify_cmd is not None and verified is not None:
         sys.exit("release: pass at most one of --verify-cmd or --verified")
     if verify_cmd is not None:
@@ -436,7 +444,7 @@ def run_release_verification(verify_cmd, verified, root=ROOT):
 
 
 def publish(dry_run, verify_cmd, verified, upgrade, tap_repo, notes, root=ROOT):
-    """Verify release, build reproducible arm64 archive, tag, publish/resume GitHub release, and update private tap."""
+    """Verify, build a reproducible arm64 archive, tag, publish, and update the private tap."""
     tap_name, formula_ref = _tap_ref_from_repo(tap_repo)
     require_clean_tree(root=root)
     branch = run("git", "rev-parse", "--abbrev-ref", "HEAD", cwd=root).strip()
@@ -521,7 +529,7 @@ def _start_hold_server(release_event):
 
 
 def check(archive):
-    """Test install, active-work upgrade, reinstall, and removal without touching the host or repository."""
+    """Test install, upgrade during work, reinstall and removal in isolation."""
     failed = []
 
     def ok(what, is_so, why=""):
@@ -565,7 +573,7 @@ def check(archive):
         ok("the archive contains the third-party licenses", "ring" in (local / "share/doc/skein/THIRD-PARTY").read_text())
         ok("the programs contain no build paths", not any(w in p.read_bytes() for w in (b"/Users/", b"/home/runner", b"skein-release-") for p in (local / "bin").iterdir()))
 
-        # Existing files of the user.
+        # Files that the user already had before the upgrade.
         (home / ".config/skein/routes").mkdir(parents=True, exist_ok=True)
         (home / ".config/skein/routes/here.json").write_text('{"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}')
         (home / ".config/skein/roles/mine.json").write_text('{"routes": ["here"]}')
@@ -582,7 +590,7 @@ def check(archive):
         before = user_files()
         ok("a question is recorded even if the request fails", any("threads/mine/old" in f for f in before), list(before))
 
-        # Simulate upgrade during active work: unlink & reinstall binaries while a worker is running.
+        # Simulate an upgrade during active work by replacing the binaries while a worker runs.
         release_event = threading.Event()
         server, port = _start_hold_server(release_event)
         try:
@@ -592,7 +600,7 @@ def check(archive):
             (home / ".config/skein/roles/active.json").write_text('{"routes": ["live"], "view": null}')
             code, out, err = skein("ask", "-d", "-r", "active", "-n", "in-flight", "Finish across upgrade")
             ok("active worker starts before upgrade", code == 0, out + err)
-            # Unlink binaries just like `brew upgrade` replaces the cellar symlink/binaries mid-flight.
+            # Unlink the binaries mid-flight, as `brew upgrade` replaces the cellar links.
             for rel in ("bin/skein", "bin/skein-app", "bin/skein-login"):
                 (local / rel).unlink()
             install()

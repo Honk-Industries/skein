@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The resource usage of the interface on this Mac: CPU time, wakeups and memory, from system counters."""
+"""The resource usage of the interface on this Mac, read from the system counters: CPU time,
+wakeups and memory."""
 import ctypes, subprocess, sys, time
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import check
@@ -7,7 +8,7 @@ import check
 libc = ctypes.CDLL(None)
 
 
-class Usage(ctypes.Structure):  # rusage_info_v4, up to what is needed
+class Usage(ctypes.Structure):  # `rusage_info_v4`, cut short after the fields that are read
     _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [(n, ctypes.c_uint64) for n in
         "user system pkg_idle_wkups interrupt_wkups pageins wired resident footprint start exit c_user c_system c_pkg c_int c_pageins c_elapsed read written q_default q_maint q_bg q_util q_legacy q_init q_inter billed serviced lwritten lmax instr cycles energy sys_energy".split()] + [("rest", ctypes.c_uint64 * 8)]
 
@@ -21,6 +22,7 @@ libc.mach_timebase_info(ctypes.byref(tb))
 
 
 def usage(pid):
+    """CPU milliseconds, wakeups and memory in megabytes of one process, from `proc_pid_rusage`."""
     u = Usage()
     if libc.proc_pid_rusage(pid, 4, ctypes.byref(u)):
         raise SystemExit("cannot read the counters")
@@ -33,6 +35,7 @@ def pid_in(t):
 
 
 def span(name, t, seconds):
+    """Print the average CPU use, wakeups and memory of the window's process over `seconds`."""
     pid = pid_in(t)
     a = usage(pid)
     time.sleep(seconds)

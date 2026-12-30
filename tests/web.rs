@@ -1,5 +1,5 @@
-//! Subagents with web access: the real program, a mock model that follows its task, and a mock web, all on
-//! this computer. No test accesses the network.
+//! Subagents with web access: the real program, a mock model that follows its task, and a mock web,
+//! all on this computer. No test accesses the network.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -47,9 +47,9 @@ fn request(s: &TcpStream) -> (Vec<String>, String) {
     (head, String::from_utf8(body).unwrap())
 }
 
-/// A lead that receives `GO` starts the subagents defined by the test. They aren't part of the user's message,
-/// because that would make their addresses the user's. A subagent follows the steps of its task, one per
-/// response: `open N`, `run COMMAND`, and finally `say WORDS`.
+/// A lead that receives `GO` starts the subagents defined by the test. They are not part of the
+/// user's message, because that would make their addresses the user's. A subagent follows the steps
+/// of its task, one per response: `open N`, `run COMMAND`, and finally `say WORDS`.
 fn models() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -629,7 +629,7 @@ fn redirect_to_another_site_is_not_followed() {
         "{all:?}"
     );
 
-    // A host name isn't resolved a second time, because the result could differ.
+    // A host name is not resolved a second time, because the result could differ.
     let back = home.send("https://turns.example/", "open 14; say done");
     assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
     assert!(text(&home.results("t/w")[14]["output"]).contains("somewhere else"));
@@ -664,7 +664,8 @@ fn unreadable_page_content_is_reported() {
             "<div id=root></div><script>{}</script>You need scripts.",
             "a();".repeat(900)
         )),
-        // Like a large directory on GitHub: part of the list is present, the rest requires a script.
+        // Like a large directory on GitHub: part of the list is present, the rest requires a
+        // script.
         "/list" => {
             let rest = json!({"items": vec!["another name in the list"; 1000]});
             page(&format!(
@@ -734,7 +735,7 @@ fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {
         text(&r[1]["error"]).contains("invalid link number 2")
             && text(&r[2]["error"]).contains("invalid link number 0")
     );
-    // An address in an answer doesn't become one that can be opened.
+    // An address in an answer does not become one that can be opened.
     home.send("Go on.", "open 2; say done");
     assert!(text(&home.results("t/w")[3]["error"]).contains("invalid link number 2"));
     assert_eq!(asked(&web), ["a.example/"]);
@@ -873,7 +874,8 @@ fn killed_subagent_blocks_no_other_and_its_files_are_removed() {
         self::journal::read(&home.dir(n)).is_ok_and(|(t, _)| t.records.iter().any(is))
     };
     until("both want it", &|| opening("t/w0") && opening("t/w1"));
-    // The subagent that fetches a page holds its lock. If it is killed, the other one gets the lock.
+    // The subagent that fetches a page holds its lock. If it is killed, the other one gets the
+    // lock.
     let pid = |n: &str| {
         skein::durability::holder(&home.dir(n).join("live"))
             .unwrap()
@@ -942,7 +944,8 @@ fn truncated_shared_page_is_fetched_again() {
     let its = Arc::clone(&shelf);
     let whole = format!("<p>{} the last word", "many words ".repeat(250));
     let (at, web) = sites(move |_, path| {
-        // Before the other subagent receives its first page, the one shared by the first subagent is truncated.
+        // Before the other subagent receives its first page, the one shared by the first subagent
+        // is truncated.
         let began = Instant::now();
         while path == "/other" && began.elapsed().as_secs() < 10 {
             let files = std::fs::read_dir(&*its.lock().unwrap())
@@ -1075,7 +1078,8 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
     let e = of(&home.send_all("", one(json!({"give": ["reader"]}))));
     assert!(e.contains("had local file access"), "{e}");
     assert!(of(&home.send_all("", one(json!({"changes": true})))).contains("read-only"));
-    // Continuing a web subagent doesn't require the option again, and private data still can't be sent.
+    // Continuing a web subagent does not require the option again, and private data still cannot be
+    // sent.
     let back = home.send_all("", json!([{"name": "w", "task": "say x"}]));
     assert_eq!(back["subagents"][0]["answer"], "x", "{back}");
     let e = of(&home.send_all("", json!([{"name": "w", "task": "say x", "web": false}])));
@@ -1114,7 +1118,7 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
         of(&last).contains("piped input cannot be passed to a web or search subagent"),
         "{last}"
     );
-    // The user can't pass piped input to a web subagent either.
+    // The user cannot pass piped input to a web subagent either.
     let mut c = home.command(&["reply", "t/w", "say x"]);
     let mut child = c
         .stdin(Stdio::piped())
@@ -1131,8 +1135,8 @@ fn address_found_only_in_files_is_not_passed_to_a_web_subagent() {
     );
 }
 
-/// In a real run, a lead omitted the second mention, and eight subagents tried to use a network that they
-/// couldn't access.
+/// In a real run, a lead omitted the second mention, and eight subagents tried to use a network
+/// that they could not access.
 #[test]
 fn address_requires_the_web_permission() {
     let (url, seen) = models();
@@ -1246,7 +1250,7 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
             });
         all.collect()
     };
-    // In the home directory, where files can't be read.
+    // Within the home directory, where files cannot be read.
     let ask = |words: &str| {
         let begun = dir("t").exists();
         let args = if begun {
@@ -1276,7 +1280,7 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
         "{its:?}"
     );
     assert_eq!(asked(&web), ["a.example/"]);
-    // A subagent that reads files would have none to read, so it isn't started.
+    // A subagent that reads files would have none to read, so it is not started.
     ask(&go(
         "",
         json!([{"name": "f", "task": "run cat work/a.txt; say x", "web": false}]),
@@ -1287,7 +1291,8 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
         results("t")
     );
     assert!(!dir("t/f").exists());
-    // The lead has one tool, and its prompt doesn't mention files or commands that it can't use.
+    // The lead has one tool, and its prompt does not mention files or commands that the lead cannot
+    // use.
     for b in seen
         .lock()
         .unwrap()
@@ -1501,7 +1506,8 @@ fn research_from_home_without_web_fails_before_creating_a_thread() {
     assert!(human.contains("blocked here"), "{human}");
     assert!(!human.contains("can read this directory"), "{human}");
 
-    // A writable role with web=on must still fail closed in the home directory before creating a thread.
+    // A writable role with web=on must still fail closed in the home directory before creating a
+    // thread.
     home.role(json!({
         "view": {"read": ["."], "write": ["."]},
         "web": true
@@ -1530,8 +1536,8 @@ fn page_conversion_ends_with_the_time_of_the_turn() {
     });
     let home = Home::new(&url, &at, json!({}));
     home.send("https://a.example/", "say ready");
-    // One second is reserved for the answer. The user continues the subagent directly, because a lead doesn't start
-    // one if so little time is left.
+    // One second is reserved for the answer. The user continues the subagent directly, because a
+    // lead does not start one if so little time is left.
     home.role(
         json!({"web": true, "limits": {"max_subagent_requests": 200, "max_wall_seconds": 5}}),
     );

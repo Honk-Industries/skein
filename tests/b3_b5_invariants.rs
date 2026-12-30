@@ -1,7 +1,7 @@
 //! Cost accounting and crash recovery, offline: loopback only, without any cost.
 //!
-//! Uses the real `skein` library and binary with a mock HTTP server based on `std::net::TcpListener`, and no
-//! additional crates.
+//! Uses the real `skein` library and binary with a mock HTTP server based on
+//! `std::net::TcpListener`, and no additional crates.
 
 use serde_json::{json, Value};
 use skein::engine::{execute, CancelBoundary, RunAction, RunOptions, RunOutcome};
@@ -187,7 +187,8 @@ impl MockServer {
             while !stop_thread.load(Ordering::SeqCst) {
                 match listener.accept() {
                     Ok((mut stream, _)) => {
-                        // BSD-derived systems hand the listener's non-blocking flag to accepted sockets.
+                        // BSD-derived systems hand the listener's non-blocking flag to accepted
+                        // sockets.
                         stream.set_nonblocking(false).unwrap();
                         if let Some(req) = read_http_request(&mut stream) {
                             let idx = {
@@ -262,8 +263,8 @@ struct CmdResult {
     stderr: String,
 }
 
-/// The directory that contains the thread is used as the home directory, so that no test accesses the real
-/// one.
+/// The directory that contains the thread is used as the home directory, so that no test accesses
+/// the real one.
 fn home_of(args: &[&str]) -> PathBuf {
     let thread = args
         .iter()
@@ -468,7 +469,8 @@ fn corrupt_length_cannot_erase_committed_frames() {
     );
 }
 
-/// A cost that can't be parsed exactly is unknown. A valid cost is kept, even for an unusable response.
+/// A cost that cannot be parsed exactly is unknown. A valid cost is kept, even for an unusable
+/// response.
 #[test]
 fn response_cost_is_recorded_or_unknown() {
     let chunk = r#"data: {"choices":[{"delta":{"content":"partial"}}],"usage":{"cost":0.0001}}"#;
@@ -683,7 +685,8 @@ fn pico_usd_amounts_are_exact_and_conserved() {
     assert!(PicoUsd::parse_decimal_str("-0.01", false).is_err());
     assert!(PicoUsd::parse_decimal_str("NaN", false).is_err());
 
-    // With the user's own provider key, the cost consists of OpenRouter's fee and the provider's price.
+    // With the user's own provider key, the cost consists of OpenRouter's fee and the provider's
+    // price.
     let own = |details: Value| {
         let usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.005, "is_byok": true, "cost_details": details});
         parse_usage_and_billing(Some(&usage), false, None).4
@@ -703,7 +706,7 @@ fn pico_usd_amounts_are_exact_and_conserved() {
             "the fee must not be reported as the cost"
         );
     }
-    // The provider's charge is stated, but can't be read or attributed.
+    // The provider's charge is stated, but cannot be read or attributed.
     for (is_byok, amount) in [
         (Value::Null, json!(0.00030000000000000003)),
         (Value::Null, json!(-1)),
@@ -732,8 +735,8 @@ fn pico_usd_amounts_are_exact_and_conserved() {
             "{usage}: {billing:?}"
         );
     }
-    // If the response doesn't specify whose key was used, the provider may charge separately. If it was
-    // OpenRouter's key, the cost includes that charge.
+    // If the response does not specify whose key was used, the provider may charge separately. If
+    // the key was OpenRouter's, the cost includes that charge.
     let mut usage = json!({"prompt_tokens": 9, "completion_tokens": 9, "cost": 0.95,
         "cost_details": {"upstream_inference_cost": 19}});
     assert!(matches!(
@@ -935,8 +938,8 @@ fn pico_usd_amounts_are_exact_and_conserved() {
 // 2. SIGKILL and SIGTERM at every step.
 // ---------------------------------------------------------------------------
 
-/// After a kill between any two steps, the journal describes what is known, nothing is automatically sent or
-/// run again, and the thread can continue.
+/// After a kill between any two steps, the journal describes what is known, nothing is
+/// automatically sent or run again, and the thread can continue.
 #[test]
 fn sigkill_at_every_step_is_recoverable() {
     use std::os::unix::process::ExitStatusExt;
@@ -957,8 +960,8 @@ fn sigkill_at_every_step_is_recoverable() {
         .concat();
         run_skein(&all)
     };
-    // Each case gives the step name, whether the step uses commands, the number of requests sent, the
-    // uncertain operation, and the recorded event kinds.
+    // Each case gives the step name, whether the step uses commands, the number of requests sent,
+    // the uncertain operation, and the recorded event kinds.
     let one = ["open", "say", "model_intent"];
     let two = [&one[..], &["model_receipt", "tool_intent"]].concat();
     for (step, commands, sent, doubt, known) in [
@@ -1165,8 +1168,8 @@ fn lost_connection_is_recorded_with_unknown_cost() {
     assert_eq!(spend(&thread).unknown, 2);
 }
 
-/// The cost of a rejected request is unknown on a metered route and zero on a local one. The error message
-/// is extracted from the response, which is recorded unchanged.
+/// The cost of a rejected request is unknown on a metered route and zero on a local route. The
+/// error message is extracted from the response, which is recorded unchanged.
 #[test]
 fn rejection_keeps_the_provider_message_and_unknown_cost() {
     let root = TestDir::new("refused");
@@ -1266,12 +1269,13 @@ fn rejection_keeps_the_provider_message_and_unknown_cost() {
     }
 }
 
-/// A local proxy can forward requests to a paid provider. Failed requests are free only if previous ones
-/// were answered at no cost, and not once a price has been reported.
+/// A local proxy can forward requests to a paid provider. Failed requests are free only if previous
+/// requests were answered at no cost, and not once a price has been reported.
 #[test]
 fn failed_local_request_is_free_only_if_previous_ones_were() {
     let root = TestDir::new("proxy");
-    // Rejected, disconnected before the price, an error in place of an answer, and a truncated response.
+    // Rejected, disconnected before the price, an error in place of an answer, and a truncated
+    // response.
     let failures = [
         ("500 No", "no"),
         ("200 OK", r#"{"choices": [{"message": {"content": "Half"#),
@@ -1322,8 +1326,8 @@ fn failed_local_request_is_free_only_if_previous_ones_were() {
     }
 }
 
-/// A partially written header is an incomplete record. It is reported, repaired only when the thread
-/// continues, and never treated as damage.
+/// A partially written header is an incomplete record. It is reported, repaired only when the
+/// thread continues, and never treated as damage.
 #[test]
 fn truncated_header_is_repaired_only_on_request() {
     let dir = TestDir::new("torn-header");
@@ -1371,7 +1375,8 @@ fn truncated_header_is_repaired_only_on_request() {
     }
 }
 
-/// A program being started by a different test briefly holds copies of all locks of this process.
+/// A program being started by a different test briefly holds copies of every lock of this process,
+/// so retry for a short time.
 fn unlocked<T>(mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
     for _ in 0..200 {
         match f() {
@@ -1481,7 +1486,7 @@ fn streamed_turns_keep_a_stable_prefix_and_their_cost() {
     expected_lengths.clear();
 }
 
-/// A different provider responded and may have charged for it. The response isn't used.
+/// A different provider responded and may have charged for it. The response is not used.
 #[test]
 fn response_from_a_different_provider_is_rejected() {
     let root = TestDir::new("provider-escape");
@@ -1541,7 +1546,7 @@ fn response_from_a_different_provider_is_rejected() {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Critical guarantees. The gate requires these tests by name.
+// 4. Critical guarantees. The verification gate requires these tests by name.
 // ---------------------------------------------------------------------------
 
 #[test]
@@ -1658,7 +1663,8 @@ fn invalid_settings_fail_closed() {
         );
     }
 
-    // Removed settings are rejected like unknown ones and not ignored, because the user may rely on them.
+    // Removed settings are rejected like unknown ones and not ignored, because the user may rely on
+    // them.
     for old in [
         r#""budget":{"cap_usd":"1.00","ledger_dir":"/tmp/x"}"#,
         r#""tools":{"read":{"enabled":true}}"#,

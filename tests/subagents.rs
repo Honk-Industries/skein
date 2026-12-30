@@ -1,5 +1,5 @@
-//! Subagents: a model that delegates tasks, with the real program and a mock model on this computer that
-//! follows the instructions in the task.
+//! Subagents: a model that delegates tasks, with the real program and a mock model on this computer
+//! that follows the instructions in the task.
 #![cfg(target_os = "macos")]
 
 use serde_json::{json, Value};
@@ -21,11 +21,12 @@ use std::time::{Duration, Instant};
 
 type Seen = Arc<Mutex<Vec<Value>>>;
 
-/// A lead that receives `SEND {..}` starts those subagents and then reports their results. A subagent follows
-/// its task: `RUN command`, `MEET n` (answers once this many requests are active), `HANG`, `FAIL`, `LONG`,
-/// `FULL`, `DIG` (runs commands until told to finish), `DEAF` (runs commands as long as it can), `MAD` (even
-/// afterwards), `LEAK` (writes the forbidden command as text), `BUSY` (rejects once when told to finish),
-/// `TARDY` (then takes its time and continues). Otherwise, it repeats its input.
+/// A lead that receives `SEND {..}` starts those subagents and then reports their results. A
+/// subagent follows its task: `RUN command`, `MEET n` (answers once this many requests are active),
+/// `HANG`, `FAIL`, `LONG`, `FULL`, `DIG` (runs commands until told to finish), `DEAF` (runs
+/// commands as long as it can), `MAD` (even afterwards), `LEAK` (writes the forbidden command as
+/// text), `BUSY` (rejects once when told to finish), `TARDY` (then takes its time and continues).
+/// Otherwise, the subagent repeats its input.
 fn serve() -> (String, Seen) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
@@ -556,7 +557,7 @@ fn invalid_delegation_is_rejected_before_any_subagent_starts() {
         assert!(home.skein(&["rm", "t"]).status.success());
     }
     assert!(of_subagent(&seen, "x").is_empty());
-    // A subagent that can't start is distinguished from one that failed, and the others continue.
+    // A subagent that cannot start is distinguished from one that failed, and the others continue.
     let o = home.send(
         json!([ok, {"name": "b", "task": "x", "effort": "huge"}, {"name": "c", "task": "FAIL"}]),
     );
@@ -574,7 +575,7 @@ fn invalid_delegation_is_rejected_before_any_subagent_starts() {
     );
     assert!(!home.dir("t/b").exists());
 
-    // Without a view, or if disabled by the user, delegation isn't available.
+    // Without a view, or if disabled by the user, delegation is not available.
     for more in [json!({"subagents": []}), json!({"view": null})] {
         home.role("look", more);
         let o = home.skein(&["ask", "hello"]);
@@ -657,7 +658,7 @@ fn subagent_can_be_followed_from_its_start() {
         "{o:?}"
     );
     assert!(subagent.exists());
-    // A subagent that no process is starting isn't waited for.
+    // A subagent that no process is starting is not waited for.
     let began = Instant::now();
     assert_eq!(
         home.skein(&["show", "-f", "t/other"]).status.code(),
@@ -681,7 +682,7 @@ fn subagents_with_equal_names_in_different_threads_are_distinct() {
             .status
             .success());
     }
-    // Skein doesn't allow this, but older versions did.
+    // Skein does not allow this, but older versions did.
     let other = home.dir("t").parent().unwrap().with_file_name("other");
     fs::rename(other.join("u"), other.join("t")).unwrap();
     let o = home.skein(&["show", "t/one"]);
@@ -725,7 +726,8 @@ fn subagent_ends_when_its_lead_is_killed() {
     );
 }
 
-/// To avoid waiting for hours, the test changes the journal of the lead so that it started two hours ago.
+/// To avoid waiting for hours, the test changes the journal of the lead so that it started two
+/// hours ago.
 #[test]
 fn late_subagent_changes_are_recorded_after_a_kill() {
     let (url, _) = serve();
@@ -780,7 +782,8 @@ fn late_subagent_changes_are_recorded_after_a_kill() {
         .any(|r| matches!(r, Record::Changed { files, doubt: Some(_), .. } if files.len() == 1)));
 }
 
-/// OpenAI replaces the refresh token when it is used, so an interrupted renewal invalidates the sign-in.
+/// OpenAI replaces the refresh token when it is used, so an interrupted renewal invalidates the
+/// sign-in.
 #[test]
 fn subagent_renewing_the_token_is_not_killed() {
     let (url, _) = serve();
@@ -872,7 +875,8 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
     let (url, seen) = serve();
     let home = Home::new(&url);
     home.role("look", json!({"limits": {"max_requests": 4}}));
-    // One follows the instruction. The other tries to continue and is asked again, with commands forbidden.
+    // One follows the instruction. The other tries to continue and is asked again, with commands
+    // forbidden.
     assert!(home
         .send(json!([{"name": "one", "task": "DIG"}, {"name": "two", "task": "DEAF"}]))
         .status
@@ -899,8 +903,8 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         last["role"], "user",
         "the notice must not be part of the command output: {last}"
     );
-    // Forbidding commands invalidates the cache of some providers, so this is done only on the second
-    // attempt.
+    // Forbidding commands invalidates the cache of some providers, so this is done only on the
+    // second attempt.
     assert!(all
         .iter()
         .all(|b| b["tool_choice"].is_null() && b["tools"] == all[0]["tools"]));
@@ -940,7 +944,8 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         }
     }
 
-    // This also applies to the user's own threads, and the next turn doesn't start with it.
+    // The instruction also applies to the user's own threads, and the next turn does not start with
+    // that instruction.
     let own = home.skein(&["ask", "-n", "mine", "DIG"]);
     assert_eq!(text(&own.stdout).trim(), "what I have so far");
     assert!(home.skein(&["reply", "mine", "Go on"]).status.success());
@@ -956,8 +961,8 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         .unwrap()
         .iter()
         .any(|m| m["content"] == "Go on"));
-    // The instruction stays in place: Claude rejects its own reasoning after a changed history, and other
-    // providers cache only an unchanged prefix.
+    // The instruction stays in place: Claude rejects its own reasoning after a changed history, and
+    // other providers cache only an unchanged prefix.
     let all = seen.lock().unwrap().clone();
     let last = all
         .iter()
@@ -968,7 +973,8 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         next["messages"].as_array().unwrap()[..before.len()]
     );
 
-    // If the model continues anyway, nothing is run, and a command written as text isn't an answer.
+    // If the model continues anyway, nothing is run, and a command written as text is not an
+    // answer.
     let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
     assert!(
         !mad.status.success() && text(&mad.stderr).contains("max_requests"),
@@ -1000,7 +1006,7 @@ fn time_is_reserved_for_the_answer() {
     );
     let own = home.skein(&["ask", "-n", "late", "DEAF"]);
     assert_eq!(text(&own.stdout).trim(), "what I have so far", "{own:?}");
-    // The final answer isn't requested repeatedly.
+    // The final answer is not requested repeatedly.
     let before = seen.lock().unwrap().len();
     let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
     assert!(
@@ -1014,8 +1020,8 @@ fn time_is_reserved_for_the_answer() {
             .count(),
         1
     );
-    // The final answer isn't requested if there is so little time left that it would be interrupted but
-    // billed.
+    // The final answer is not requested if there is so little time left that the answer would be
+    // interrupted but billed.
     let before = seen.lock().unwrap().len();
     let tardy = home.skein(&["ask", "-n", "tardy", "TARDY"]);
     assert!(
@@ -1031,7 +1037,7 @@ fn time_is_reserved_for_the_answer() {
         seen.lock().unwrap()[before..].iter().filter(told).count(),
         1
     );
-    // A single command can't use all of the remaining time.
+    // A single command cannot use all of the remaining time.
     let began = Instant::now();
     let own = home.skein(&["ask", "-n", "long", "RUN sleep 60"]);
     assert!(
@@ -1068,7 +1074,7 @@ fn subagent_context_is_rebuilt_from_the_journal() {
     );
 }
 
-/// A retry because of a busy provider isn't a command requested by the model.
+/// A retry because of a busy provider is not a command requested by the model.
 #[test]
 fn provider_retries_do_not_block_commands() {
     let (url, seen) = serve();
@@ -1087,7 +1093,7 @@ fn provider_retries_do_not_block_commands() {
 fn subagents_named_by_the_user_always_start() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    // The model has no information about subagents, and it can't select one of the routes.
+    // The model has no information about subagents, and it cannot select one of the routes.
     home.role("look", json!({"subagents": []}));
     let o = home.skein(&[
         "ask",
@@ -1133,7 +1139,8 @@ fn subagents_named_by_the_user_always_start() {
         said.contains("> t/small  What is it?") && said.contains("t/strong finished"),
         "{said}"
     );
-    // The subagent stays in the conversation, and a later one with the same name continues with its context.
+    // The subagent stays in the conversation, and a later one with the same name continues with its
+    // context.
     let o = home.skein(&["reply", "-w", "small", "t", "And now?"]);
     assert!(o.status.success(), "{o:?}");
     let last = seen.lock().unwrap().last().unwrap()["messages"].clone();
@@ -1213,7 +1220,7 @@ fn invalid_user_named_subagents_prevent_the_request() {
         "{o:?}"
     );
     assert!(seen.lock().unwrap().is_empty());
-    // A retry repeats all of it, and once it is complete, it isn't repeated.
+    // A retry repeats all of it, and once it is complete, it is not repeated.
     home.role("look", json!({}));
     assert!(home.skein(&["retry", "t"]).status.success());
     let all = seen.lock().unwrap().clone();
@@ -1249,7 +1256,8 @@ fn invalid_user_named_subagents_prevent_the_request() {
     );
 }
 
-/// The user is responsible only for what can be specified, and a name conflict is resolved automatically.
+/// The user is responsible only for what can be specified, and a name conflict is resolved
+/// automatically.
 #[test]
 fn user_named_subagent_gets_an_unused_name() {
     let (url, seen) = serve();
@@ -1428,8 +1436,8 @@ fn thread_and_subagents_share_one_spending_threshold() {
         );
     }
 
-    // While a subagent waits for its first response, the cost isn't unknown yet. It is if the subagent ends in
-    // this state.
+    // While a subagent waits for its first response, the cost is not unknown yet. The cost becomes
+    // unknown if the subagent ends in this state.
     let more = json!({"subagents": [{"name": "one", "task": "x"}, {"name": "two", "task": "y"}]});
     assert!(home
         .skein(&["ask", "-n", "u", &format!("SEND {more}")])
@@ -1464,8 +1472,8 @@ fn thread_and_subagents_share_one_spending_threshold() {
     );
 }
 
-/// A copy of a subagent is an independent thread. Its copied requests were made by a subagent, but new
-/// requests after a user message were not.
+/// A copy of a subagent is an independent thread. Its copied requests were made by a subagent, but
+/// new requests after a user message were not.
 #[test]
 fn forked_subagent_attributes_new_requests_to_the_thread() {
     let (url, _) = serve();
@@ -1842,7 +1850,7 @@ fn user_turn_with_a_subagent_can_be_stopped_and_undone() {
     assert!(home.skein(&["undo", "t"]).status.success());
     assert_eq!(now(), "forty-two\n");
 
-    // The lead isn't waiting, and the user has sent a message to one of its subagents.
+    // The lead is not waiting, and the user has sent a message to one of its subagents.
     assert!(home
         .skein(&["reply", "-d", "t/one", "HANG"])
         .status
@@ -2086,7 +2094,8 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
         assert_eq!(s["state"], "finished", "subagent failed: {s}");
     }
 
-    // Verify lead tool schema exposed compact specialist descriptions with model family, authority, and limits.
+    // Verify lead tool schema exposed compact specialist descriptions with model family, authority,
+    // and limits.
     let lead_req = seen.lock().unwrap()[0].clone();
     let role_prop = &lead_req["tools"][1]["function"]["parameters"]["properties"]["subagents"]
         ["items"]["properties"]["role"];
@@ -2102,7 +2111,8 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
         "{desc}"
     );
 
-    // Verify each specialist received its prompt, preferred model, effort, and had no delegate tool (no recursion).
+    // Verify each specialist received its prompt, preferred model, effort, and had no delegate tool
+    // (no recursion).
     let rev_req = of_subagent(&seen, "Check architecture")[0].clone();
     assert_eq!(rev_req["model"], "openai/gpt-6.3-astra");
     assert_eq!(rev_req["reasoning_effort"], "high");
@@ -2125,7 +2135,8 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     assert_eq!(cov_req["model"], "google/gemini-helium");
     assert_eq!(cov_req["reasoning_effort"], "high");
 
-    // Verify selections and resolved settings are journaled in lead tool receipt and subagent journals.
+    // Verify selections and resolved settings are journaled in lead tool receipt and subagent
+    // journals.
     let back = home.back();
     let subs = back["subagents"].as_array().unwrap();
     assert_eq!(subs[0]["role"], "explore");
@@ -2137,12 +2148,14 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     assert_eq!(subs[2]["role"], "test");
     assert_eq!(subs[2]["model"], "google/gemini-helium");
 
-    // Verify specialist subagent threads are listed with their true role and can be continued by user.
+    // Verify specialist subagent threads are listed with their true role and can be continued by
+    // user.
     assert_eq!(home.state("t/rev")["role"], "review");
     let reply_sub = home.skein(&["reply", "t/rev", "Follow up"]);
     assert!(reply_sub.status.success(), "{reply_sub:?}");
 
-    // Verify request replay hashes match byte-for-byte in both lead and specialist subagent journals.
+    // Verify request replay hashes match byte-for-byte in both lead and specialist subagent
+    // journals.
     for thread_name in ["t", "t/exp", "t/rev", "t/cov"] {
         let recs = home.records(thread_name);
         for (i, r) in recs.iter().enumerate() {
@@ -2238,7 +2251,8 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         esc_back()
     );
 
-    // 2. Project role `proj-arch` without explicit opt-in is rejected, and project-shadowed `review` is also rejected.
+    // 2. A project role `proj-arch` without explicit opt-in is rejected, and the project-shadowed
+    //    `review` role is also rejected.
     for proj in ["proj-arch", "review"] {
         let o = home.skein(&[
             "reply",
@@ -2259,7 +2273,8 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         );
     }
 
-    // 3. Specialist `broad` whose only route is metered `paid` (disallowed by lead `subagents: ["small"]`) is rejected.
+    // 3. The specialist `broad`, whose only route is the metered `paid` route that the lead's
+    //    `subagents: ["small"]` disallows, is rejected.
     let o = home.skein(&[
         "reply",
         "esc",
@@ -2297,10 +2312,12 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         esc_back()
     );
 
-    // 5. Explicit opt-in for ONLY `proj-arch` allows `proj-arch` (read-only!) while keeping shadowed `review` blocked!
+    // 5. An explicit opt-in for `proj-arch` alone allows the read-only `proj-arch` role while the
+    //    shadowed `review` role stays blocked.
     let opt = home.skein(&["role", "-s", "allow_project_roles=proj-arch", "edit"]);
     assert!(opt.status.success(), "{opt:?}");
-    // Writable lead delegating to read-only `proj-arch` (inherits `look`) with `changes: true` MUST be rejected!
+    // A writable lead delegating to the read-only `proj-arch` role, which inherits `look`, with
+    // `changes: true` must be rejected.
     let o = home.skein(&[
         "reply",
         "esc",
@@ -2319,7 +2336,7 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         esc_back()
     );
 
-    // Read-only `proj-arch` succeeds now that it is opted in!
+    // The read-only `proj-arch` role succeeds now that it is opted in.
     let o = home.skein(&[
         "reply",
         "esc",
@@ -2337,7 +2354,7 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         .unwrap()
         .contains("Check project invariants."));
 
-    // Project-shadowed `review` is STILL blocked because opt-in was per-role!
+    // The project-shadowed `review` role remains blocked because the opt-in applies per role.
     let o = home.skein(&[
         "reply",
         "esc",
@@ -2356,7 +2373,8 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         esc_back()
     );
 
-    // 6. Continuing existing subagent `p1` with a different role MUST be rejected (threads retain their role).
+    // 6. Continuing existing subagent `p1` with a different role must be rejected, because threads
+    //    retain their role.
     let o = home.skein(&[
         "reply",
         "esc",
@@ -2391,7 +2409,8 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
         }),
     );
 
-    // Automatic role selection is disabled: model schema omits `role` and model attempt is rejected.
+    // Automatic role selection is disabled: model schema omits `role` and model attempt is
+    // rejected.
     let o = home.send(json!([{"name": "d1", "role": "debug", "task": "Check"}]));
     assert!(o.status.success(), "{o:?}");
     let lead_req = seen.lock().unwrap()[0].clone();
@@ -2411,7 +2430,8 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
         home.back()
     );
 
-    // Direct user selection with `-w @ROLE/ROUTE/EFFORT:TASK` works even when auto_delegate is false!
+    // Direct user selection with `-w @ROLE/ROUTE/EFFORT:TASK` works even when `auto_delegate` is
+    // false.
     let direct = home.skein(&[
         "ask",
         "-n",
@@ -2437,7 +2457,8 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
         .unwrap()
         .contains("offline tests"));
 
-    // Concurrency cap = 1 prevents two simultaneous `MEET 2` subagents from meeting, while both complete sequentially.
+    // Concurrency cap = 1 prevents two simultaneous `MEET 2` subagents from meeting, while both
+    // complete sequentially.
     home.role(
         "look",
         json!({
@@ -2511,7 +2532,8 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         }),
     );
 
-    // 1. `-w @paid-only` WITHOUT explicit `/paid` MUST NOT implicitly pick metered `paid` disallowed by lead `subagents: ["small"]`!
+    // 1. `-w @paid-only` without an explicit `/paid` must not implicitly pick the metered `paid`
+    //    route that the lead's `subagents: ["small"]` disallows.
     let implicit = home.skein(&[
         "ask",
         "-r",
@@ -2528,7 +2550,8 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         "{implicit:?}"
     );
 
-    // 2. Specialist with `routes: ["small"]` forked to a new role whose routes are `["strong"]` only MUST NOT escalate to `strong`!
+    // 2. A specialist with `routes: ["small"]` that is forked to a new role whose only route is
+    //    `["strong"]` must not escalate to `strong`.
     home.write(
         "roles/small-only.json",
         &json!({
@@ -2567,14 +2590,14 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
     assert!(o.status.success(), "{o:?}");
     let fk = home.skein(&["fork", "-r", "strong-only", "fk"]);
     assert!(fk.status.success(), "{fk:?}");
-    // Subagent `s` must NOT be copied onto `strong` because `small-only` only allows `small`!
+    // The subagent `s` is not copied onto `strong`, because `small-only` allows only `small`.
     assert!(
         text(&fk.stderr).contains("subagent s was not copied"),
         "{fk:?}"
     );
 
-    // 3. Project-role opt-in is strictly scoped to its canonical project directory:
-    // opting into `proj-arch` in `work` MUST NOT authorize `.skein/roles/proj-arch.md` in `other-repo`!
+    // 3. Project-role opt-in is strictly scoped to its canonical project directory: opting into
+    //    `proj-arch` in `work` must not authorize `.skein/roles/proj-arch.md` in `other-repo`.
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(
         home.0.join("work/.skein/roles/proj-arch.md"),
@@ -2598,7 +2621,7 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         ])
         .status
         .success());
-    // Unscoped bare name in raw JSON is rejected!
+    // An unscoped bare role name in raw JSON is rejected.
     home.role(
         "bad-scope",
         json!({
@@ -2613,7 +2636,8 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
             && text(&bad_scope.stderr).contains("must be scoped to a project directory"),
         "{bad_scope:?}"
     );
-    // In `other-repo`, delegating to `proj-arch` MUST BE REJECTED because opt-in was scoped to `work`!
+    // In `other-repo`, delegation to `proj-arch` must be rejected because the opt-in was scoped to
+    // `work`.
     let other_out = home
         .command(&[
             "ask",
@@ -2648,8 +2672,8 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         "opt-in from work must not authorize other-repo: {other_last}"
     );
 
-    // 4. Continuing a specialist subagent whose own view is broader than its lead's view
-    // succeeds cleanly (both normal reply and `-C`) and stays clamped to the lead's view!
+    // 4. Continuing a specialist subagent whose own view is broader than its lead's view succeeds
+    // cleanly, for both a normal reply and `-C`, and stays clamped to the lead's view.
     let extra = home.0.join("extra-dir");
     fs::create_dir_all(&extra).unwrap();
     fs::write(extra.join("secret.txt"), "extra-secret").unwrap();

@@ -1,4 +1,4 @@
-// Tries, from inside the view, what no ordinary tool does. Used by view.rs.
+// Attempts from inside the view what no ordinary tool attempts. view.rs runs this program.
 #include <libproc.h>
 #include <mach/mach.h>
 #include <servers/bootstrap.h>
@@ -8,7 +8,7 @@
 #include <sys/sysctl.h>
 #include <unistd.h>
 
-// Print the services that answer.
+// Print the names of the services that answer.
 static int services(int n, char **names) {
     for (int i = 0; i < n; i++) {
         mach_port_t port = MACH_PORT_NULL;
@@ -17,7 +17,7 @@ static int services(int n, char **names) {
     return 0;
 }
 
-// Count the inherited ports that lead to launchd, the crash reporter or a debugger.
+// Count the bootstrap port, the inherited ports and the exception handler ports.
 static int ports(void) {
     mach_port_t port = MACH_PORT_NULL;
     mach_port_array_t all;
@@ -37,7 +37,7 @@ static int ports(void) {
     return 0;
 }
 
-// Look for a word, given backwards, in the arguments and environment of every process.
+// Search the arguments and environment of every process for a word supplied in reverse order.
 static int search(const char *backwards) {
     size_t len = strlen(backwards), found = 0, seen = 0;
     char *word = malloc(len + 1);

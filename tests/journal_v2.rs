@@ -1,5 +1,5 @@
-//! Acceptance tests for journal version 2: a thread can continue after any interruption, no record is
-//! invented, every request can be rebuilt, and older threads stay readable. Offline.
+//! Acceptance tests for journal version 2: a thread can continue after any interruption, no record
+//! is invented, every request can be rebuilt, and older threads stay readable. Offline.
 
 mod support;
 use serde_json::{json, Value};
@@ -111,7 +111,8 @@ fn config(url: &str, ws: &Path) -> RunConfig {
 }
 
 fn go(cfg: &RunConfig, op: &str, go: RunAction, thread: &Path) -> Result<String, String> {
-    // A process started by a different test holds copies of all open locks until it has started.
+    // Another test may hold copies of open locks until its own process has started, so retry
+    // briefly while the writer lock is contended.
     let began = std::time::Instant::now();
     loop {
         let done = execute_run(
@@ -134,7 +135,7 @@ fn run(cfg: &RunConfig, op: &str, prompt: &str, thread: &Path) -> Result<String,
     go(cfg, op, RunAction::Say(prompt), thread)
 }
 
-/// Byte offsets at which each record starts, plus the end.
+/// Byte offsets at which each record starts, plus the end of the journal.
 fn record_offsets(log: &[u8]) -> Vec<usize> {
     let mut at: Vec<usize> = (1..)
         .map_while(|n| {
@@ -206,7 +207,8 @@ fn thread_continues_after_truncation_at_any_record() {
     for (n, end) in offsets.iter().enumerate().skip(1) {
         let cut = thread_from(&dir.0.join("cut"), &log[..*end], &thread.join("blobs"));
         let before = seen.lock().unwrap().len();
-        // Without a message, it continues or reports that there is nothing to do, without sending anything.
+        // Without a message, the engine either continues or reports that there is nothing to do,
+        // and sends nothing.
         let (t, _) = journal::read(&cut).unwrap();
         let unanswered = matches!(
             t.records.last(),
@@ -225,7 +227,7 @@ fn thread_continues_after_truncation_at_any_record() {
             stops,
             "cut after record {n}"
         );
-        // With a message: always.
+        // With a message, the cut thread always continues.
         run(&cfg, "next", "go on", &cut).unwrap_or_else(|e| panic!("cut after {n}: {e}"));
         assert!(fs::read(cut.join("journal.hlog"))
             .unwrap()
@@ -278,7 +280,7 @@ fn changed_byte_is_always_detected() {
     let log = fs::read(thread.join("journal.hlog")).unwrap();
     let whole = journal::read(&thread).unwrap().0.records;
     let offsets = record_offsets(&log);
-    let (from, to) = (offsets[1], offsets[2]); // an interior record: the first message
+    let (from, to) = (offsets[1], offsets[2]); // An interior record: the first message.
     for at in from..to {
         let mut bad = log.clone();
         bad[at] ^= 1;
@@ -358,7 +360,7 @@ fn unusable_response_keeps_its_cost_and_the_thread_continues() {
 #[test]
 fn second_ctrl_c_ends_a_stuck_request() {
     if !cfg!(target_os = "macos") {
-        return; // the handler is installed only with tools, which need Seatbelt
+        return; // The signal handler is installed only with tools, which require Seatbelt.
     }
     let dir = Dir::new();
     let silent = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -385,7 +387,7 @@ fn second_ctrl_c_ends_a_stuck_request() {
         c
     };
     let mut child = skein("hello").spawn().unwrap();
-    let _held = silent.accept().unwrap(); // the request is in flight and will never be answered
+    let _held = silent.accept().unwrap(); // The request is in flight and will never be answered.
     for _ in 0..2 {
         unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) };
         thread::sleep(std::time::Duration::from_millis(100));
@@ -491,8 +493,8 @@ fn version_1_threads_are_read_only() {
     assert_eq!(events.len(), 11);
     assert!(matches!(tail, Tail::Torn { .. }));
 
-    // An old thread is also readable if it was truncated within the next header, regardless of the record
-    // type.
+    // An old thread is also readable if it was truncated within the next header, regardless of the
+    // record type.
     for torn in [
         "HLOG1 13 x:error dispatch_er",
         "HLOG1 13 x:error dispatch_error x - 0",
@@ -512,8 +514,8 @@ fn version_1_threads_are_read_only() {
     }
 }
 
-/// A valid hash verifies the bytes, not their meaning. Repair must not modify such a journal, and inspecting
-/// it must not suggest a repair that can't work.
+/// A valid hash verifies the bytes, not their meaning. Repair must not modify such a journal, and
+/// inspection must not suggest a repair that cannot succeed.
 #[test]
 fn repair_fails_if_an_earlier_record_is_unusable() {
     let log = |magic: &str, payloads: &[String]| {
@@ -540,7 +542,7 @@ fn repair_fails_if_an_earlier_record_is_unusable() {
     );
 }
 
-/// Every file below a directory, with its content.
+/// Every file below a directory, mapped to its content.
 fn tree(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     let all = fs::read_dir(dir).unwrap().map(|e| e.unwrap().path());
     all.flat_map(|p| {
@@ -620,7 +622,8 @@ fn historical_v1_hashes_and_live_v2_rendering_stay_separated() {
         (Api::Responses, "https://api.openai.com/v1"),
         (Api::ClaudeCode, "https://api.anthropic.com"),
     ] {
-        // Pre-versioning V1 intent: absent `prompt_version` reproduces historical V1 bytes verbatim.
+        // Pre-versioning V1 intent: absent `prompt_version` reproduces historical V1 bytes
+        // verbatim.
         let v1_params = json!({"model": "claude-sonnet-5-6"});
         let v1_body = journal::request(api, url, Some("sys"), &v1_params, &records).unwrap();
         let v1_text = String::from_utf8(v1_body.clone()).unwrap();
@@ -723,7 +726,7 @@ fn historical_v1_hashes_and_live_v2_rendering_stay_separated() {
             .expect_err("unsupported prompt_version must fail closed");
         assert!(err.contains("unsupported prompt_version"), "{err}");
 
-        // Restore prefix for next transport check.
+        // Remove the records added for this transport before the next transport check.
         records.truncate(v1_index);
     }
 }

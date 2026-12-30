@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Tests the interface of the application in a real terminal (a private tmux server) with demo data, and
-checks the content of the screen. `real.py` tests it together with the real engine.
+"""Tests the interface of the application in a real terminal (a private tmux server) with demo data,
+and checks the content of the screen. `real.py` tests it together with the real engine.
 
 usage: check.py [FILE ...]     real threads, from `skein show -j NAME`
 """
@@ -10,12 +10,14 @@ import atexit, json, os, random, re, shutil, signal, subprocess, sys, tempfile, 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.realpath(os.path.join(HERE, "../.."))
 BIN = os.path.join(ROOT, "target/pretend/release/skein-pretend")
-AS_WRITTEN = "d9f36e4"  # the commit to which the long demo conversation refers
+AS_WRITTEN = "d9f36e4"  # The commit that the long demo conversation refers to.
 
 
 def room():
-    """One directory for all files of this run and its processes, and one for tmux sockets, whose paths must be
-    short. Both are deleted at the end, unless the run is killed."""
+    """One directory for all files of this run and its processes, and one for tmux sockets.
+
+    The socket paths must be short. Both directories are deleted at the end, unless the run is killed.
+    """
     ours, sockets = tempfile.mkdtemp(prefix="skein-check-"), tempfile.mkdtemp(prefix="sk-", dir="/tmp")
     os.environ["TMPDIR"] = tempfile.tempdir = ours
     os.environ["TMUX_TMPDIR"] = sockets
@@ -67,7 +69,10 @@ def ok(name, cond, detail=""):
 
 
 def told(records):
-    """Expand abbreviated records to the event lines printed by `skein show -j NAME`. Events are unchanged."""
+    """Expand abbreviated records to the event lines printed by `skein show -j NAME`.
+
+    Events are left unchanged.
+    """
     out, model = [], None
     for r in records:
         e = r.get("effect", {})
@@ -116,7 +121,7 @@ class T:
             self.env[k] = f"{self.dir}/{k}"
             os.mkdir(self.env[k])
         if home:
-            # The directory that it uses by default.
+            # The directory that the application uses by default.
             del self.env["SKEIN_PRETEND_DIR"]
         self.start(w, h, args, env, shell)
 
@@ -145,7 +150,10 @@ class T:
         time.sleep(wait)
 
     def on_page(self):
-        """Whether a page has the keyboard focus. If so, the cursor is at the selection, not in the input line."""
+        """Whether a page has the keyboard focus.
+
+        If it does, the cursor is at the selection, not in the input line.
+        """
         return self.tmux("display-message", "-p", "-t", "t", "#{alternate_on} #{cursor_x}").split() == ["1", "0"]
 
     def type(self, text, wait=0.15):
@@ -233,7 +241,7 @@ def body(history):
     for i in range(len(lines) - 1, -1, -1):
         if lines[i].startswith(("% Say something to", "% Choose a number", "% What shall we do")):
             while i and lines[i - 1]:
-                i -= 1  # what is happening right now
+                i -= 1  # Skip the status rows that describe what is happening right now.
             return lines[: i - 1]
     return lines
 
@@ -252,7 +260,7 @@ def paging():
     t.key("q", wait=0.3)
     t.key("PageUp", wait=0.3)
     ok("PageUp in a conversation opens its scrollable page", t.on_page() and " above · " in t.screen() and "i write" in t.screen(), t.screen())
-    # As in a pager.
+    # The keys work as they do in a pager.
     for forth, back in (("Space", "b"), ("d", "u"), ("C-d", "C-u"), ("PageDown", "PageUp"), ("C-e", "C-y"), ("G", "g"), ("End", "Home")):
         t.key("g")
         t.key("d", "d")
@@ -318,7 +326,7 @@ def paging():
     t.key("Escape", wait=0.3)
     t.key("C-u", "Left", wait=0.3)
     ok("← on an empty line opens the list", "Enter opens exec-limit" in t.screen() and t.on_page(), t.screen())
-    # The list: filtering by name works as in other menus.
+    # Filtering by name in the list works as it does in other menus.
     t.key("G", "g", "j", "j", "k", wait=0.2)
     ok("j and k move the selection in the list", re.search(r"(?m)^› . exec-limit", t.screen()), t.screen())
     t.key("Escape", wait=0.3)
@@ -499,7 +507,7 @@ def deciding():
     ok("a question can be answered after it was shown in full", "Enter answers 1" in " ".join(t.screen().split()), t.screen())
     t.close()
 
-    # The hint offers a decision only if the complete question is visible, regardless of the window height.
+    # The hint offers a decision only if the whole question is visible, whatever the window height.
     offered, wrong = 0, []
     for h in range(18, 36):
         t = T(80, h, "open release-notes")
@@ -582,6 +590,7 @@ def refusing():
 
 
 def hostile():
+    """Model and command output that tries to control the terminal, at every width."""
     evil = "\x1b]2;owned\x07\n? forged\x1b]52;c;aGk=\x07\u202e\u061c"
     say = lambda model, text: [
         {"kind": "intent", "id": text, "effect": {"effect": "model", "base_url": "http://x", "params": {"model": model}}},
@@ -596,7 +605,8 @@ def hostile():
     ok("terminal control sequences in a thread are removed", code == 0 and not re.search(r"[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u061c]", out), repr(out)[:600])
     ok("thread content can't imitate Skein's messages", not re.search(r"(?m)^\? forged", out), out)
     ok("a change of model within a thread is shown", "model-b" in out and "model-a" in out, out)
-    # Wide characters at the end of a command in a narrow window: the terminal never has to wrap a line itself.
+    # Wide characters at the end of a command in a narrow window, so that the terminal never has
+    # to wrap a line itself.
     wide = [{**tool[0], "id": "w"}, {**tool[1], "id": "w", "outcome": {"outcome": "tool", "ran": True, "error": "? forged " * 7, "content": "{}"}}]
     keep(f, doc + wide)
     n = T(16, 24, f"real {f}")
@@ -883,7 +893,8 @@ def following():
     ok("a mention at one place is reported without qualification", re.search(r"lib/c.rs:8 was mentioned once\n", m.screen()), m.screen())
     m.key("Left", "Down", "Right")
     ok("a certain mention and a mention by number are reported separately", "lib/c.rs:9 was mentioned once, and once by line number only" in m.screen() and "another is unclear" in m.screen(), m.screen())
-    # Output with a truncation in the middle: lines 3 and 6 are next to it, lines 4 and 5 were omitted.
+    # Output with a truncation in the middle: lines 3 and 6 are next to it, and lines 4 and 5
+    # were omitted.
     thread([ran(0, "nl -ba lib/c.rs", nl([l.replace("does", "did") for l in old], 1, 3) + "[90 bytes omitted]\n" + nl(old, 6, 9))], "See `lib/c.rs:2-7`.")
     g = T(100, 30, f"real {f}", env=f"cd {folder};")
     g.key("Right", "Enter")
@@ -988,7 +999,10 @@ def still():
 
 
 def has_rule(screen, w):
-    """Whether the application has drawn a single full-width separator at width `w` (not a tmux-wrapped older rule)."""
+    """Whether the application drew a single full-width separator at width `w`.
+
+    A rule that tmux wrapped from a wider window has a different length and is not counted.
+    """
     rules = [l for l in screen.splitlines() if l and set(l) == {"─"}]
     return rules == ["─" * w]
 
@@ -1048,7 +1062,8 @@ def filling():
         lines = s.split("\n")
         rule = [len(l) for l in lines if l.endswith("───")]
         words = max((len(l.rstrip()) for l in lines if "──" not in l), default=0)
-        # The start page contains little text. The other pages have text or a time that reaches the right edge.
+        # The start page contains little text. Other pages have text or a time that reaches the
+        # right edge.
         return [] if rule[-1:] == [w] and (not args or words >= w - 15) else [(args, rule, words, s)]
 
     sizes = [(84, 30), (130, 40), (200, 58), (420, 100)]
@@ -1057,7 +1072,7 @@ def filling():
         for (w, h), each in found.items():
             bad = [b for f in each for b in f.result()]
             ok(f"{w}x{h}: text uses the full width of the window", not bad, bad[:1])
-    # Also prose in a conversation, as printed: this sentence has 139 characters.
+    # A prose sentence of 139 characters stays on one row at 200 columns.
     t = T(200, 58, "open exec-limit")
     ok("a sentence that fits the window is on one row", re.search(r"(?m)^  - What available_parallelism\(\) .* though much later than now\.$", t.screen()), t.screen())
     t.close()
@@ -1258,13 +1273,16 @@ def reading():
 
 
 def workflow():
-    """Quick Ctrl-X background/restore preserves draft and reading position without breaking Ctrl-B or shell editing."""
+    """The quick Ctrl-X background and restore keeps the draft and the reading position.
+
+    Ctrl-B and the shell editing keys continue to work in the same window.
+    """
     t = T(100, 30, "open exec-limit")
     # Shell editing (Alt-B / Ctrl-W) still works normally.
     t.type("hello world", wait=0.1)
     t.key("C-w", wait=0.1)
     ok("Ctrl-W still deletes the previous word", "% hello" in t.screen() and "world" not in t.screen(), t.screen())
-    # Ctrl-B on empty line still opens whole thread for paging.
+    # Ctrl-B on an empty line still opens the whole thread for paging.
     t.key("C-u", wait=0.1)
     t.key("C-b", wait=0.2)
     ok("Ctrl-B still opens the whole thread for paging", "whole thread" in t.screen(), t.screen())
@@ -1288,6 +1306,7 @@ def workflow():
 
 
 def real(files):
+    """Compare a live replay of each thread with the text that `skein read` prints for it."""
     for f in files:
         text = open(f).read()
         name = os.path.basename(f)
@@ -1301,7 +1320,7 @@ def real(files):
             while time.time() < end:
                 h = body(t.history())
                 live = re.search(r"since \d\d:\d\d", t.screen())
-                # Only lines that have left the screen can no longer be distinguished from live ones.
+                # Only lines that have left the screen cannot be told apart from live lines.
                 gone = h[: max(0, len(h) - 30)]
                 if gone[: len(dried)] != dried:
                     changed = (dried, gone)
@@ -1316,7 +1335,7 @@ def real(files):
                 if now != got:
                     got, still = now, time.time()
                 time.sleep(0.05)
-            # Ignore the output of the shell and the thread list above. The header contains the time.
+            # Ignore the shell output and the thread list above. The header holds the time.
             strip = lambda ls: [l for l in ls if l and not l.startswith("── ")]
             got, want = strip(got), strip(want)
             more = [l for l in got if "before this" in l]

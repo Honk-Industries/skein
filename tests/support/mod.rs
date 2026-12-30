@@ -18,8 +18,8 @@ pub fn temp_dir(prefix: &str) -> PathBuf {
     path.canonicalize().unwrap()
 }
 
-/// Run the engine like the program does, with anchors next to the thread. A test that restores a thread and
-/// deletes that directory simulates a different computer.
+/// Run the engine like the program does, with anchors next to the thread. A test that restores a
+/// thread and deletes that directory simulates a different computer.
 pub fn execute_run(
     cfg: &RunConfig,
     op_id: &str,

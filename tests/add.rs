@@ -11,7 +11,7 @@ use std::thread;
 
 struct Home {
     dir: PathBuf,
-    /// The current content of the list, and the requests received, including headers.
+    /// The current content of the model list and the requests received, including headers.
     list: Arc<Mutex<Value>>,
     asked: Arc<Mutex<Vec<String>>>,
 }
@@ -68,7 +68,7 @@ impl Home {
                 );
             }
         });
-        // The key is sent to the address of the list.
+        // The credential file is separate from the address that serves the model list.
         let key = home.dir.join(".config/skein/openrouter.key");
         home.write(
             "routes/own.json",
@@ -121,7 +121,7 @@ impl Drop for Home {
 fn add_requires_a_provider_and_changes_no_role() {
     let home = Home::new("add");
     let role = home.read("roles/look.json");
-    // Without a provider, the available ones are listed and none is selected.
+    // Without a provider, `skein add` lists the available providers and selects none.
     let (code, said) = home.skein(&["add", "acme/swift-2.5"]);
     assert!(
         code == 0 && said.contains("acme/flex  $0.75 in, $0.0375 cached, $3.75 out"),
@@ -190,7 +190,8 @@ fn add_requires_a_provider_and_changes_no_role() {
         "adding a route the role may use must be refused"
     );
 
-    // Only with -r, and only at the end of the list. The rest of the file is unchanged.
+    // Only `-r` changes a role, and it appends the route at the end of the list. The rest of the
+    // file is unchanged.
     let (code, said) = home.skein(&["add", "-r", "look", "swift-2-5"]);
     assert!(
         code == 0 && said.contains("look can now use it") && !said.contains("created route"),
@@ -212,7 +213,8 @@ fn add_requires_a_provider_and_changes_no_role() {
         "adding it again must change nothing"
     );
 
-    // A role that inherits its models keeps them, and no invalid setting is written.
+    // A role that inherits from another keeps the inherited routes, and Skein writes no invalid
+    // setting.
     home.write(
         "roles/patient.json",
         "{\n  \"like\": \"look\", \"subagents\": [\"own\"]\n}\n",
@@ -224,7 +226,8 @@ fn add_requires_a_provider_and_changes_no_role() {
     assert_eq!(patient["routes"], json!(["own", "swift-2-5"]));
     home.write("roles/look.json", &now);
 
-    // A different provider for the same model gets a separate route and never replaces an existing one.
+    // A different provider for the same model gets a separate route and never replaces an existing
+    // one.
     let (code, said) = home.skein(&["add", "acme/swift-2.5@acme"]);
     assert!(
         code == 2 && said.contains("acme/flex") && said.contains("-n"),
@@ -242,7 +245,8 @@ fn add_requires_a_provider_and_changes_no_role() {
         ),
         (r, &json!(["acme"]))
     );
-    // The first route of the role is invalid: no request is sent to others, and the error names the file.
+    // The first route of the role is invalid: Skein sends no request to the remaining routes and
+    // names the offending file in the error.
     home.write("routes/own.json", "{}");
     let (code, said) = home.skein(&["ask", "hi"]);
     assert!(
@@ -253,7 +257,7 @@ fn add_requires_a_provider_and_changes_no_role() {
         .skein(&["ask", "-m", "own", "hi"])
         .1
         .contains("try: skein model"));
-    // The list is public, so it is requested without the key.
+    // The model list is public, so Skein requests it without the key.
     let asked = home.asked.lock().unwrap();
     assert!(
         !asked.is_empty()
@@ -272,7 +276,7 @@ fn refresh_updates_facts_and_keeps_user_settings() {
             .0,
         0
     );
-    // With custom settings and formatting.
+    // A refresh keeps custom settings and their formatting.
     let original = home.read("routes/x.json").replace(
         "\"stream\": true",
         "\"prompt_cache\":true,   \"stream\": true",
@@ -306,8 +310,8 @@ fn refresh_updates_facts_and_keeps_user_settings() {
         "only the price and context size may change"
     );
 
-    // Prices that don't fit into four amounts are listed separately. Repeating decimals don't corrupt the
-    // file.
+    // Prices that do not fit into the four numeric fields are listed separately. Repeating
+    // decimals must not corrupt the file.
     {
         let mut list = home.list.lock().unwrap();
         let price = &mut list["endpoints"][0]["pricing"];
@@ -333,7 +337,8 @@ fn refresh_updates_facts_and_keeps_user_settings() {
     home.write("roles/look.json", &json!({"routes": ["x"]}).to_string());
     assert!(home.skein(&["model"]).1.contains(more));
 
-    // Older versions stored these charges as text. The file is converted, and no change is reported.
+    // Older versions stored these charges in a single text note. Refresh converts the file and
+    // reports no price change.
     let mut old = home.route("x");
     let fields = old["price"].as_object_mut().unwrap();
     fields.remove("request_usd");
@@ -369,7 +374,7 @@ fn refresh_updates_facts_and_keeps_user_settings() {
         "the fee must not be stored twice"
     );
     home.list.lock().unwrap()["endpoints"][0]["pricing"]["request"] = json!("0.005");
-    // A note by the user is kept and not compared.
+    // A note written by the user is kept and excluded from the comparison.
     old["price"] = price.clone();
     old["price"]["also"] = json!("cheaper for students");
     home.write("routes/x.json", &old.to_string());
@@ -379,7 +384,8 @@ fn refresh_updates_facts_and_keeps_user_settings() {
     );
     assert_eq!(home.route("x")["price"]["also"], "cheaper for students");
     home.write("routes/x.json", &now);
-    // The list contains every hour of the week. Hours with the standard price aren't mentioned.
+    // The list covers every hour of the week. Hours charged at the standard price must not appear
+    // in the summary.
     {
         let work = json!(["monday", "tuesday", "wednesday", "thursday", "friday"]);
         let at = |from: u64, to: u64, usd: &str| json!({"utc_start": from, "utc_end": to, "utc_days": work, "prompt": usd});
@@ -399,7 +405,7 @@ fn refresh_updates_facts_and_keeps_user_settings() {
         hours[0]["hours"],
         json!([["01:00", "04:00"], ["06:00", "10:00"]])
     );
-    // The tier has its own price, which the list doesn't contain.
+    // The priority tier has its own price, which the model list does not contain.
     let mine = home.read("routes/x.json");
     home.write(
         "routes/x.json",
@@ -428,7 +434,8 @@ fn refresh_updates_facts_and_keeps_user_settings() {
     fs::remove_file(home.dir.join(".config/skein/routes/torn.json")).unwrap();
     let now = mine;
 
-    // The selected provider is no longer available: this is reported, and it isn't replaced.
+    // When the selected provider is no longer available, Skein reports this and does not replace
+    // the provider.
     home.list.lock().unwrap()["about"]["reasoning"]["supported_efforts"] = json!(["low"]);
     let (code, said) = home.skein(&["refresh", "x"]);
     assert!(
@@ -485,7 +492,8 @@ fn new_subscription_model_reuses_the_existing_route_settings() {
         home.asked.lock().unwrap().is_empty(),
         "no request may be sent"
     );
-    // A new sign-in gets separate routes, which don't use the confirmation for a different account.
+    // A new sign-in gets separate routes that do not reuse the credits confirmation recorded for a
+    // different account.
     for name in ["sol", "small"] {
         fs::remove_file(home.dir.join(format!(".config/skein/routes/{name}.json"))).unwrap();
     }
@@ -549,7 +557,7 @@ fn only_known_service_tiers_are_accepted() {
     let (code, said) = home.skein(&["add", "-t", "priority", "-n", "fast", "acme/swift-2.5@acme"]);
     assert!(code == 0, "{said}");
     assert_eq!(home.route("fast")["service_tier"], "priority");
-    // The list doesn't contain this price, and none is invented.
+    // The model list does not contain a price for this tier, and Skein invents none.
     assert!(
         home.route("fast").get("price").is_none(),
         "{}",

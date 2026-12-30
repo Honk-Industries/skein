@@ -1,6 +1,6 @@
 #compdef skein
-# Completion for zsh: commands, options, threads, routes and roles. All of them are read from skein and
-# its directories, so there is no list to maintain here. Nothing is sent.
+# Completion for zsh: commands, options, threads, routes and roles. All of them are read from skein
+# and its directories, so there is no list to maintain here. These calls send no model request.
 
 local config=~/.config/skein cmd=$words[2] usage word
 local -a threads routes efforts flags operands

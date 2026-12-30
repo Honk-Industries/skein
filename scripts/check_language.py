@@ -13,7 +13,7 @@ import re
 import subprocess
 import sys
 
-VOICED = ("goose.rs", "dogs.rs")  # The animals keep their voices.
+VOICED = ("goose.rs", "dogs.rs")  # Gossamer and Frank keep their voices, so these files are not checked.
 COMMENT = {
     "unclear person": r"(?i)\b(he|him|his|himself|nobody|whoever|whom|somebody|anybody)\b",
     "depends on the previous comment": r"^(Also|And|Or|Nor|But|The same|Not even|Likewise|As above)\b",
@@ -43,7 +43,10 @@ def changed_lines(base):
 
 
 def passages(lines, python):
-    """Yield (first line, last line, text, patterns) for each comment, with its lines joined, and each test name."""
+    """Yield `(first line, last line, text, patterns)` for each comment and each test name.
+
+    The lines of one comment are joined into a single passage, so that a pattern can match across them.
+    """
     comment, start, previous = [], 0, ""
     for number, line in enumerate(lines, 1):
         m = re.match(r"\s*#(?!!)\s?(.*)" if python else r"\s*//[/!]?\s?(.*)", line)

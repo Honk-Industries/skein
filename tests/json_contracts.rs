@@ -1,5 +1,5 @@
-//! Contract tests for the `-j` JSON documents that commands write for the application and other local
-//! programs. See `docs/json.md`. Offline; the only server is a mock on this computer.
+//! Contract tests for the `-j` JSON documents that commands write for the application and other
+//! local programs. See `docs/json.md`. Offline; the only server is a mock on this computer.
 
 mod support;
 
@@ -458,7 +458,8 @@ fn thread_documents_keep_their_versions_and_field_types() {
     assert_eq!(threads.len(), 1);
     thread_record(&threads[0], "threads[0]");
 
-    // The fixture contains queued notes both with optional fields set and with optional fields omitted.
+    // The fixture contains queued notes both with optional fields set and with optional fields
+    // omitted.
     let waiting = threads[0]["waiting"].as_array().unwrap();
     assert_eq!(waiting.len(), 2);
     let with_pipe = waiting
@@ -573,7 +574,8 @@ fn thread_documents_keep_their_versions_and_field_types() {
                     &["plan", "metered", "local", "not_recorded"],
                     &format!("{what}.payer"),
                 );
-                // web is optional and omitted when false; search is optional and omitted when unset.
+                // `web` is optional and omitted when false; `search` is optional and omitted when
+                // unset.
                 assert!(event.get("web").is_none());
                 assert!(event.get("search").is_none());
             }
@@ -726,7 +728,7 @@ fn thread_documents_keep_their_versions_and_field_types() {
     assert_eq!(export["format"], 2);
     assert!(export["records"][0].is_object());
 
-    // Validate `lost` event contract on an interrupted intent.
+    // Validate the `lost` event contract on an interrupted intent.
     let interrupted_dir = home.thread("interrupted");
     let mut interrupted = Journal::open_for(&interrupted_dir, Some("look")).unwrap();
     interrupted.append(Record::say("interrupted")).unwrap();
@@ -1339,7 +1341,7 @@ fn delegate_document_keeps_version_and_field_types() {
     assert_eq!(styles[1]["default"], true);
     assert_eq!(styles[0]["default"], false);
 
-    // The fixture thread has no file access; match it to a role without a view before recording terms.
+    // The fixture thread has no file access, so the role used for recorded terms must have no view.
     home.write(
         "roles/look.json",
         &json!({"routes": ["mock"], "system_prompt": "Test."}).to_string(),

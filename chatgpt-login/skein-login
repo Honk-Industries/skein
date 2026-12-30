@@ -38,7 +38,7 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def fetch(url, form=None):
-    """Send one request without proxy, redirects or retries. Returns the JSON object."""
+    """Send one request without proxy, redirects or retries. Return the JSON object."""
     data = urllib.parse.urlencode(form).encode() if form else None
     request = urllib.request.Request(url, data, {"Accept": "application/json", "User-Agent": "skein-login"})
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
@@ -57,6 +57,7 @@ def fetch(url, form=None):
 
 
 def error_code(body):
+    """The plain error code from a response body, or a fixed phrase when there is none."""
     try:
         error = json.loads(body)["error"]
         code = error["code"] if isinstance(error, dict) else error
@@ -93,7 +94,10 @@ def rs256_ok(signed, signature, key):
 
 
 def verified_identity(token, keys, client_id, nonce, now):
-    """Return the claims, or raise an error. The token isn't trusted until its signature has been verified."""
+    """Return the claims, or raise an error.
+
+    The token is not trusted until its signature has been verified.
+    """
     try:
         head, body, signature = token.split(".")
         header = json.loads(unb64(head))
@@ -123,8 +127,11 @@ def verified_identity(token, keys, client_id, nonce, now):
 # ---------- redirect from the browser ----------
 
 def make_server(state):
-    """Listen on 127.0.0.1 for the one request with our state. All others receive a 404 response.
-    Returns the server and a queue that receives the parameters of that request."""
+    """Listen on 127.0.0.1 for the one request that carries the expected state.
+
+    Every other request receives a 404 response. Return the server and a queue that receives the
+    parameters of that request.
+    """
     found = queue.Queue(maxsize=1)
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -148,10 +155,10 @@ def make_server(state):
             self.wfile.write(text.encode())
 
         def log_message(self, *args):
-            pass  # The request line holds the code.
+            pass  # The request line contains the authorization code.
 
     class Server(http.server.ThreadingHTTPServer):
-        # One thread per connection: browsers open idle connections, which must not block the real one.
+        # One thread per connection, because browsers open idle connections that must not block it.
         def handle_error(self, *args):
             pass  # A broken connection is not ours to report.
 
