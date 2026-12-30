@@ -8,9 +8,6 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
-[features]
-pretend = []
-
 [lib]
 name = "skein_app"
 path = "src/lib.rs"
@@ -18,12 +15,6 @@ path = "src/lib.rs"
 [[bin]]
 name = "skein-app"
 path = "src/main.rs"
-
-# Demo data for the rendering tests. Never built with the application.
-[[bin]]
-name = "skein-pretend"
-path = "pretend/main.rs"
-required-features = ["pretend"]
 
 [dependencies]
 skein-shared = { path = "../shared" }
