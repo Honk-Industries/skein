@@ -256,6 +256,25 @@ mod tests {
     // DESIGN.md WORK-02
     #[test]
     fn watched_signal_marks_cancellation_without_handler() {
+        if std::env::var_os("SKEIN_INTERRUPT_TEST_CHILD").is_none() {
+            let exe = std::env::current_exe().expect("current test binary");
+            let out = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "interrupt::tests::watched_signal_marks_cancellation_without_handler",
+                    "--nocapture",
+                ])
+                .env("SKEIN_INTERRUPT_TEST_CHILD", "1")
+                .output()
+                .expect("run child test");
+            assert!(
+                out.status.success(),
+                "child failed:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
         request_cancellation();
         assert!(is_cancelled());
     }
