@@ -2,23 +2,23 @@
 
 Skein is a personal Unix agent runtime for unattended software engineering
 and research. It sends requests to language models, executes authorized
-commands, records activity and accounts for usage.
+commands, records activity, and accounts for usage.
 
-Skein assumes one user, one machine and a functioning operating system.
+Skein assumes one user, one machine, and a functioning operating system.
 
 Correct results are a requirement and are never traded for anything
-else. Correctness, security and accurate accounting take precedence over
+else. Correctness, security, and accurate accounting take precedence over
 performance. Evaluate performance independently by completed work per
-dollar, per joule and per second; do not combine these measurements into
+dollar, per joule, and per second; do not combine these measurements into
 a single score. No comparison on real tasks has been run yet, so Skein
 makes no claims about them.
 
 ## Scope
 
-This document defines Skein's terminology, guarantees, architecture and
+This document defines Skein's terminology, guarantees, architecture, and
 development goals.
 
-Skein is not an assistant platform, a chat gateway, a plugin marketplace
+Skein is not an assistant platform, a chat gateway, a plugin marketplace,
 or a resident service.
 
 Only the guarantees are normative. Architecture describes current design
@@ -31,7 +31,7 @@ preferences. Goals describe potential future work.
 
 ## Terms
 
-- Thread: A conversation and its associated commands, changes and costs.
+- Thread: A conversation and its associated commands, changes, and costs.
 - Turn: A user message and all subsequent work through the final response.
 - Journal: The append-only record of a thread's activity and costs. It
   is the only authority on what happened and what it cost.
@@ -39,20 +39,20 @@ preferences. Goals describe potential future work.
   operation from the journal.
 - View: The directories accessible to commands, enforced by the operating
   system.
-- Route: A pinned combination of provider, model, service tier and billing
+- Route: A pinned combination of provider, model, service tier, and billing
   method.
-- Role: A purpose, system prompt, permissions, limits and permitted routes.
+- Role: A purpose, system prompt, permissions, limits, and permitted routes.
 - Lead: A thread that starts one or more subagents.
 - Subagent: A thread that performs a task assigned by its lead.
 
 ## Guarantees
 
-These requirements protect security, privacy, consent, accounting and
+These requirements protect security, privacy, consent, accounting, and
 persistent data.
 
 Weakening a guarantee requires explicit owner approval.
 
-The keywords MUST, MUST NOT and MAY have the meanings defined in IETF
+The keywords MUST, MUST NOT, and MAY have the meanings defined in IETF
 BCP 14 (RFC 2119 and RFC 8174) when written in uppercase.
 
 Every guarantee requires test coverage. Untested objectives belong in
@@ -72,7 +72,7 @@ tests/subscription.rs, tests/b3_b5_invariants.rs
 - Skein MUST reject responses from a provider or model that differs from
   the configured route. Skein MUST still record any associated cost.
 - Skein MUST reject unknown settings, unsupported options, unavailable
-  sandboxing and unsupported effort levels before sending a request.
+  sandboxing, and unsupported effort levels before sending a request.
 - Skein MUST NOT silently substitute configuration values or anything
   else.
 - Skein MUST count an accidentally duplicated submission once.
@@ -102,7 +102,7 @@ tests/subagents.rs, tests/subscription.rs, app/tests/real.py
 
 - Only the user's own roles MUST grant permissions.
 - A project role MUST inherit from one of the user's own roles.
-- A project role MAY add a prompt, suggest an effort level, reduce limits
+- A project role MAY add a prompt, suggest an effort level, reduce limits,
   or remove file access. It MUST NOT introduce other changes.
 - Projects MUST NOT override the default look and talk roles.
 - A thread MUST retain its role. Changing roles requires a fork.
@@ -115,9 +115,9 @@ tests/subagents.rs, tests/subscription.rs, app/tests/real.py
 - Routes MUST NOT fall back to other routes.
 - Skein MUST identify a provider before sending it a thread for the
   first time.
-- If the role now gives commands access to other files than when the
-  thread started, or the thread's route has changed, the thread MUST NOT
-  continue until the user explicitly accepts this.
+- If the role now gives commands access to files other than those available
+  when the thread started, or the thread's route has changed, the thread
+  MUST NOT continue until the user explicitly accepts this.
 - The application MUST display and require confirmation of every
   permission increase resulting from a role change.
 - For a role change in the application, consent MUST apply only to the
@@ -149,12 +149,12 @@ from published prices.
   them as a cap.
 - Every turn MUST have a time limit and a request limit. A subscription
   has no spending threshold, so these limits bound its usage.
-- Settled costs, unknown costs and subscription usage MUST NOT be added
+- Settled costs, unknown costs, and subscription usage MUST NOT be added
   together; they MUST remain separate.
 - A request copied by a fork MUST be counted once.
 - A fork's spending threshold MUST include costs from omitted portions
   of the original thread.
-- Context usage, cached tokens and actual charges MUST be reported
+- Context usage, cached tokens, and actual charges MUST be reported
   separately.
 - A figure that the provider did not report MUST be shown as
   unavailable, not as zero.
@@ -177,7 +177,7 @@ The journal is the authoritative record of thread activity and cost.
 - If Skein is killed at any point, completed records MUST NOT be lost,
   and records MUST NOT be invented.
 - Within a single home directory, Skein MUST reject attempts to continue
-  outdated or duplicate thread copies; `skein fork` creates one that can
+  outdated or duplicate thread copies; `skein fork` creates a copy that can
   continue.
 - Viewing a thread MUST NOT send model requests or modify state, except
   when diff completes the record of an interrupted command.
@@ -185,7 +185,7 @@ The journal is the authoritative record of thread activity and cost.
   system.
 - Unavailable figures MUST be shown as unavailable, not as zero. Skein
   MUST NOT derive energy consumption from command resource measurements.
-- User messages, piped input and images MUST be recorded as distinct
+- User messages, piped input, and images MUST be recorded as distinct
   kinds of content.
 - Skein MUST send an image only when the user explicitly names it.
 
@@ -231,7 +231,7 @@ Tests: tests/view.rs, tests/edit.rs, tests/desk.rs
 - Commands MUST NOT write elsewhere or access the network.
 - Files that other programs execute or trust automatically MUST remain
   protected even in a writable directory, including `.git` and
-  configuration for hooks, editors and agents.
+  configuration for hooks, editors, and agents.
 - A view MUST NOT include the entire home directory or Skein's
   credential and thread storage directories.
 - API keys MUST be read from private files that no command can access.
@@ -291,7 +291,7 @@ Tests: tests/web.rs, tests/page.rs
 - Web access MUST require explicit permission from one of the user's own
   roles.
 - Web subagents MUST NOT receive a directory, role prompt text, piped
-  input, images or responses from file-reading subagents.
+  input, images, or responses from file-reading subagents.
 - Web subagent commands MUST access only retrieved pages.
 - These commands MUST have no network access and MUST be restricted
   to permitted text-processing programs.
@@ -301,7 +301,7 @@ Tests: tests/web.rs, tests/page.rs
 - Web subagents MUST select addresses by number.
 - Models MUST NOT supply arbitrary addresses.
 - Available addresses MUST originate from user messages, links in
-  retrieved pages or authorized search results.
+  retrieved pages, or authorized search results.
 - Addresses MUST use HTTPS and resolve exclusively to public IP addresses.
 - Skein MUST connect to the address it validated.
 - Skein MUST NOT follow redirects to another site.
@@ -314,8 +314,8 @@ to remote sites.
 
 #### Retrieval and citations
 
-- Skein MUST retain each retrieved page, its address and retrieval time.
-- Skein MUST identify truncated, unreadable or apparently script-generated
+- Skein MUST retain each retrieved page, its address, and retrieval time.
+- Skein MUST identify truncated, unreadable, or apparently script-generated
   pages.
 - Opening a citation MUST display the stored page without retrieving
   it again.
@@ -341,7 +341,7 @@ After receiving private material, a lead MUST NOT compose a search
 subagent's task. It MUST supply the user's original words verbatim.
 
 Private material includes file contents, command output, piped input,
-images and responses derived from these sources.
+images, and responses derived from these sources.
 
 The lead already has access to its role prompt and, where applicable,
 directory names. Copied-text checks provide limited protection for
@@ -377,7 +377,7 @@ Tests: tests/attended.rs, app/tests/real.py, app/tests/check.py
 Tests: tests/claude_code.rs
 
 Claude Code provides access to Claude subscriptions. Skein retains
-responsibility for execution, journaling and limits.
+responsibility for execution, journaling, and limits.
 
 - Skein MUST NOT send anything unless Claude Code reports a Claude
   subscription and no API key.
@@ -389,7 +389,7 @@ responsibility for execution, journaling and limits.
   using that transport until the user checks the account.
 
 Skein cannot fully control Claude Code's request construction, internal
-retries or provider billing. If Skein is killed during a response, that
+retries, or provider billing. If Skein is killed during a response, that
 response still completes and counts against the subscription. Skein can
 only observe what Claude Code sends, how often it retries after a
 refusal, and what is ultimately billed.
@@ -416,11 +416,11 @@ thread requires user input.
 Detached workers start in a fresh executable image (`skein --worker` via
 `setsid` and `exec`), matching how subagents start. Between `fork` and
 `exec`, Skein performs only strictly necessary async-signal-safe process
-setup (`setsid`) and never continues running application code in a
+setup (`setsid`). It never continues running application code in a
 post-`fork`, pre-`exec` child. This avoids macOS process-safety failures
 when threads are created before detaching or when C library calls such
 as `getaddrinfo` dynamically load system frameworks (`libnetwork`,
-`Foundation`, `libobjc`).
+`Foundation`, and `libobjc`).
 
 A working thread owns a process lock. The filesystem and operating
 system provide coordination. Skein requires no resident daemon or
@@ -438,13 +438,12 @@ and associated files.
 Older versions reject unknown record types. Introduce new record types
 only when necessary. Preserve compatibility with existing data. A
 replaced mechanism is removed in the same change, and existing data
-stays readable. External local stdio MCP servers and user-registered
-custom executable tools remain separate processes outside Skein. They
-are configured strictly in user-owned settings, require explicit
-approval and role authorization, never auto-run from project files or
-receive Skein credentials, run inside Skein's sandbox and process-group
-bounds, and have every call and result journaled with bounded time and
-output.
+stays readable. External local stdio MCP servers and user-registered custom executable
+tools remain separate processes outside Skein. They are configured
+strictly in user-owned settings, require explicit approval and role
+authorization, and never auto-run from project files or receive Skein
+credentials. Skein runs them inside its sandbox and process-group bounds,
+and journals every call and result with bounded time and output.
 
 Prefer filesystem interfaces and structured records. Avoid maintaining
 multiple mechanisms for the same operation.
@@ -475,7 +474,7 @@ reports.
 
 ### Untrusted input
 
-Assume that files, command output and web pages can contain hostile
+Assume that files, command output, and web pages can contain hostile
 instructions.
 
 Limit the consequences through operating system enforcement and
@@ -490,7 +489,7 @@ The default role is look when the current directory can be exposed.
 Otherwise, Skein uses talk without file access.
 
 Select each route as a complete configuration. Keep user preferences,
-published model information and observed provider behavior separate.
+published model information, and observed provider behavior separate.
 
 Search results remain within their originating thread because service
 terms restrict their collection.
@@ -501,7 +500,7 @@ Skein sends the complete available conversation with each request,
 subject to permitted context omissions.
 
 Return reasoning data only to the model that generated it, unless
-that model rejects it.
+that model rejects the reasoning data.
 
 Request prompt caching where it reduces cost.
 
@@ -521,13 +520,13 @@ The following objectives require separate approval before implementation.
 ### Evaluation
 
 Compare Skein with other harnesses on real tasks. Measure completed
-work per dollar, per joule and per second independently. Until a
+work per dollar, per joule, and per second independently. Until a
 comparison has been made, the value of further features is a guess.
 
 ### Practical validation
 
 A feature is complete when the user has relied on it for real work. File
-editing, subagents and web access require practical evaluation beyond
+editing, subagents, and web access require practical evaluation beyond
 automated tests, so they are implemented but not complete.
 
 ### Energy measurement
@@ -548,5 +547,5 @@ that source once.
 ### Interface parity
 
 Everything the application can do is also available in the shell. Skein
-notifies the user once, and only when it needs them. Nothing on the
-screen moves while the user is working with it.
+notifies the user once, and only when the user is needed. Nothing on the
+screen moves while the user works in the application.

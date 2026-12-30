@@ -1,10 +1,10 @@
 # Machine-readable CLI documents
 
-Commands with `-j` write one JSON document to standard output unless noted. These documents form the
-interface between `skein`, the application and other local programs. The formats are additive: a new
-field may appear at any time, but existing fields keep their names, types and meanings. A reader checks
-the version field and the required fields, and ignores unknown fields. A document with an unexpected
-version is not interpreted.
+Commands with `-j` write one JSON document to standard output unless noted (`skein role --preview` also
+writes its JSON document without `-j`). These documents form the interface between `skein`, the
+application, and other local programs. The formats are additive: a new field may appear at any time,
+but existing fields keep their names, types, and meanings. A reader checks the version field and the
+required fields, and ignores unknown fields. A document with an unexpected version is not interpreted.
 
 | Command | Version field |
 |---|---|
@@ -17,7 +17,7 @@ version is not interpreted.
 | `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 1` |
 | `skein role -j` | `skein_role: 1` |
 | `skein role -j NAME` | `skein_role: 3` |
-| `skein role --preview -j [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
+| `skein role --preview [-j] [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
 | `skein cost -j` | `skein_cost: 1` |
 | `skein stats -j` | `skein_stats: 1` |
 | `skein delegate -j [-r ROLE] [THREAD]` | `skein_delegate: 1` |
@@ -28,7 +28,7 @@ version is not interpreted.
 
 ## Notation and presence
 
-Types are `integer`, `number`, `string`, `boolean`, `null`, `array<T>` and `object{...}`. An enum lists
+Types are `integer`, `number`, `string`, `boolean`, `null`, `array<T>`, and `object{...}`. An enum lists
 its exact string values.
 
 - `name: T` means the key is required and the value always has type `T`.
@@ -46,13 +46,15 @@ without brackets, including when empty.
 
 `PictureBrief`: `name: string`, `bytes: integer`.
 
-`Sum`: `settled: string|null` (a decimal amount in US dollars, or null when unknown),
-`unknown: integer`, `plan: integer`.
+`Sum`: `settled: string|null` (a decimal amount in US dollars, or `null` when no settled or verified-zero
+cost has been recorded), `unknown: integer` (requests whose cost is unknown), `plan: integer` (unmetered
+subscription requests).
 
-`UsageTotal`: `requests: integer`, `by_subagents: integer`, `of_unknown_origin: integer`,
+`UsageTotal`: `requests: integer`, `by_subagents: integer` (requests sent by subagents),
+`of_unknown_origin: integer` (requests recorded without lead/subagent attribution),
 `tokens_in: integer|null`, `tokens_cached: integer|null`, `tokens_out: integer|null`,
-`cache_percent: number|null`, `incomplete: integer`, `ms: integer|null`, `searches: integer`,
-`settled: string|null`, `unknown: integer`, `plan: integer`.
+`cache_percent: number|null`, `incomplete: integer` (requests missing token or duration figures),
+`ms: integer|null`, `searches: integer`, `settled: string|null`, `unknown: integer`, `plan: integer`.
 
 `RouteChoice`: `name: string`, `about: string|null`, `brief: string|null`, `current: boolean`,
 `selected: boolean`, `levels: array<EffortLevel>`, `new_provider: string|null`,
@@ -106,7 +108,7 @@ complete suggested command or null.
 | `route` | `string`\|`null` | required |
 | `away` | `boolean` | required |
 | `folder` | `string`\|`null` | required |
-| `state` | `string`: `working`, `needs_you`, `finished`, `failed`, `stopped`, `damaged` or `unknown` | required |
+| `state` | `string`: `working`, `needs_you`, `finished`, `failed`, `stopped`, `damaged`, or `unknown` | required |
 | `detail` | `string`\|`null` | required |
 | `asked` | `string`\|`null` | required |
 | `asked_with` | `array<PictureBrief>` | required |
@@ -122,10 +124,10 @@ complete suggested command or null.
 | `context_measured` | `integer`\|`null` | required |
 | `context_estimated` | `integer` | required |
 | `context_limit` | `integer`\|`null` | required |
-| `needs` | `string`: `folder` or `cost`\|`null` | required |
+| `needs` | `string`\|`null`: `folder` or `cost`, or `null` | required |
 | `waiting` | `array<QueuedNote>` | required |
 | `resume_command` | `string`\|`null` | required |
-| `resume_action` | `string`: `retry` or `shorten`\|`null` | required |
+| `resume_action` | `string`\|`null`: `retry` or `shorten`, or `null` | required |
 | `[failure]` | `Failure` (see below) | optional (omitted when no structured failure applies) |
 | `[ask]` | `object{id: string, kind: "choice"\|"permission", title: string, facts: array<[string, string]>, choices: array<[string, string]>, waits: string}` | optional (omitted when no question is open) |
 
@@ -146,21 +148,21 @@ if they do not use it. No existing field changed.
 
 ## `show -j` event stream (version 2)
 
-Each line is a JSON object. Lines are separated by newlines; the final line of a non-following command is
-a `state` event. Common envelope fields:
+Each line is a JSON object. Lines are separated by newlines; the final line of a command that does not
+follow the thread is a `state` event. Common envelope fields:
 
 | Field | Type | Presence |
 |---|---|---|
 | `v` | integer `2` | required |
 | `thread` | `string` | required |
 | `event` | `string` enum below | required |
-| `[seq: integer]` | optional; omitted when the event is not derived from a numbered record |
-| `[at: integer]` | optional (Unix milliseconds); omitted when the event is not derived from a record or the time is unknown |
+| `[seq]` | `integer` | optional; omitted when the event is not derived from a numbered record |
+| `[at]` | `integer` (Unix milliseconds) | optional; omitted when the event is not derived from a record or the time is unknown |
 
-`Payer` is `plan`, `metered`, `local` or `not_recorded`. `Cost` is
+`Payer` is `plan`, `metered`, `local`, or `not_recorded`. `Cost` is
 `object{kind: "settled", picos: integer|string}` (non-negative pico-dollars), or
-`object{kind: "zero"}` / `object{kind: "not_metered"}` / `object{kind: "unknown"}`.
-`Speaker` is `owner`, `piped` or `lead`. `Reason` is `owner`, `limit` or `broke_off`.
+`object{kind: "zero"}` / `object{kind: "not_metered"}` (subscription usage) / `object{kind: "unknown"}`.
+`Speaker` is `owner`, `piped`, or `lead`. `Reason` is `owner`, `limit`, or `broke_off`.
 `Failure` is a tagged object (`category`) kept separate from delivery and billing classification:
 - `{"category": "process", "detail": string, ["signal": integer], ["signal_name": string], ["exit_code": integer], ["stderr": string]}`
 - `{"category": "transport", "phase": "dns"|"connect"|"tls"|"timeout"|"read"|"io", "detail": string, ["host": string]}`
@@ -187,7 +189,7 @@ The event bodies are:
 | `busy` | `why: string`, `seconds: integer` |
 | `renewed` | no additional fields |
 | `lost` | `id: string`, `cost: Cost\|null`, `why: string` |
-| `failed` | `why: string`, `[stopped: true]`, `[id: string]` and `[not_sent: true]` when a model request failed local preflight before anything was sent, `[failure: Failure]` when classified |
+| `failed` | `why: string`, `[stopped: true]`, `[id: string]` and `[not_sent: true]` when a model request failed during local preflight before anything was sent, `[failure: Failure]` when classified |
 | `stopped` | `reason: Reason`, `by_user: boolean`, `why: string`, `[failure: Failure]` when process or transport failure evidence is available |
 | `finished` | no additional fields |
 | `ask` | `id: string`, `kind: "choice"\|"permission"`, `title: string`, `facts: array<[string, string]>`, `choices: array<[string, string]>`, `waits: string` |
@@ -208,8 +210,8 @@ was requested and the provider reported a non-default service tier, such as `fle
 Nested event objects:
 
 - `Origin`: `thread: string`, `records: integer`, `[not_copied: Spend]`.
-- `Spend`: `settled: integer|string`, `unknown: integer`, `under_way: integer`, `searches: integer`,
-  `searched: integer|string`, `largest: integer|string` (pico-dollars).
+- `Spend`: `settled: integer|string`, `searched: integer|string`, and `largest: integer|string`
+  (pico-dollar amounts); `unknown: integer`, `under_way: integer`, and `searches: integer` (counts).
 - `Assignment`: `name: string`, `task: string`, `[role: string]`, `[model: string]`, `[effort: string]`,
   `[give: array<string>]`, `[changes: true]`, `[web: boolean]`, `[search: boolean]`.
 - `Used`: `user_us: integer`, `system_us: integer`, `[peak_rss_bytes: integer]`.
@@ -309,14 +311,14 @@ Page form, `skein role -j NAME`, version 3:
 `[readiness: Readiness]`, `[readiness_note: string|null]`.
 `removes_from` is present only when removing the selected route also affects dependent settings. Its entries are
 display labels such as `Lead model` and `Worker models`.
-For route choices in the `default`, `routes` and `subagents` settings, `readiness` and `readiness_note` are
+For route choices in the `default`, `routes`, and `subagents` settings, `readiness` and `readiness_note` are
 both present. They are omitted together for other setting choices and for the `auto` and `none` choices.
 When present, `readiness_note` is null if `readiness` is `ready`, as it is for `RouteChoice`.
 `SettingReset`: `is: string|null`, `adds_permissions: string|null`.
 
 ## `skein_role_preview` (version 1)
 
-Preview form, `skein role --preview -j [--prune] [-s ...] NAME`:
+Preview form, `skein role --preview [-j] [--prune] [-s ...] NAME` (emits JSON even without `-j`):
 
 | Field | Type | Presence |
 |---|---|---|
@@ -329,7 +331,7 @@ Preview form, `skein role --preview -j [--prune] [-s ...] NAME`:
 
 The command validates the complete batch and writes no role or prompt file. `adds_permissions` lists the permission
 increases across the whole batch. `followers` names the roles that inherit from this role. `pruned` lists dependent
-settings cleaned up by `--prune`. `user` reports whether the current role is one of the user's own roles.
+settings cleaned up by `--prune`. `user` reports whether the named role is one of the user's own roles.
 
 ## `skein_delegate` (version 1)
 
@@ -442,11 +444,11 @@ Returned by `skein tools -j` for each subcommand:
 ## Stability rules
 
 Version numbers are separate for each document. Adding an optional field does not change a version.
-The `readiness`, `readiness_note`, `RouteChoice.context_tokens` and `RoleChoice.search` additions do not change
-their document versions. The `terms.delegation`, `RoleChoice.delegation` and `RoleChoice.mcp` additions also leave
-their document versions unchanged. Changing a required field's meaning, type or nullability, or removing a field,
+The `readiness`, `readiness_note`, `RouteChoice.context_tokens`, and `RoleChoice.search` additions do not change
+their document versions. The `terms.delegation`, `RoleChoice.delegation`, and `RoleChoice.mcp` additions also leave
+their document versions unchanged. Changing a required field's meaning, type, or nullability, or removing a field,
 requires a new version.
 Writers must keep required nullable fields present as `null`. Optional fields are omitted when inapplicable;
 an optional field whose type does not include `null` must not appear as `null`. `tests/json_contracts.rs`
-checks versions, field types, required presence, the nullable/optional distinction, nested objects and
+checks versions, field types, required presence, the nullable/optional distinction, nested objects, and
 representative errors.

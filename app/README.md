@@ -1,14 +1,14 @@
 # The terminal application (`skein-app`)
 
-Running `skein` with no arguments launches `skein-app`. `skein show` also reuses its renderer to print threads to the shell.
+Running `skein` with no arguments launches `skein-app`. `skein show` also reuses the application's renderer to print threads to the shell.
 
-The application never opens thread journals directly and never touches provider credentials. It invokes `skein`, consumes its versioned JSON event stream, and renders pages from those events. See [`docs/design/interface.md`](../docs/design/interface.md) for the UI design and [`DESIGN.md`](../DESIGN.md) for the normative rules.
+The application never opens thread journals directly and never touches provider credentials. It invokes `skein`, consumes its versioned JSON event stream, and renders pages from those events. See [`docs/design/interface.md`](../docs/design/interface.md) for the UI design and [`DESIGN.md`](../DESIGN.md) for the normative guarantees.
 
 ## Layout
 
 | Path | Responsibility |
 |---|---|
-| `src/skein.rs`, `src/skein/world.rs` | Production backend: spawns `skein`, parses versioned JSON streams, persists unsent drafts and UI state |
+| `src/skein.rs`, `src/skein/world.rs` | Production backend: spawns `skein`, parses versioned JSON streams, and persists unsent drafts and UI state |
 | `src/real.rs` | Translates engine events into display models and pages |
 | `src/event.rs` | Events, user actions, and the `World` trait separating UI logic from the backend |
 | `src/model.rs` | Derived thread, subagent, cost, and clarification state |
@@ -18,7 +18,7 @@ The application never opens thread journals directly and never touches provider 
 | `src/goose.rs`, `src/dogs.rs` | Gossamer, Frank, and Wayne (idle desk art; zero CPU once settled) |
 | `pretend/` | Scripted simulated backend used by `tests/check.py` to test UI edge cases quickly and offline |
 
-The composer supports multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or trailing `\` before `Enter`) and interactive `@` file completion. `Shift-Tab` cycles core workflow roles (with explicit fork confirmation inside an active thread), and `Alt-M`, `Alt-E`, and `Alt-R` open `/model`, `/effort`, and `/role` without clearing the draft.
+The composer supports multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or trailing `\` before `Enter`) and interactive `@` file completion. `Shift-Tab` cycles core workflow roles, with explicit fork confirmation inside an active thread. `Alt-M`, `Alt-E`, and `Alt-R` open `/model`, `/effort`, and `/role` without clearing the draft.
 
 ## Tests
 
@@ -26,7 +26,7 @@ The composer supports multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or 
 - `python3 app/tests/real.py` drives the real `skein` and `skein-app` binaries end-to-end against a local scripted HTTP model, including subagents, forks, undo, clarification (`ask_user`), zsh completions, and every example in `skein.1`.
 - `python3 app/tests/measure.py` reads macOS process wakeups and memory usage to verify idle zero-CPU behavior.
 
-You can also replay any recorded thread through `check.py`:
+To replay a recorded thread through `check.py`, run:
 
 ```sh
 skein show -j NAME > thread.jsonl
@@ -35,6 +35,6 @@ python3 app/tests/check.py thread.jsonl
 
 ## Known limitations
 
-- The thread list is a snapshot captured when opened; open and backgrounded threads nevertheless update their state through event streams without polling.
+- The thread list is a snapshot captured when opened. Open and backgrounded threads update their state through event streams without polling.
 - Threads recorded before 2026-12-24 lack directory and timestamp metadata, so those columns remain blank.
-- Visual layout has been verified in modern desktop terminal emulators and tmux; Terminal.app and mobile SSH clients have not been visually audited.
+- Visual layout has been verified in desktop terminal emulators and tmux; Terminal.app and mobile SSH clients have not been visually audited.

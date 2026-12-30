@@ -103,6 +103,7 @@
 .Nm
 .Cm reply
 .Op Fl d
+.Op Fl -clarify
 .Op Fl -later
 .Op Fl -delegate Ar style
 .Op Fl C Ar dir
@@ -162,7 +163,7 @@ Commands have no network access, and can change files only if the role allows
 it.
 Public web pages are read by subagents that have no access to files, and only if
 the role allows it.
-In the home directory, which can't be exposed to commands as a whole, a new
+In the home directory, which cannot be exposed to commands as a whole, a new
 thread uses
 .Cm talk
 by default and has no file access.
@@ -179,7 +180,7 @@ a path that contains a slash.
 Closing the terminal does not stop the work.
 Interrupting
 .Cm ask ,
-.Cm reply
+.Cm reply ,
 or
 .Cm retry
 does; interrupting
@@ -214,7 +215,7 @@ With
 .Fl l ,
 .Ar model
 is part of a name, and all matching models at OpenRouter are listed.
-Prices, supported efforts and context sizes come from OpenRouter's public model
+Prices, supported efforts, and context sizes come from OpenRouter's public model
 list, which is requested without the API key.
 The route asks OpenRouter to exclude providers that may store the data they
 receive; see
@@ -260,7 +261,7 @@ means that local checks pass and either no remote check is needed or cached
 account evidence includes the model.
 .Sq ready (offline unchecked)
 means that local files and permissions are valid, but remote key, balance,
-account or plan status was not verified.
+account, or plan status was not verified.
 .Sq not ready
 gives the local reason.
 Metered routes are also marked as metered.
@@ -274,7 +275,7 @@ gives the reason.
 On a terminal,
 .Cm config
 also asks whether a subscription can incur additional charges.
-Only if you confirm that it can't is the date recorded in the file of that
+Only if you confirm that it cannot is the date recorded in the file of that
 route, unless a date is already there.
 Nothing else in an existing file is changed.
 .Pp
@@ -284,10 +285,10 @@ send one live test query for
 .Sq skein
 to the named search service instead of doing the normal configuration.
 The query requests at most three results.
-On success, the command prints the HTTP status, latency in milliseconds and
+On success, the command prints the HTTP status, latency in milliseconds, and
 number of results.
 .It Cm cost
-Print the usage of all threads by day, model and provider:
+Print the usage of all threads by day, model, and provider:
 the amount the providers charged, the number of requests whose cost is unknown,
 and the number of requests covered by a subscription.
 Requests recorded by older versions are listed as
@@ -306,7 +307,7 @@ or the default role for the current directory.
 With a thread, show its current style.
 A thread keeps its role, so
 .Fl r
-can't be combined with a thread.
+cannot be combined with a thread.
 .Pp
 With both a
 .Ar thread
@@ -381,7 +382,7 @@ a number listed by
 It contains nothing that was sent or received later.
 Subagents are copied up to the last turn that had ended by then.
 If changes that the copy contains were undone later, the copy records that too.
-The cost of what was not copied still counts towards the spending threshold.
+The cost of what was not copied still counts toward the spending threshold.
 Files are not changed: to restore them as well, first run
 .Cm undo
 in the original.
@@ -389,7 +390,7 @@ in the original.
 A thread that was moved or restored from a backup can be continued only as a
 copy.
 .It Cm list
-List the threads, one per line, with name, state, time and question.
+List the threads, one per line, with name, state, time, and question.
 Subagents are listed below their thread while they are working.
 With a
 .Ar thread ,
@@ -412,7 +413,7 @@ That route names one provider, and no other provider can serve its requests.
 .Pp
 For
 .Cm parallel ,
-guided setup asks for an endpoint, a mode, a reference price and an API key.
+guided setup asks for an endpoint, a mode, a reference price, and an API key.
 The default is the recommended EU ZDR endpoint,
 .Li https://eu.parallel.ai/v1/search .
 The US endpoint is
@@ -426,7 +427,7 @@ are $0.001 per search ($1 per 1,000 searches).
 has a reference price of $0.005 per search ($5 per 1,000 searches).
 You can confirm or replace the offered price.
 .Nm
-records the date, but can't verify the price.
+records the date, but cannot verify the price.
 .Pp
 The Parallel key is not echoed when typed.
 It is saved with mode
@@ -437,7 +438,7 @@ The command writes the service settings with the same mode in
 .Pa ~/.config/skein/search/parallel.json .
 It then offers to send one live test query; the default is not to send it.
 The command prints the
-.Cm role Fl s
+.Ql role -s
 command that enables the service for a role.
 .It Cm mcp
 Configure and inspect external local stdio MCP servers stored in
@@ -449,12 +450,19 @@ Subcommands are
 .Cm list , show , add , discover , approve , revoke ,
 and
 .Cm rm .
+.Cm add
+accepts
+.Fl -approve ,
+.Fl -timeout Ar seconds ,
+.Fl -about Ar text ,
+and repeatable
+.Fl -env Ar var .
 Servers require explicit approval before tool discovery or execution and must be
 authorized by a user-owned role via
-.Cm role -s mcp=NAME ROLE .
-Descriptions and tool results are treated as untrusted, run without Skein
-credentials inside Skein's sandbox and process-group limits, and are recorded
-in the thread journal.
+.Ql skein role -s mcp=NAME ROLE .
+Skein treats server tool descriptions and results as untrusted.
+Servers run without Skein credentials inside Skein's sandbox and process-group
+limits, and every call and result is recorded in the thread journal.
 .It Cm model
 Print the routes that a
 .Ar thread ,
@@ -486,14 +494,14 @@ the file is left unchanged.
 .Pp
 With
 .Fl -models ,
-ask Claude Code and ChatGPT which models your subscriptions include, print them
+ask Claude Code and ChatGPT which models your subscriptions include, print them,
 and save the lists, which
 .Cm add
 and
 .Ic /model
 then use.
 No message is sent to a model, and no route or role is changed.
-If a service can't be reached, its previous list is kept.
+If a service cannot be reached, its previous list is kept.
 This is never done automatically.
 .It Cm reply
 Continue a thread in the directory in which it was started.
@@ -564,7 +572,7 @@ It writes no role or prompt file.
 .Pp
 The settings are:
 .Pp
-.Bl -tag -width "routes, subagents" -compact
+.Bl -tag -width indent -compact
 .It Cm files
 .Li none , read
 or
@@ -662,17 +670,18 @@ A thread keeps the role in which it was started; to continue in another role,
 see
 .Cm fork .
 .It Cm rm
-Permanently delete a thread, its subagents and its unsent draft.
+Permanently delete a thread, its subagents, and its unsent draft.
 The name must be given in full.
-The date, model, cost, token counts and duration of each request are kept, so
-that
+Accounting metadata for each request is kept (including date, model, provider,
+billing, token counts, duration, subagent attribution, and duplicate-prevention
+identifiers), so that
 .Cm cost
 and
 .Cm stats
 still include them.
 A request without a recorded result is counted as unknown.
 Forks of the thread have their own copy of its text and are not deleted.
-Subagents can't be deleted individually.
+Subagents cannot be deleted individually.
 .It Cm search
 Print the lines of all threads that contain
 .Ar string ,
@@ -707,9 +716,9 @@ for search results, print that text as it was retrieved, starting at the given
 line.
 Nothing is fetched again.
 .It Cm stats
-Print requests, tokens, cache use, response time and cost for today, for the
-last 7 and 30 days including today, and in total, followed by the figures for
-each model.
+Print requests, tokens, cache use, response time, and cost for today, for the
+last 7 days including today, for the last 30 days including today, and in total,
+followed by the figures for each model.
 Token counts are those reported by the providers.
 A figure that no provider reported is shown as
 .Sq unavailable .
@@ -718,9 +727,10 @@ cache.
 Searches are counted separately from requests, because search services report no
 price.
 .Pp
-When a thread is deleted, the date, model, provider, cost, token counts and
-duration of each of its requests are kept, and whether a subagent sent it, but
-no text and no names.
+When a thread is deleted, accounting metadata for each request is kept
+(including date, model, provider, billing, token counts, duration, subagent
+attribution, and duplicate-prevention identifiers), with no text and no thread
+names.
 .Fl -delete-records
 deletes these records permanently, after confirmation in a terminal.
 Stored threads are not affected.
@@ -728,7 +738,7 @@ Stored threads are not affected.
 Stop the work on a thread and its subagents.
 .It Cm tools
 List optional local CLI tools discovered in trusted directories
-.Pq Nm rg , fd , ast-grep , jq , yq , difftastic , gh , uv , hyperfine , shellcheck , shfmt , bbedit , bbdiff , bbfind
+.Pq Ic rg , fd , ast-grep , jq , yq , difftastic , gh , uv , hyperfine , shellcheck , shfmt , bbedit , bbdiff , bbfind
 alongside their portable fallbacks, discovered MCP tools, and user-registered
 custom executable tools in
 .Pa ~/.config/skein/tools/ .
@@ -736,6 +746,14 @@ Subcommands are
 .Cm list , show , add , approve , revoke ,
 and
 .Cm rm .
+.Cm add
+accepts
+.Fl -approve ,
+.Fl -description Ar text ,
+.Fl -schema Ar json ,
+.Fl -timeout Ar seconds ,
+and repeatable
+.Fl -env Ar var .
 .It Cm undo
 Restore the files changed by the last turn of a
 .Ar thread
@@ -746,18 +764,18 @@ With
 only the change with the given
 .Ar id
 is undone, as printed by
-.Cm diff Fl j .
+.Ql diff -j .
 If any of the files was modified by something else, either since the turn or
 between two of its commands, nothing is restored and the reason is given.
-The same applies if Skein was killed during a command and can't determine what
+The same applies if Skein was killed during a command and cannot determine what
 was changed afterwards.
 In that case,
 .Cm diff
 prints the patch, which can be reverted manually with
-.Dq git apply -R ,
+.Ql git apply -R ,
 except for permissions and binary files.
 Files ignored by Git are not restored, and are named.
-Turns that changed only such files, or whose changes can't be determined, are
+Turns that changed only such files, or whose changes cannot be determined, are
 skipped with a message.
 If only some of the changes can be restored,
 .Cm undo
@@ -766,7 +784,7 @@ To make this possible, files are copied before the first command of each turn
 that can change them.
 This takes one or two seconds for 20,000 files, and no additional space if the
 files are on the same APFS volume as your home directory.
-Files larger than 64 MB can't be restored.
+Files larger than 64 MB cannot be restored.
 If a turn changed one of them,
 .Cm undo
 names it and restores nothing.
@@ -783,9 +801,9 @@ its piped input.
 .El
 .Pp
 The options are as follows:
-.Bl -tag -width "-m route"
+.Bl -tag -width indent
 .It Fl -accept-unknown-cost
-Continue even though the cost of an earlier request is unknown and can't be
+Continue even though the cost of an earlier request is unknown and cannot be
 estimated.
 By default, this is refused.
 .It Fl -delegate Ar style
@@ -879,7 +897,7 @@ Start the thread in
 or print what a new thread in that role could use.
 The default is
 .Sq look
-or, where the current directory can't be exposed to commands, such as the home
+or, where the current directory cannot be exposed to commands, such as the home
 directory,
 .Sq talk .
 .It Fl s Ar setting Ns = Ns Ar value
@@ -913,10 +931,10 @@ optionally followed by a colon and a task
 Without a task, the subagent receives the question and any piped input.
 The option can be given up to eight times.
 The model answers after the subagents have finished, and receives their results.
-The model can't skip them, and is not asked if no subagent can be started; use
+The model cannot skip them, and is not asked if no subagent can be started; use
 .Cm retry
 to try again.
-Subagents don't receive images, so with
+Subagents do not receive images, so with
 .Fl p
 each subagent needs a task of its own.
 Naming a metered route here is sufficient permission to use it when the lead
@@ -993,7 +1011,7 @@ Threads that are working continue.
 .Ic Shift-Tab
 on the start screen cycles the core workflow roles
 .Cm look ,
-.Cm edit
+.Cm edit ,
 and
 .Cm talk
 while preserving the draft.
@@ -1268,7 +1286,7 @@ that opened the subagent view.
 A subagent receives its task and any material passed along with it, but not the
 rest of the conversation.
 Its last message, up to 24 KiB, is returned to the model that started it.
-A subagent can read the same files as that model, and can't start subagents
+A subagent can read the same files as that model, and cannot start subagents
 itself.
 A subagent can change files only if it is the only one started and the role
 allows changes.
@@ -1299,7 +1317,7 @@ Before it builds
 offers, Skein checks route readiness using local evidence only.
 Routes known to be not ready are excluded, and the turn prints a notice that
 names each excluded route and the reason.
-Routes whose remote status can't be verified offline remain eligible for
+Routes whose remote status cannot be verified offline remain eligible for
 offers and use; their remote status is still unverified.
 .Pp
 An automatic
@@ -1321,10 +1339,10 @@ It starts from an address in one of your messages and can follow links on the
 pages it opens.
 It has no access to your files, and does not receive the role's prompt or piped
 input.
-A task for such a subagent is rejected if it copies names, numbers or phrases
+A task for such a subagent is rejected if it copies names, numbers, or phrases
 that the model found only in files or command output.
 The rejected text is shown; to allow it, include it in a message of your own.
-Common words, and information the model has paraphrased, are not detected.
+Common words and information the model has paraphrased are not detected.
 The subagent's commands are limited to a few text-processing programs, such as
 .Ic grep
 and
@@ -1353,13 +1371,13 @@ As described above, this check is not a guarantee.
 .Pp
 Within one turn, the same query is sent only once, regardless of which subagent
 requests it, and a failed search is not repeated.
-The exact queries, the service that received them and the results are stored in
+The exact queries, the service that received them, and the results are stored in
 the thread and printed by
-.Nm Cm show .
+.Ql skein show .
 Search services do not report a price, so searches are counted separately from
 the cost, including in
-.Nm Cm cost .
-The price in the settings counts only towards the spending threshold.
+.Ql skein cost .
+The price in the settings counts only toward the spending threshold.
 .Pp
 When a thread stops working for any reason, its subagents stop too.
 A subagent ends after answering the thread that started it.
@@ -1383,8 +1401,11 @@ or
 .Sq dark
 to adjust model accent contrast for the terminal background.
 When unset, Skein checks
+.Ev COLORFGBG ;
+if
 .Ev COLORFGBG
-and otherwise chooses contrast legible on both light and dark backgrounds.
+is unset or unreadable, Skein chooses contrast legible on both light and dark
+backgrounds.
 Truecolor is used when
 .Ev COLORTERM
 reports
@@ -1408,10 +1429,10 @@ is the message,
 .Cm try
 the suggested command, and
 .Cm kind
-a code that identifies some errors and never changes:
+a stable code that identifies specific errors, such as
 .Sq chatgpt_sign_in_required ,
 .Sq invalid_settings_file ,
-.Sq page_not_found
+.Sq page_not_found ,
 or
 .Sq route_exists .
 .It Ev SKEIN_GOOSE
@@ -1420,19 +1441,23 @@ If set to
 start the application without its goose.
 .El
 .Sh FILES
-.Bl -tag -width "~/.local/state/skein/threads" -compact
+.Bl -tag -width indent -compact
 .It Pa ~/.config/skein/chatgpt.json
 The sign-in token for the ChatGPT subscription.
+.It Pa ~/.config/skein/mcp
+External local stdio MCP server configurations.
 .It Pa ~/.config/skein/openrouter.key
 The API key for OpenRouter.
 .It Pa ~/.config/skein/parallel.key
 The API key for Parallel search.
 .It Pa ~/.config/skein/roles
-Roles: prompts, permissions, limits and spending thresholds.
+Roles: prompts, permissions, limits, and spending thresholds.
 .It Pa ~/.config/skein/routes
-Routes: how to reach each model, its supported efforts, context size and price.
+Routes: how to reach each model, its supported efforts, context size, and price.
 .It Pa ~/.config/skein/search
 Search services.
+.It Pa ~/.config/skein/tools
+User-registered custom executable tools.
 .It Pa ~/.local/state/skein/anchors
 The last known position of each stored thread, used to detect an outdated copy.
 .It Pa ~/.local/state/skein/claude-extra-usage
@@ -1442,9 +1467,16 @@ Nothing is sent through Claude Code until you delete this file.
 Thread directories while deletion is in progress.
 .It Pa ~/.local/state/skein/drafts
 Unsent messages from the application.
+.It Pa ~/.local/state/skein/goose-away
+Marker created by
+.Ic /goose
+to keep the idle desk art hidden across restarts.
 .It Pa ~/.local/state/skein/models.json
 The models of your subscriptions, as of the last
-.Cm refresh Fl -models .
+.Ql refresh --models .
+.It Pa ~/.local/state/skein/session.json
+Persistent UI preferences, including favorite and recently used models and
+pre-thread selections.
 .It Pa ~/.local/state/skein/spent
 The costs of deleted threads.
 .It Pa ~/.local/state/skein/threads
@@ -1469,7 +1501,7 @@ to
 .Ss Routes
 A route defines one way to reach one model:
 .Pp
-.Bl -tag -width Ds -compact
+.Bl -tag -width indent -compact
 .It Cm base_url
 The base URL of the API.
 It must begin with
@@ -1490,9 +1522,9 @@ The file must be readable only by you.
 The absolute path of the Claude Code executable, for a Claude subscription.
 .It Cm credits_blocked_on
 For a subscription: the date, as YYYY-MM-DD, on which you confirmed that it
-can't incur additional charges.
+cannot incur additional charges.
 .Nm
-can't verify this.
+cannot verify this.
 .It Cm context_tokens
 The context size of the model.
 It is used to warn you before a thread is full.
@@ -1521,7 +1553,7 @@ The default is 90.
 The provider's prices per million tokens:
 .Cm input_usd ,
 .Cm cache_write_usd ,
-.Cm cached_input_usd
+.Cm cached_input_usd ,
 and
 .Cm output_usd ,
 with the date they were checked in
@@ -1534,11 +1566,10 @@ to requests with more input tokens than
 .Cm above_tokens ,
 on the weekdays in
 .Cm days ,
-and in the periods in
+and in the UTC periods in
 .Cm hours ,
-each written as
-.Ql [\(dq15:00\(dq, \(dq01:00\(dq]
-in UTC.
+where each period is written as
+.Ql ["15:00", "01:00"] .
 Each entry can contain the same four prices.
 .Cm also
 is a note about any other charges.
@@ -1605,7 +1636,7 @@ The built-in roles are
 .Cm plan ,
 .Cm research ,
 .Cm review ,
-.Cm talk
+.Cm talk ,
 and
 .Cm test .
 If several roles have the same name, your own takes precedence over the
@@ -1630,10 +1661,10 @@ but has no file access and does not inherit the prompt of
 .Cm look .
 If no role is named, a new thread uses
 .Cm look
-or, where the current directory can't be exposed to commands, such as the home
+or, where the current directory cannot be exposed to commands, such as the home
 directory,
 .Cm talk .
-A project can't override either of these two roles.
+A project cannot override either of these two roles.
 .Cm talk
 also inherits the
 .Cm web
@@ -1644,7 +1675,7 @@ settings of
 To enable web access for
 .Cm talk
 only, use
-.Ic skein role -s web=on talk .
+.Ql skein role -s web=on talk .
 A thread in this role is not tied to a directory, and continues if the directory
 in which it was started is moved or deleted.
 .Pp
@@ -1657,7 +1688,7 @@ to
 Only your own roles determine which providers receive your files, what can be
 changed and how much can be spent.
 .Pp
-.Bl -tag -width Ds -compact
+.Bl -tag -width indent -compact
 .It Cm like
 The role to inherit from.
 It must be one of your own roles and define
@@ -1712,7 +1743,7 @@ To have a capable model lead while smaller ones read, name only the smaller ones
 here.
 With
 .Li [] ,
-the model can't start subagents.
+the model cannot start subagents.
 .It Cm delegate_roles
 Optional list of specialist role names that this lead role is allowed to
 delegate to.
@@ -1744,13 +1775,29 @@ permitted for delegation, stored as
 (every role name must also appear in
 .Cm delegate_roles ).
 Running
-.Ic skein role -s allow_project_roles=NAME ROLE
+.Ql skein role -s allow_project_roles=NAME ROLE
 inside a project automatically scopes
 .Ar NAME
 to that project's canonical root directory so opting into a role in one
 repository never authorizes a role of the same name in another repository.
 Without opt-in, project roles are never eligible for delegation, even if they
 shadow a built-in role name.
+Only your own roles can set this.
+.It Cm clarify
+If
+.Li true ,
+the model may pause a turn to ask a clarification question via
+.Li ask_user .
+Only your own roles can set this.
+.It Cm mcp
+List of external local stdio MCP server names (defined under
+.Pa ~/.config/skein/mcp/ )
+authorized for this role.
+Only your own roles can set this.
+.It Cm tools
+List of custom executable tool names (defined under
+.Pa ~/.config/skein/tools/ )
+authorized for this role.
 Only your own roles can set this.
 .It Cm tool_guidance
 Whether new threads with a local command view persist deterministic guidance
@@ -1772,12 +1819,12 @@ It does not require
 .Cm web .
 Without
 .Cm web ,
-a subagent sees a few passages from each page found, and can't open the pages.
+a subagent sees a few passages from each page found, and cannot open the pages.
 .It Cm system_prompt
 The prompt, which precedes your messages.
 .It Cm view
 What commands can access.
-Without a view, the model has no access to files and can't run commands.
+Without a view, the model has no access to files and cannot run commands.
 It can then start subagents only to retrieve public material, if
 .Cm web
 or
@@ -1796,14 +1843,14 @@ is inside one of them, it is searched for programs.
 If
 .Pa .cargo/registry
 is one of them,
-.Nm cargo
+.Ic cargo
 uses that registry.
 .Cm write
 lists those of the directories in which files can also be changed.
 .Cm timeout_seconds
 is the timeout for one command, 60 by default, and
 .Cm max_output_bytes
-the amount of its output that is kept, 16384 by default.
+is the amount of its output that is kept, 16384 by default.
 .Pp
 If a read-only role names a view that contains an excluded directory, such as
 the directory named by
@@ -1855,7 +1902,7 @@ instruction in case the model requests a command anyway.
 A model attempt that local preflight rejects before anything is sent has
 .Li not_sent
 status.
-These attempts do not count towards
+These attempts do not count toward
 .Cm max_requests
 or
 .Cm max_subagent_requests .
@@ -1926,12 +1973,14 @@ may store them and use them for training.
 The modes are
 .Cm fast ,
 .Cm turbo ,
-.Cm basic
-and, outside the EU,
-.Cm advanced .
+and
+.Cm basic .
+Outside the EU,
+.Cm advanced
+is also available.
 Check the current price yourself and confirm or replace the offered value;
 .Nm
-can't verify it.
+cannot verify it.
 .Pp
 Before a lead turn with search enabled, Skein checks that
 .Cm credential_file
@@ -2036,8 +2085,8 @@ Ask a question that begins with a dash:
 .Dl $ skein ask \-\- \(dq-h\(dq
 .Sh CAVEATS
 .Ss Data sent to providers
-The provider receives the entire thread, including everything that commands have
-read.
+The provider receives the complete available conversation, including everything
+that commands have read, subject to permitted context omissions.
 Changing the model with
 .Fl m
 or
@@ -2054,7 +2103,7 @@ and
 .Pa id_rsa.bak .
 The list is not complete, and a secret in any other file can be sent.
 .Pp
-Commands can list your other processes, but can't read their arguments or
+Commands can list your other processes, but cannot read their arguments or
 environment.
 They have no connection to
 .Ql launchd
@@ -2068,10 +2117,10 @@ Files and web pages can contain text intended to manipulate the model.
 Read-only access and the lack of network access limit the consequences for
 commands.
 A web subagent has none of your files to disclose, but its answer can be wrong,
-and
-the links it follows reveal a little to the sites it visits.
-None of this prevents disclosure to the provider: whatever the model has read is
-sent there, and can appear in an answer or a later command.
+and the links it follows disclose the selected addresses to the visited sites.
+None of this prevents disclosure to the provider: whatever the model has read
+can be sent to the provider, subject to permitted context omissions, and can
+appear in an answer or a later command.
 .Pp
 OpenRouter receives the application name Skein with each request, but no
 information about you.
@@ -2095,24 +2144,29 @@ If the provider reports a different effort or service tier than requested, this
 is printed.
 Not all providers report it, and the report can be wrong.
 .Ss Billing
-A cost is what the provider reported, or
+Each request cost is classified as the amount reported by the provider, zero
+with a documented reason, unmetered subscription usage, or
 .Sq unknown .
 Prices come from the route file, are as old as the date recorded there, and are
-never used to calculate a cost.
+never used to calculate an actual charge.
 .Pp
 A request that failed or was stopped may still be billed, and
 .Cm retry
 may be billed again.
 The exception is a model on this computer whose earlier responses in the thread
 were all free of charge.
-OpenRouter states that it does not charge for requests it rejects, so these
-count as $0.
+OpenRouter states that it does not charge when no response was started, so
+OpenRouter refusals other than HTTP 408, 429, and 5xx (except 503) count as $0.
+OpenRouter HTTP 408, 429, and non-503 5xx responses are classified as
+.Sq unknown
+and are not retried automatically.
 .Pp
-If OpenRouter or a model on this computer reports that it is busy,
+If OpenRouter reports HTTP 503, or a model on this computer reports HTTP 429 or
+503,
 .Nm
 retries up to three times in a row, after the delay requested by the provider or
-after 2, 5 and 15 seconds.
-Each attempt counts towards
+after 2, 5, and 15 seconds.
+Each attempt counts toward
 .Cm max_requests .
 If the provider requests a delay of more than a minute, the turn ends.
 A request whose response was lost is never repeated without your instruction.
@@ -2160,7 +2214,7 @@ A bare repository whose name does not end in
 is not recognized, and can be changed apart from its
 .Pa HEAD .
 As a consequence,
-.Dq git init
+.Ql git init
 fails, even in the temporary directory.
 .Pp
 Review the changes before running anything.
@@ -2172,7 +2226,7 @@ Build output remains in the directory, even after
 .Cm undo ,
 and a later build may treat it as up to date.
 Before relying on it, do a clean build, for example with
-.Dq cargo clean .
+.Ql cargo clean .
 Tools that need a network connection do not work, even for connections to this
 computer: nothing can be downloaded, and tests that open a port fail.
 .Pp
@@ -2182,24 +2236,22 @@ files, except in directories that contain a
 .Pa CACHEDIR.TAG .
 It does not cover empty directories or files whose names mark them as secret.
 For ignored files and cache directories, it reports files that were created or
-deleted, which it can't restore, but does not detect modifications.
+deleted, which it cannot restore, but does not detect modifications.
 If a command moved a directory, such files remain in the new location.
 .Pp
 Threads take turns running commands that change files in the same directory or
-in
-one of its subdirectories.
+in one of its subdirectories.
 Changes made by other programs while a command is running are attributed to the
 command.
 .Ss Processes and resource usage
 When a command ends or is stopped, all processes it started are terminated.
-If a process can't be terminated, the result of the command says so.
+If a process cannot be terminated, the result of the command says so.
 If
 .Nm
 itself is killed with
 .Dv SIGKILL ,
 a process that has left the process group of its command can continue to run,
-but
-remains sandboxed.
+but remains sandboxed.
 The CPU time limit applies to each process separately.
 .Pp
 The CPU time of each command and the peak memory of its largest process are
@@ -2208,7 +2260,7 @@ CPU time of one second or more is printed while following the work.
 In the application, both are shown on the page of the command, and
 .Cm /cost
 shows totals for a thread;
-.Nm Cm show Fl j
+.Ql skein show -j
 prints all values.
 The figures include child processes that the command waited for, and processes
 that had to be terminated with it, although peak memory is then unavailable.

@@ -1,132 +1,137 @@
 # Lessons
 
-This document groups the defects that were found during development by their causes. Most were found by independent reviews or by using the program, not by its own tests.
+This document groups the defects that were found during development by their causes. Most came from independent reviews or use of the program rather than from its own tests.
 
 ## Defaults that favor good news
 
-A failed local request was counted as free in four different ways. Silence about extra usage was interpreted as no extra usage. `skein config` reported "ready" although a program was missing. "Nothing needs you" was displayed above "1 failed".
+A failed local request was counted as free in four different ways. Skein interpreted silence about extra usage as evidence of no extra usage. `skein config` reported "ready" although a program was missing. "Nothing needs you" was displayed above "1 failed".
 
-*When a program doesn't know something, the pleasant answer needs positive evidence. The default is "unknown".*
+*When a program does not know something, the pleasant answer needs positive evidence. The default is "unknown".*
 
 ## Lists of exceptions
 
-Links in command output were first created everywhere except after commands known to be unreliable. Five of seven findings in the review were missing entries in that list. The same problem affected parameters that a provider must not receive.
+The first implementation created links throughout command output except after commands known to be unreliable. Five of the seven review findings identified missing entries in that list. The same problem affected parameters that a provider must not receive.
 
 *Prefer a short list of what is known to be correct to a long list of what may be wrong. A list of forbidden names supports only the statement that these names are rejected.*
 
 ## The order of two checks
 
-Checking for a process's access before checking whether it is sandboxed misidentified unrelated processes in half of the attempts of a deliberate race. A stop request reached work that had started later.
+Checking whether a process had access before checking whether it was sandboxed misidentified unrelated processes in half of the attempts in a deliberate race. A stop request reached work that had started later.
 
 *If two facts are read one after the other, consider what another process can do in between, and document why the order matters.*
 
 ## Consent that outlives its question
 
-Input typed before a question was displayed answered it. Consent to an unknown cost applied to all queued questions. After a settings file was edited, Enter started a metered thread while the screen showed a different model.
+Input typed before a question appeared answered that question. Consent to an unknown cost applied to all queued questions. After a settings file was edited, Enter started a metered thread while the screen showed a different model.
 
 *Consent applies to what was displayed. The engine verifies that this is still what would happen.*
 
 ## Deletion
 
-The first review of `skein rm` had eight findings. A message to a thread that had been deleted elsewhere started a new thread. An interrupted deletion left the text on the disk. An open window wrote a deleted draft again.
+The first review of `skein rm` had eight findings. A message to a thread that had been deleted elsewhere started a new thread. An interrupted deletion left the text on disk. An open window recreated a deleted draft.
 
 *Make deletion a single step, such as renaming the directory, and let a later run complete an interrupted one.*
 
 ## Records without a time
 
-Undo examined the directories that a thread could write to now, not those it could write to when the change was made. A requested command ran with permissions granted later.
+Undo examined the directories that the thread could write to at that time instead of those recorded when the change was made. A requested command ran with permissions granted later.
 
 *Evaluate a record under the conditions that applied when it was written.*
 
 ## Absence that was not recorded
 
-Before the first command in an empty directory, there were no files to record, so nothing was written. After a crash, Skein concluded that the thread had not changed any files. Similarly, files that Skein saw for the first time were treated as new files, and undo deleted them.
+Before the first command in an empty directory, no files existed to record, so Skein wrote no record. After a crash, Skein concluded that the thread had not changed any files. Similarly, Skein treated files that it saw for the first time as new files, and undo deleted them.
 
-Unknown content caused a related defect. If a file was too large to store, its content was recorded as missing. Two such records of a modified file were equal, so the change disappeared and undo reported success.
+Unknown content caused a related defect. Skein recorded the content of a file that was too large to store as missing. Two such records for a modified file were equal, so the change disappeared and undo reported success.
 
 *Record that there was nothing. Distinguish "seen for the first time" from "created". Two unknown values are not equal.*
 
 ## Fixes that were too broad
 
-Denying `clonefile` for directories closed a hole in the sandbox. The first fix also denied it for files, which broke `cargo` and other programs. The test had used `cp`, which has a fallback.
+Denying `clonefile` for directories closed a hole in the sandbox. The first fix also denied `clonefile` for files, which broke `cargo` and other programs. The test had used `cp`, which has a fallback.
 
-The rule that hides copies of private keys, such as `id_rsa.bak`, also matched the Git branch `feature/id_rsa-support`, because Git stores a branch in a file of the same name. `git log --all` failed, and with that branch checked out, `git status` reported that the repository had no commits. A search of 600,000 existing file names had found no harmless name that would be hidden. It could not find names that a project may use later.
+The rule that hides copies of private keys, such as `id_rsa.bak`, also matched the Git branch `feature/id_rsa-support` because Git stores the branch in a file with the same name. `git log --all` failed. With that branch checked out, `git status` reported that the repository had no commits. A search of 600,000 existing file names had found no harmless name that would be hidden. The search could not anticipate names that a project might use later.
 
 *After closing a hole, test the programs that people use, not only the attack.*
 
-## Tests that didn't test anything
+## Tests that did not test anything
 
-- New checks were written but never called. This was noticed only because the number of checks had not changed.
+- New checks were written but never called. Only the unchanged number of checks revealed this.
 - Tests ran against an old build after a compilation error.
-- A failing gate was reported as passing, because its output was piped through another command, whose exit status was 0.
+- A failing gate was reported as passing because a pipeline returned the exit status 0 of a later command.
 - Two tests expected incorrect behavior.
-- Simulated models don't forget anything. Helpers passed every test, but the first live run failed because of a rule of the provider's cache that the simulation didn't implement.
-- Assertions that a text is absent passed after the text had been reworded, because they could no longer fail.
-- A test verified that a command can't list the user's home directory. After a change, the command could no longer find out the user's name, so it failed before it reached the directory. The test would have passed even if the directory had been readable.
+- Simulated models do not forget anything. Helpers passed every test, but the first live run failed because of a rule of the provider's cache that the simulation did not implement.
+- Assertions that text was absent passed after the text had been reworded because they could no longer fail.
+- A test verified that a command cannot list the user's home directory. After a change, the command could no longer determine the user's name. It failed before it reached the directory, so the test would have passed even if the directory had been readable.
 
 *Check the number of tests, verify that a new test fails without its fix, and read the result itself, not the status of the last command.*
- *After a change to the environment of a test, verify that old tests can still fail.*
+
+*After a change to the environment of a test, verify that old tests can still fail.*
 
 ## Two lists for one rule
 
-The sandbox has rules for protected names and for names that indicate secrets, and Skein applies the same rules in its own code, for example when it copies files for undo. Each rule was written twice, and they differed in two places. `.cargo` was missing from the list that decides whether a temporary directory has to be kept, so Skein could have deleted a directory with the user's Cargo settings. Cargo's credentials were recognized only in lowercase.
+The sandbox has rules for protected names and for names that indicate secrets. Skein applies the same rules in its own code, such as when it copies files for undo. Skein wrote each rule twice, and the two versions differed in two places. The list that decides whether to keep a temporary directory omitted `.cargo`, so Skein could have deleted a directory with the user's Cargo settings. Cargo's credentials were recognized only in lowercase.
 
-Both versions of the rule for secrets are now generated from one list, and a test compares their results for more than 2,000 names. The rule for protected names still exists twice.
+One list now generates both versions of the secret-name rule, and a test compares their results for more than 2,000 names. The protected-name rule still exists in two versions.
 
 *If two parts of a program must agree, derive both from one source and compare their results. A comment that says they agree is not evidence.*
 
 ## A test that failed once
 
-A test failed in one run and passed in the next thirteen. It had hit a short interval in which work had finished but the thread was still locked. A user who pressed Enter at that moment received an error. In 480 attempts it occurred 14 times, and in none of 360 after the fix.
+A test failed in one run and passed in the next thirteen. The test had hit a short interval in which the work had finished but the thread was still locked. A user who pressed Enter at that moment received an error. The failure occurred 14 times in 480 attempts and in none of 360 attempts after the fix.
 
 *An intermittent failure of a test reports an intermittent failure of the program, until proven otherwise.*
 
 ## Checks that are sometimes wrong
 
-The notice about changed sources was often displayed for files that Skein simply can't open. The check of quotations needed five reviews, and its claim was reduced each time.
+Skein often displayed the notice about changed sources for files that it could not open. The quotation check needed five reviews, and each review reduced its claim.
 
 *A warning that is often wrong is worse than none, because users either believe it or learn to ignore all warnings.*
 
 ## Prose that controls behavior
 
-Several parts of Skein compared texts that were written for people. The application recognized a role without file access, a metered model and an invalid settings file by their descriptions. The engine searched a recorded explanation for "stop line" to decide whether a thread can be continued. A price was considered changed when its explanation had been reworded. This was discovered while the messages were being edited, because changing the wording changed the behavior.
+Several parts of Skein compared text written for people. The application recognized a role without file access, a metered model, and an invalid settings file by their descriptions. The engine searched a recorded explanation for "stop line" to decide whether a thread could be continued. Skein considered a price changed when its explanation had been reworded. Editing the messages revealed this problem because changing the wording changed the behavior.
 
-A test now runs the application against an engine whose descriptions, reasons and errors are all replaced with other text. With the previous version, three of its checks fail: a stop by the user is displayed as a failure, a metered model is no longer named as metered before it is allowed, and an invalid settings file is not recognized.
+A test now runs the application against an engine whose descriptions, reasons, and errors are all replaced with other text. With the previous version, three checks failed: the application displayed a user stop as a failure, did not identify a metered model as metered before allowing it, and did not recognize an invalid settings file.
 
-*Text for people is not an interface between programs. Behavior depends on fields, enumerations and error codes.*
+*Text for people is not an interface between programs. Behavior depends on fields, enumerations, and error codes.*
 
 ## A writing style that spreads
 
-Identifiers, comments, test names and error messages can drift into an idiosyncratic style. Each change imitates the surrounding text, so the style grows even when no one chose it. Limits on document length do not prevent this, and reviews that examine only behavior do not notice it. A reader has to learn the style before reading the code.
+Identifiers, comments, test names, and error messages can drift into an idiosyncratic style. Each change imitates the surrounding text, so the style grows even when no one chooses it. Document-length limits do not prevent this drift, and behavioral reviews do not detect it. A reader must learn the style before reading the code.
 
-Writing rules must state that existing prose is not authoritative. Prefer naming the entity explicitly over requiring the reader to reconstruct it from context. Editing words is not enough: names and sentence structure carry a style as well.
+Writing rules must state that existing prose is not authoritative. Write the entity's name explicitly instead of requiring the reader to reconstruct it from context. Editing words is not enough: names and sentence structure carry a style as well.
 
-Rewrite unclear text and verify it against the code. An unclear comment can depend on the comment before it, and a comment that becomes clear when rewritten can turn out to be false or to conceal a defect.
+Rewrite unclear text and verify it against the code. An unclear comment can depend on the preceding comment. Rewriting a comment can reveal that it is false or conceals a defect.
 
-Existing implementations, comments, tests, documents and memory entries are evidence of a previous decision, not proof that the decision was correct or authorized. A summary can repeat an instruction without its limits, so check the original before treating a summary as a rule.
+Existing implementations, comments, tests, documents, and memory entries are evidence of a previous decision, not proof that the decision was correct or authorized. A summary can repeat an instruction without its limits. Check the original instruction before treating the summary as a rule.
 
 ## Limitations stated as facts
 
-A comment said that the sandbox can't hide the environment of other processes from a command. Two rules in the profile do exactly that. Everyone who read the comment, including reviewers, accepted it (see [Security](security.md)).
+A comment said that the sandbox cannot hide the environment of other processes from a command. Two rules in the profile do exactly that. Everyone who read the comment, including reviewers, accepted it (see [Security](security.md)).
 
-The work on the next gap contained two similar statements. Claude told the owner that public SSH keys would have to be hidden along with the copies of private ones, which would break common commands. When this was tried, the sandbox allowed an exception. After commands had been cut off from `launchd`, a comment stated that they could reach no system service. A review found that they still held a connection to the crash reporter.
+The work on the next gap contained two similar statements. Claude told the owner that Skein would have to hide public SSH keys along with copies of private keys, which would break common commands. The sandbox allowed an exception when this was tried. After Skein cut commands off from `launchd`, a comment stated that commands could reach no system service. A review found that the commands still held a connection to the crash reporter.
 
 *A statement that something is impossible needs evidence, like any other statement. So does a statement about what a fix would cost.*
 
 ## Unverified process-safety assumptions
 
-In v0.3.0 and v0.3.1, `detach_work` forked a detached worker without calling `exec`, relying on a comment that claimed no thread had started before the fork and Skein used only the C library without system frameworks. Both claims were false. Parallel thread discovery (`thread_locations`) spawned worker threads once a user accumulated 32 or more threads, permanently setting macOS's `pthread_is_threaded_np()` flag even after all threads joined, while `debug_assert_eq!` checked that invariant only in debug builds.
+In v0.3.0 and v0.3.1, `detach_work` forked a detached worker without calling `exec`, relying on a comment that claimed both that no thread had started before the fork and that Skein used only the C library without system frameworks. Both claims were false. Parallel thread discovery (`thread_locations`) spawned worker threads once a user accumulated 32 or more threads. This permanently set macOS's `pthread_is_threaded_np()` flag even after all threads joined. `debug_assert_eq!` checked that invariant only in debug builds.
 
-Inside the forked child, `ureq`'s `getaddrinfo` call dynamically loaded `/usr/lib/libnetwork.dylib` (which resolves to `Network.framework`, declaring 56 direct dependency entries including optional and lazily loaded libraries). Loading `Network.framework` ran `Foundation`'s initializer (`_NSInitializePlatform` -> `_NSToDoAtProcessStart`). Static disassembly of the exact `Foundation` binary recorded in the crash reports shows `_NSToDoAtProcessStart` calling `_SwiftCreateBridgedString_DoNotCall` with bytes `61 00` (`"a"`), length `1`, and encoding `0x600` (`kCFStringEncodingASCII`); that bridged string allocation entered `libobjc` (`initializeNonMetaClass` -> `performForkChildInitialize`) and aborted the worker with `SIGABRT` before any TCP connection was opened. (Why `Foundation` initializes that specific string during process start is an internal framework detail and was not inferred from the disassembly.) Three consecutive failures on the same thread produced identical stack traces with an average worker lifetime of 17.966 ms (15.414 ms for the third worker). Offline tests missed the regression because test homes contained fewer than 32 threads and loopback addresses (`127.0.0.1`) bypassed `_gai_load_libnetwork_once`.
+Inside the forked child, `ureq`'s `getaddrinfo` call dynamically loaded `/usr/lib/libnetwork.dylib` (which resolves to `Network.framework`, declaring 56 direct dependency entries including optional and lazily loaded libraries). Loading `Network.framework` ran `Foundation`'s initializer (`_NSInitializePlatform` -> `_NSToDoAtProcessStart`).
 
-Detached workers now always start in a fresh executable image (`skein --worker` via `setsid` and `exec`), leaving only async-signal-safe setup between `fork` and `exec`. Skein should never need to know what system frameworks libc loads behind `getaddrinfo` to resolve a hostname safely.
+Static disassembly of the exact `Foundation` binary recorded in the crash reports shows `_NSToDoAtProcessStart` calling `_SwiftCreateBridgedString_DoNotCall` with bytes `61 00` (`"a"`), length `1`, and encoding `0x600` (`kCFStringEncodingASCII`). That bridged string allocation entered `libobjc` (`initializeNonMetaClass` -> `performForkChildInitialize`) and aborted the worker with `SIGABRT` before any TCP connection was opened. (Why `Foundation` initializes that specific string during process start is an internal framework detail and was not inferred from the disassembly.)
+
+Three consecutive failures on the same thread produced identical stack traces with an average worker lifetime of 17.966 ms (15.414 ms for the third worker). Offline tests missed the regression because test homes contained fewer than 32 threads and loopback addresses (`127.0.0.1`) bypassed `_gai_load_libnetwork_once`.
+
+Detached workers now always start in a fresh executable image (`skein --worker` via `setsid` and `exec`), leaving only async-signal-safe setup between `fork` and `exec`. Skein should never need to know which system frameworks libc loads when `getaddrinfo` resolves a hostname.
 
 *Never continue application code after `fork` without `exec` on macOS, and never assume C library calls stay free of system frameworks. Test threshold-gated code on both sides of the threshold in release builds, and test non-numeric hostnames alongside loopback mocks.*
 
 ## Reviews
 
-Independent reviews found serious defects in features whose tests had all passed, because the tests shared the assumptions of the code. Reviewers also made mistakes: one proposed a fix that would have broken ordinary use, and one assumed that a local model can never cost anything. Findings are verified like code.
+Independent reviews found serious defects in features whose tests had all passed because the tests shared the code's assumptions. Reviewers also made mistakes: one proposed a fix that would have broken ordinary use, and one assumed that a local model can never cost anything. Findings are verified like code.
 
-On 2026-12-27, two reviews by a cloud service examined changes of which many had already been reviewed. They reported 12 defects, and all were confirmed. Three had consequences for the user: Skein exited on certain directory names, a cost could be reported too low, and a project on another volume was copied in full. The review of the fixes had six findings, including a regression that made an existing test fail and two cases in which undo could leave a file in the wrong state.
+On 2026-12-27, two reviews by a cloud service examined changes, many of which had already been reviewed. The reviews reported 12 defects, all of which were confirmed. Three had consequences for the user: Skein exited on certain directory names, a cost could be reported too low, and a project on another volume was copied in full. The review of the fixes produced six findings, including a regression that made an existing test fail and two cases in which undo could leave a file in the wrong state.
 
-Most of Skein was written by one language model and reviewed by other instances of the same model. A blind spot that they share would remain undetected.
+Most of Skein was written by one language model and reviewed by other instances of the same model. A blind spot shared by those instances would remain undetected.
