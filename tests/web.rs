@@ -185,7 +185,9 @@ impl Home {
     fn new(models: &str, web: &str, names: Value) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("skein-web-{}-{n}", std::process::id()));
+        // A test expects this number to be private. The final 7 prevents a round number such as
+        // 37000, which Skein treats as public.
+        let p = std::env::temp_dir().join(format!("skein-web-{}7-{n}", std::process::id()));
         for d in ["work", "tmp", ".config/skein/roles", ".config/skein/routes"] {
             fs::create_dir_all(p.join(d)).unwrap();
         }
