@@ -640,7 +640,7 @@ fn watch(
             // kqueue reports the signal before the signal handler runs. Treat the event as
             // cancellation directly instead of waiting for the handler to set the flag.
             libc::EVFILT_SIGNAL => {
-                crate::interrupt::signal_seen();
+                crate::interrupt::request_cancellation();
                 return Ok(Some(End::Cancelled));
             }
             _ => {}
@@ -748,7 +748,7 @@ mod tests {
         }
         let (mut child, mut read) = spawn_sleep("5");
         let pid = child.id() as libc::pid_t;
-        crate::interrupt::signal_seen();
+        crate::interrupt::request_cancellation();
         let began = Instant::now();
         let mut output = Output::default();
         let got = watch(

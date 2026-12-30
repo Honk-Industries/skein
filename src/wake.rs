@@ -230,7 +230,16 @@ mod system {
                 libc::EVFILT_SIGNAL => Some(WakeReason::Signal),
                 _ => (event.flags & libc::EV_EOF != 0).then_some(WakeReason::OutputClosed),
             };
-            Ok(got[..count].iter().filter_map(what).collect())
+            let mut reasons = Vec::with_capacity(count);
+            for event in &got[..count] {
+                if event.filter == libc::EVFILT_SIGNAL {
+                    crate::interrupt::request_cancellation();
+                }
+                if let Some(reason) = what(event) {
+                    reasons.push(reason);
+                }
+            }
+            Ok(reasons)
         }
     }
 }
@@ -405,5 +414,42 @@ mod tests {
             )))),
             "expected Signaled(SIGKILL), got {reasons:?}"
         );
+    }
+
+    const CHILD: &str = "SKEIN_WAKE_TEST_CHILD";
+
+    // DESIGN.md WORK-02
+    #[test]
+    fn kqueue_signal_event_marks_cancellation_before_handler() {
+        if std::env::var_os(CHILD).is_none() {
+            let exe = std::env::current_exe().expect("current test binary");
+            let out = std::process::Command::new(exe)
+                .args([
+                    "--exact",
+                    "wake::tests::kqueue_signal_event_marks_cancellation_before_handler",
+                    "--nocapture",
+                ])
+                .env(CHILD, "1")
+                .output()
+                .expect("run child test");
+            assert!(
+                out.status.success(),
+                "child failed:\n{}\n{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+        unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
+        let mut queue = Queue::new().unwrap();
+        queue.signals().unwrap();
+        let sender = std::thread::spawn(|| {
+            std::thread::sleep(Duration::from_millis(50));
+            unsafe { libc::kill(libc::getpid(), libc::SIGTERM) };
+        });
+        let reasons = queue.wait(Some(Duration::from_secs(2))).unwrap();
+        sender.join().unwrap();
+        assert!(reasons.contains(&WakeReason::Signal), "{reasons:?}");
+        assert!(crate::interrupt::is_cancelled());
     }
 }
