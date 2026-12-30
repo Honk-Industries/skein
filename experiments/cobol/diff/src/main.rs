@@ -3,7 +3,7 @@ use skein::journal::{self, Effect, Journal, Outcome, Record, Speaker, ToolResult
 use skein::money::BillingOutcome;
 use skein::provider::{ModelReply, ReplyStatus};
 use skein::subagents::{self, SubagentJob};
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::Path;
 
 
@@ -94,6 +94,57 @@ fn worker(job: &SubagentJob) {
         })),
     };
     let settled = |p: i128| BillingOutcome::Settled { cost_picos: skein::money::PicoUsd::from_picos(p).unwrap() };
+    if task.starts_with("HANG") || task.starts_with("STUBBORN") {
+        if task.starts_with("STUBBORN") {
+            unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN); }
+        }
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        drop(j);
+        std::thread::sleep(std::time::Duration::from_secs(60));
+        return;
+    }
+    if task.starts_with("SLEEP ") {
+        let ms: u64 = task.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(100);
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, "slept", settled(1_000_000_000), vec![], None)).unwrap();
+        drop(j);
+        return;
+    }
+    if task.starts_with("MEET ") {
+        let n: usize = task.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(2);
+        let key = task.split_whitespace().nth(2).unwrap_or("all");
+        let prefix = format!(".meet-{}-", key);
+        let helpers = job.lead.join("helpers");
+        let _ = std::fs::create_dir_all(&helpers);
+        let mine = helpers.join(format!("{}{}", prefix, job.name));
+        let _ = std::fs::write(&mine, "1");
+        let began = std::time::Instant::now();
+        let mut met = false;
+        while began.elapsed() < std::time::Duration::from_millis(1500) {
+            let count = std::fs::read_dir(&helpers).map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&prefix)).count()).unwrap_or(0);
+            if count >= n { met = true; break; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let _ = std::fs::remove_file(&mine);
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, if met { "met" } else { "alone" }, settled(1_000_000_000), vec![], None)).unwrap();
+        drop(j);
+        return;
+    }
+    if task.starts_with("FLOOD") {
+        let blob = "x".repeat(200_000);
+        let _ = std::io::stdout().write_all(blob.as_bytes());
+        let _ = std::io::stderr().write_all(blob.as_bytes());
+        j.append(Record::Say { text: task.to_string(), by: Some(Speaker::Lead), piped: None, pictures: vec![], note: None, with: vec![], offers: vec![], after: None }).unwrap();
+        j.append(intent(&mid)).unwrap();
+        j.append(receipt(&mid, ReplyStatus::Completed, "flooded", settled(1_000_000_000), vec![], None)).unwrap();
+        drop(j);
+        return;
+    }
     if task.starts_with("ANSWER ") || task.starts_with("PLAN ") || task.starts_with("CONTINUE ") {
         let text = task.splitn(2, ' ').nth(1).unwrap_or("done");
         j.append(Record::Say {
@@ -336,6 +387,54 @@ fn main() {
                 "requests": requests,
                 "searches": searches,
             }));
+        }
+        Some("simulate-batch") => {
+            let lead = std::path::PathBuf::from(&args[2]);
+            let raw = std::fs::read_to_string(&args[3]).unwrap();
+            let maxc: usize = args[4].parse().unwrap();
+            let specs: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+            let jobs: Vec<SubagentJob> = specs.into_iter().map(|v| {
+                let name = v["name"].as_str().unwrap_or("one").to_string();
+                let role = v["role"].as_str().unwrap_or("look").to_string();
+                let task = v["task"].as_str().unwrap_or("ANSWER ok").to_string();
+                SubagentJob {
+                    lead: lead.clone(), pid: std::process::id(), role: role.clone(), lead_role: role,
+                    name, task, given: None, route: None, effort: None, changes: false, web: false,
+                    offers: vec![], search: false, searches: 0, requests: 10, tool_calls: None,
+                    max_concurrency: v["max_concurrency"].as_u64().map(|n| n as u32),
+                    seconds: v["seconds"].as_u64().unwrap_or(60), accept_unknown_cost: false,
+                    by_user: true, route_explicit: false,
+                }
+            }).collect();
+            let (result, requests, searches) = subagents::send(&jobs, maxc);
+            println!("{}", json!({"content": result.content, "error": result.error, "ran": result.ran, "requests": requests, "searches": searches}));
+        }
+        Some("simulate-batch-cancel") => {
+            skein::interrupt::install_signal_handlers();
+            let lead = std::path::PathBuf::from(&args[2]);
+            let raw = std::fs::read_to_string(&args[3]).unwrap();
+            let maxc: usize = args[4].parse().unwrap();
+            let delay: u64 = args[5].parse().unwrap();
+            let specs: Vec<serde_json::Value> = serde_json::from_str(&raw).unwrap();
+            let jobs: Vec<SubagentJob> = specs.into_iter().map(|v| {
+                let name = v["name"].as_str().unwrap_or("one").to_string();
+                let role = v["role"].as_str().unwrap_or("look").to_string();
+                let task = v["task"].as_str().unwrap_or("HANG").to_string();
+                SubagentJob {
+                    lead: lead.clone(), pid: std::process::id(), role: role.clone(), lead_role: role,
+                    name, task, given: None, route: None, effort: None, changes: false, web: false,
+                    offers: vec![], search: false, searches: 0, requests: 10, tool_calls: None,
+                    max_concurrency: v["max_concurrency"].as_u64().map(|n| n as u32),
+                    seconds: v["seconds"].as_u64().unwrap_or(60), accept_unknown_cost: false,
+                    by_user: true, route_explicit: false,
+                }
+            }).collect();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(delay));
+                unsafe { libc::kill(libc::getpid(), libc::SIGTERM); }
+            });
+            let (result, requests, searches) = subagents::send(&jobs, maxc);
+            println!("{}", json!({"content": result.content, "error": result.error, "ran": result.ran, "requests": requests, "searches": searches}));
         }
         _ => {
             eprintln!("usage: journal-read DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");

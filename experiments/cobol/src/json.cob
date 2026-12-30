@@ -252,6 +252,25 @@
            MOVE JN-KLEN(L-NODE) TO L-OUTLEN
            GOBACK.
 
+       ENTRY "JSON-RAW" USING L-NODE L-OUT L-OUTMAX L-OUTLEN
+             L-ERR.
+           MOVE 0 TO L-OUTLEN
+           MOVE SPACES TO L-ERR
+           IF L-NODE < 1 OR L-NODE > J-NEXT-NODE
+              MOVE "invalid_node" TO L-ERR
+              GOBACK
+           END-IF
+           IF JN-LEN(L-NODE) > L-OUTMAX
+              MOVE "string_too_long" TO L-ERR
+              GOBACK
+           END-IF
+           IF JN-LEN(L-NODE) > 0
+              MOVE J-SRC(JN-START(L-NODE):JN-LEN(L-NODE))
+                TO L-OUT(1:JN-LEN(L-NODE))
+           END-IF
+           MOVE JN-LEN(L-NODE) TO L-OUTLEN
+           GOBACK.
+
        ENTRY "JSON-GET-INT" USING L-NODE L-VALUE L-OK.
            MOVE 0 TO L-VALUE
            MOVE 0 TO L-OK
@@ -516,6 +535,7 @@
                     EXIT PARAGRAPH
                  END-IF
                  MOVE 1 TO JN-TYPE(J-TMP-IDX)
+                 MOVE J-POS TO JN-START(J-TMP-IDX)
                  PERFORM P-ATTACH
                  PERFORM P-PUSH
                  IF J-FAIL = 0
@@ -528,6 +548,7 @@
                     EXIT PARAGRAPH
                  END-IF
                  MOVE 2 TO JN-TYPE(J-TMP-IDX)
+                 MOVE J-POS TO JN-START(J-TMP-IDX)
                  PERFORM P-ATTACH
                  PERFORM P-PUSH
                  IF J-FAIL = 0
@@ -918,6 +939,12 @@
            END-IF
            EXIT.
 
+       P-CLOSE-CONTAINER.
+           MOVE JS-NODE(J-DEPTH) TO J-TMP-IDX
+           COMPUTE JN-LEN(J-TMP-IDX) = J-POS - JN-START(J-TMP-IDX)
+           SUBTRACT 1 FROM J-DEPTH
+           EXIT.
+
        P-ARRAY-STEP.
            EVALUATE JS-STATE(J-DEPTH)
               WHEN 0
@@ -928,7 +955,7 @@
                  ELSE
                     IF J-SRC(J-POS:1) = "]"
                        ADD 1 TO J-POS
-                       SUBTRACT 1 FROM J-DEPTH
+                       PERFORM P-CLOSE-CONTAINER
                     ELSE
                        MOVE 1 TO JS-STATE(J-DEPTH)
                        MOVE J-TMP-IDX TO J-PARENT
@@ -950,7 +977,7 @@
                           MOVE 2 TO JS-STATE(J-DEPTH)
                        WHEN "]"
                           ADD 1 TO J-POS
-                          SUBTRACT 1 FROM J-DEPTH
+                          PERFORM P-CLOSE-CONTAINER
                        WHEN OTHER
                           MOVE "expected_comma_or_end" TO J-ERR
                           PERFORM P-SET-ERR
@@ -979,7 +1006,7 @@
                  ELSE
                     IF J-SRC(J-POS:1) = "}"
                        ADD 1 TO J-POS
-                       SUBTRACT 1 FROM J-DEPTH
+                       PERFORM P-CLOSE-CONTAINER
                     ELSE
                        PERFORM P-OBJECT-KEY
                        IF J-FAIL = 0
@@ -1018,7 +1045,7 @@
                           MOVE 4 TO JS-STATE(J-DEPTH)
                        WHEN "}"
                           ADD 1 TO J-POS
-                          SUBTRACT 1 FROM J-DEPTH
+                          PERFORM P-CLOSE-CONTAINER
                        WHEN OTHER
                           MOVE "expected_comma_or_end" TO J-ERR
                           PERFORM P-SET-ERR
