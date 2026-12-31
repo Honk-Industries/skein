@@ -236,12 +236,52 @@ State after `5a5917e`:
 - Cumulative development-session spend snapshot at 2026-12-31T10:54:21Z:
   initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle
   $2.996727 = **$5.608590**.
-- Remaining limitations: busy-retry route timeout derived from
+- Remaining limitations at the `5a5917e` snapshot (superseded by the
+  lifecycle-fix review below): busy-retry route timeout derived from
   `timeout_ms/1000`; `pid <= 1` unwatched synthetic placeholder; answer-now
-  refusal stops immediately rather than allowing one extra spare instruction;
-  non-retryable busy stops without `End`; context shortening, lead-terms
+  refusal stopped immediately rather than allowing one extra spare instruction;
+  non-retryable busy stopped without `End`; context shortening, lead-terms
   intersection, shared batch budgets, non-`exec` tools, and other documented
-  gaps remain.
+  gaps remained.
+
+### Lifecycle independent review and fixes (`af7f2e9`)
+
+Mistral 5 Flash reviewed `5a5917e`/`b26dadc` and found material issues, all
+fixed in `af7f2e9`:
+
+| Finding | Reproduction / issue | Fix |
+| --- | --- | --- |
+| Local/metered 429/503 retried as verified-zero | Unsafe retry could repeat chargeable request; test codified local retry. | Busy billing mirrors Rust `refused_cost` (local/metered unknown `http_error_*`; OpenRouter 503 verified_zero); worker retries only verified-zero. Test builds map openrouter.ai to loopback via test-only `SP_TEST_CONNECT`. |
+| `X-Should-Retry: false`/malformed `Retry-After` fail open | Two requests/retry with garbage header. | Header parsed; false and malformed/date/negative disable retry (no `again_in`). |
+| Non-retryable busy receipt retained live `again_in` | `Retry-After:61` and fourth busy recorded live `again_in`, wrong event meaning. | Retry authorization moved before receipt; unauthorized `again_in` cleared; >60 adds requested-retry error text. |
+| Lead watcher did not verify identity | Any live PID watched; stale/reused PID unsafe; test used sibling. | Worker requires `getppid() == job.pid` for `pid>1`; tests use real parent wrapper. |
+| Lead death did not interrupt active model/tool | Worker waited full timeout or allowed tool side effects. | Added async `sp_lead_watch_start`/`sp_lead_lost`; netshim aborts in-flight HTTP (error 9001); sandbox kills active command; tests cover both. |
+| `answer_now` refusal recorded false wall-time limit / skipped spare request | With 3 requests and ample time, Rust allows a spare request with `tool_choice:none`. | Tracks request/time trigger; supports spare request with `tool_choice:"none"` and `last`, accurate limit details; tests cover spare success/refusal. |
+| Engineering log contradiction | Earlier 394f49f residual list looked current. | Labeled historical snapshot before lifecycle milestone. |
+
+State after `af7f2e9`:
+
+- **196 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 71.358 s), including 49 acceptance tests and 31 provider
+  tests.
+- Production source: 33,403 COBOL lines + 1,784 C lines = 35,187 lines
+  (C shims 5.1%).
+- Tests/harness: 1,581 COBOL probe lines + 83 C shim probe lines, 12,017
+  Python test lines, 991 benchmark lines, 1,266 Rust differential harness
+  lines; total 15,938 lines.
+- Worker benchmark (five repetitions, median, macOS `/usr/bin/time -l` max RSS
+  across process and waited-for children): direct one-request 0.048 s / 174.6
+  MiB; direct two-request tool loop 0.089 s / 174.8 MiB; lead + one worker
+  0.090 s / 174.8 MiB; lead + two read-only workers 0.109 s / 174.9 MiB. Mock
+  cost `$0.000001` per request; real paid cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T11:24:46Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle
+  $3.439337 = **$6.051200**.
+- Residual limitations: `X-RateLimit-Reset` fallback not implemented; busy
+  retry timeout term uses `timeout_ms/1000`; `pid <= 1` synthetic placeholder
+  unwatched; synchronous DNS outside deadline; sandbox polls in 50 ms slices;
+  context shortening, lead-terms intersection, shared batch budgets,
+  non-`exec` tools, and other documented gaps remain.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP

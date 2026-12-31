@@ -72,14 +72,20 @@ job's own limits.
 - The COBOL worker is not the full Rust worker engine. It only supports the
   `exec` tool (no MCP, custom, web, search, clarify, or subagent delegation
   tools). It does not shorten context or intersect the lead's recorded journal
-  terms. It watches its lead's death (`SUB-09`) using kqueue for `pid > 1`
-  (synthetic jobs with `pid <= 1` are deliberately unwatched placeholders),
-  retries bounded busy responses using `Retry-After` or `[2,5,15]` delays,
-  injects the Rust `answer_now` instruction and `params["last"]` on the
-  reserved request, and refuses tools after that instruction. On a final-step
-  tool refusal it stops immediately with a limit `End`; Rust can occasionally
-  send one more instruction when spare requests exist. Its job JSON extends
-  the Rust `SubagentJob` shape with an object `route` plus optional `folder`,
+  terms. It watches its lead's death (`SUB-09`) for `pid > 1` after verifying
+  `getppid() == pid` (synthetic jobs with `pid <= 1` are deliberately
+  unwatched placeholders), and async lead loss interrupts active HTTP and
+  sandboxed command execution. It retries bounded busy responses only for
+  verified-zero billing (for example OpenRouter 503), honoring
+  `X-Should-Retry: false` and strict numeric `Retry-After` (malformed/date
+  values disable retry; `X-RateLimit-Reset` fallback is not implemented). It
+  clears unauthorized `again_in` before recording a receipt and adds the
+  over-cap retry error. It injects the Rust `answer_now` instruction and
+  `params["last"]` on the reserved request, refuses tools after that
+  instruction, and supports Rust's spare request with `tool_choice: "none"`
+  when a request-driven final step has a spare request; otherwise it records
+  the appropriate wall-time or request-limit `End`. Its job JSON extends the
+  Rust `SubagentJob` shape with an object `route` plus optional `folder`,
   `system`, `timeout_ms` and `config_dir` fields for direct mock routing. On
   continuation it revalidates recorded role/route (including `stream`
   settings)/write access/terms and keeps the thread's access/system/folder;
@@ -98,7 +104,8 @@ job's own limits.
   dispatched alone) is enforced by the orchestrator.
 - `SUB-09` worker-side lead-death watching is implemented for `pid > 1`; the
   orchestrator renewal exception check during SIGKILL escalation remains not
-  covered by an automated timed test.
+  covered by an automated timed test. The sandbox polls lead-loss/cancellation
+  in 50 ms slices while commands run.
 - The wait-limit fallback path is implemented but not covered by a timed
   differential test; cancellation and SIGKILL escalation are covered.
 - Worker stdout is drained into a bounded buffer but not reported in results,
@@ -118,8 +125,11 @@ job's own limits.
   exercises plain HTTP loopback mocks. Certificate validation and real HTTPS
   endpoints were not exercised without network approval.
 - The provider itself does not retry; HTTP 429/503 returns a `busy` reply with
-  `again_in` parsed from `Retry-After`, and the worker performs bounded
-  cancellation-aware retries for verified-zero replies.
+  billing classified like Rust `openrouter::refused_cost` (local/metered
+  `unknown`/`http_error_*`; OpenRouter 503 `verified_zero`) and `again_in`
+  parsed from strict numeric `Retry-After` unless `X-Should-Retry: false`
+  forbids it. The worker performs bounded cancellation-aware retries only for
+  verified-zero replies.
 - Streaming tool call deltas are not accumulated; non-streaming tool calls are
   passed through as JSON. Responses require complete Content-Length/SSE
   framing, matching named model (or `only_as`, with OpenRouter `-YYYYMMDD`
