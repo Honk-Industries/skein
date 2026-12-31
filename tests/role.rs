@@ -2536,7 +2536,7 @@ fn repeated_settings_apply_atomically_and_prune_dependencies() {
         );
     }
 
-    // Enabling clarification is a permission increase and must be reported in preview.
+    // Clarification is behavior and grants no access, so it is not a permission increase.
     let clarify_preview = home.skein(&["role", "--preview", "-j", "-s", "clarify=on", "look"]);
     assert!(
         clarify_preview.status.success(),
@@ -2544,16 +2544,9 @@ fn repeated_settings_apply_atomically_and_prune_dependencies() {
         err(&clarify_preview)
     );
     let clarify_json: Value = serde_json::from_slice(&clarify_preview.stdout).unwrap();
-    let clarify_adds: Vec<&str> = clarify_json["adds_permissions"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|item| item.as_str().unwrap())
-        .collect();
-    assert!(
-        clarify_adds
-            .iter()
-            .any(|item| item.contains("clarification")),
+    assert_eq!(
+        clarify_json["adds_permissions"],
+        json!([]),
         "{clarify_json}"
     );
 }

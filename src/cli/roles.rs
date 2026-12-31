@@ -10,7 +10,7 @@ use super::routes::{find_files, route_problem};
 use super::threads::is_interactive;
 use serde::Serialize;
 use serde_json::{json, Value};
-use skein::config::{DelegationStyle, ViewConfig, EFFORTS};
+use skein::config::{DelegationStyle, EFFORTS};
 use skein::events::plain;
 use skein::role::{self, check_name, reach, short, From, Role, PLAIN};
 use skein::run::RunConfig;
@@ -18,7 +18,7 @@ use skein::sandbox::SANDBOX_AVAILABLE;
 use skein::terms::Route;
 use skein_shared::text::{display_width, pad_right, truncate_width};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// Run `skein role`: list the roles, show one role in detail, or change one.
@@ -1424,132 +1424,16 @@ fn toggled(key: &str, on: &[String], value: &str) -> Option<String> {
 
 /// Describe what `new` allows that `old` does not: file access, recipients of data and spending.
 fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> {
-    let mut out = Vec::new();
-    let ((had, was, stop, _), (view, limits, stops, _)) = (old.parts(), new.parts());
-    let display_path = |path: &String| {
-        if path == "." {
-            "this directory".into()
-        } else {
-            short(Path::new(path))
-        }
+    let here = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
+    let mut out = match (old.access(config, &here), new.access(config, &here)) {
+        (Ok(was), Ok(is)) => is.diff_in(&was, Some(&here)),
+        _ => Vec::new(),
     };
-    let files = |v: Option<&skein::config::ViewConfig>, all: bool| -> Vec<String> {
-        let read = v.iter().filter(|_| all).flat_map(|v| &v.read);
-        v.iter()
-            .flat_map(|v| &v.write)
-            .chain(read)
-            .map(display_path)
-            .collect()
-    };
-    let new_ones = |all: bool| {
-        let known = files(had, all);
-        files(view, all)
-            .into_iter()
-            .filter(|f| !known.contains(f))
-            .collect::<Vec<_>>()
-    };
-    let writes = new_ones(false);
-    let reads: Vec<String> = new_ones(true)
-        .into_iter()
-        .filter(|f| !writes.contains(f))
-        .collect();
-    if !reads.is_empty() {
-        out.push(format!("commands can read {}", reads.join(", ")));
-    }
-    if !writes.is_empty() {
-        out.push(format!("commands can change {}", writes.join(", ")));
-    }
-    let default_view = ViewConfig::default();
-    let timeout =
-        |v: Option<&ViewConfig>| v.map_or(default_view.timeout_seconds, |v| v.timeout_seconds);
-    let output =
-        |v: Option<&ViewConfig>| v.map_or(default_view.max_output_bytes, |v| v.max_output_bytes);
-    if timeout(view) > timeout(had) {
-        out.push(format!(
-            "a command can take {} seconds instead of {}",
-            timeout(view),
-            timeout(had)
-        ));
-    }
-    if output(view) > output(had) {
-        out.push(format!(
-            "a command can keep {} bytes of output instead of {}",
-            output(view),
-            output(had)
-        ));
-    }
-    if new.web && !old.web {
-        out.push("subagents can read public pages, without access to your files".into());
-    }
-    if new.clarify && !old.clarify {
-        out.push("the model may pause a turn to ask you a clarification question".into());
-    }
-    let added_mcp: Vec<&str> = new
-        .mcp
-        .iter()
-        .filter(|name| !old.mcp.contains(name))
-        .map(String::as_str)
-        .collect();
-    if !added_mcp.is_empty() {
-        out.push(format!(
-            "role can call external MCP servers: {}",
-            added_mcp.join(", ")
-        ));
-    }
-    let added_tools: Vec<&str> = new
-        .tools
-        .iter()
-        .filter(|name| !old.tools.contains(name))
-        .map(String::as_str)
-        .collect();
-    if !added_tools.is_empty() {
-        out.push(format!(
-            "role can run custom executable tools: {}",
-            added_tools.join(", ")
-        ));
-    }
-    let added_delegates: Vec<&str> = new
-        .delegate_roles
-        .iter()
-        .filter(|name| !old.delegate_roles.contains(name))
-        .map(String::as_str)
-        .collect();
-    if !added_delegates.is_empty() {
-        out.push(format!(
-            "lead can delegate to specialist roles: {}",
-            added_delegates.join(", ")
-        ));
-    }
-    if new.auto_delegate && !old.auto_delegate && !new.delegate_roles.is_empty() {
-        out.push("lead model can automatically select allowed specialist roles".into());
-    }
-    let added_proj_roles: Vec<&str> = new
-        .allow_project_roles
-        .iter()
-        .filter(|name| !old.allow_project_roles.contains(name))
-        .map(String::as_str)
-        .collect();
-    if !added_proj_roles.is_empty() {
-        out.push(format!(
-            "project-defined roles opted in for delegation: {}",
-            added_proj_roles.join(", ")
-        ));
-    }
-    if let Some(n) = new
-        .search
-        .as_ref()
-        .filter(|n| old.search.as_ref() != Some(n))
-    {
-        let who = role::search_file(config, n).map_or(n.clone(), |x| x.recipient());
-        out.push(format!(
-            "subagents can search with {who}, which receives their queries"
-        ));
-    }
+    let paid = |n: &String| role::route_file(config, n).is_some_and(|r| r.spends_money());
     let words = |n: &String| {
         let words = role::route_file(config, n).map(|r| output::route(&Route::of(n.clone(), &r)));
         words.map_or(n.clone(), |w| format!("{n}: {w}"))
     };
-    let paid = |n: &String| role::route_file(config, n).is_some_and(|r| r.spends_money());
     for name in &new.routes {
         if old.routes.contains(name) {
             continue;
@@ -1600,56 +1484,31 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     if !others.is_empty() {
         out.push(format!("subagents can use {}", others.join(", ")));
     }
-    let mut longer = |now: u64, then: u64, unit: &str| {
-        if then > now {
-            out.push(format!("a turn can take {then} {unit} instead of {now}"));
-        }
-    };
-    let (now, then) = (was.max_wall_seconds, limits.max_wall_seconds);
-    if now % 60 == 0 && then % 60 == 0 {
-        longer(now / 60, then / 60, "minutes");
-    } else {
-        longer(now, then, "seconds");
-    }
-    longer(
-        was.max_requests.into(),
-        limits.max_requests.into(),
-        "requests",
-    );
-    longer(
-        was.max_tool_calls.into(),
-        limits.max_tool_calls.into(),
-        "commands",
-    );
-    longer(
-        was.max_subagent_requests.into(),
-        limits.max_subagent_requests.into(),
-        "requests of subagents",
-    );
-    longer(
-        was.max_searches.into(),
-        limits.max_searches.into(),
-        "searches",
-    );
-    if limits.max_subagent_concurrency > was.max_subagent_concurrency {
+    let added_delegates: Vec<&str> = new
+        .delegate_roles
+        .iter()
+        .filter(|name| !old.delegate_roles.contains(name))
+        .map(String::as_str)
+        .collect();
+    if !added_delegates.is_empty() {
         out.push(format!(
-            "up to {} subagents can run concurrently instead of {}",
-            limits.max_subagent_concurrency, was.max_subagent_concurrency
+            "lead can delegate to specialist roles: {}",
+            added_delegates.join(", ")
         ));
     }
-    // An amount that cannot be read allows nothing.
-    let picos = |s: &str| skein::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
-    let more = |a: &str, b: &str| picos(b) > picos(a);
-    if more(&stop.warn_usd, &stops.warn_usd) {
-        out.push(format!(
-            "a thread warns at ${} instead of ${}",
-            stops.warn_usd, stop.warn_usd
-        ));
+    if new.auto_delegate && !old.auto_delegate && !new.delegate_roles.is_empty() {
+        out.push("lead model can automatically select allowed specialist roles".into());
     }
-    if more(&stop.stop_usd, &stops.stop_usd) {
+    let added_proj_roles: Vec<&str> = new
+        .allow_project_roles
+        .iter()
+        .filter(|name| !old.allow_project_roles.contains(name))
+        .map(String::as_str)
+        .collect();
+    if !added_proj_roles.is_empty() {
         out.push(format!(
-            "a thread stops at ${} instead of ${}, based on an estimate",
-            stops.stop_usd, stop.stop_usd
+            "project-defined roles opted in for delegation: {}",
+            added_proj_roles.join(", ")
         ));
     }
     out

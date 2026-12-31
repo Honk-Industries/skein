@@ -570,6 +570,8 @@ Without this option, such a batch fails and writes nothing.
 validates the requested changes and prints a JSON document.
 The document lists additional permissions, roles that inherit from this role,
 and any pruning.
+Behavior settings such as the prompt, effort, delegation style, clarification,
+and tool guidance grant no access and are not listed as permission increases.
 It writes no role or prompt file.
 .Pp
 .Fl -preview Fl -from Ar role

@@ -1357,6 +1357,43 @@ impl Role {
         routes
     }
 
+    /// The role's authority as a typed access value, for one comparison with another role.
+    pub fn access(&self, config: &Path, here: &Path) -> Result<crate::access::Access, String> {
+        let (view, limits, stop, _) = self.parts();
+        let here = here
+            .to_str()
+            .ok_or("the path of this directory is not valid UTF-8")?
+            .to_string();
+        let path = |p: &String| if p == "." { here.clone() } else { p.clone() };
+        let (reads, writes) = match view {
+            Some(v) => (
+                v.read.iter().map(path).collect(),
+                v.write.iter().map(path).collect(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        let search = self
+            .search
+            .as_ref()
+            .map(|name| search_file(config, name).map(Box::new))
+            .transpose()?;
+        Ok(crate::access::Access {
+            reads,
+            writes,
+            web: false,
+            search: None,
+            subagent_web: self.web,
+            subagent_search: search,
+            mcp: self.mcp.clone(),
+            tools: self.tools.clone(),
+            subagent_models: Vec::new(),
+            limits,
+            stop,
+            command_seconds: view.map_or(60, |v| v.timeout_seconds),
+            max_output_bytes: view.map_or(16_384, |v| v.max_output_bytes),
+        })
+    }
+
     /// A description of the role's file access.
     pub fn reach(&self) -> String {
         let here = |all: &[String]| -> Vec<String> {

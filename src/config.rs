@@ -64,7 +64,7 @@ pub struct SpecialistOffer {
 
 /// Spending thresholds per thread, based on an estimate. This is not a cap; only a limit on the
 /// provider's API key is.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StopConfig {
     /// The amount in US dollars at which the user is warned.
@@ -174,7 +174,7 @@ impl ViewConfig {
 }
 
 /// Limits for one run, as configured in the settings.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunLimitsConfig {
     /// Max HTTP inference requests in one run (default 20; 1..=200).

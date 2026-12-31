@@ -47,6 +47,14 @@ if printf '%s\n' "$ignored" | grep -q ': test$'; then
 	exit 1
 fi
 
+access_list=$(cargo test --offline --locked -p skein --test access -- --list)
+for test_name in access_diff_does_not_report_lower_limits_as_increases access_diff_names_every_field_that_grants_access; do
+	if ! printf '%s\n' "$access_list" | grep -qx "${test_name}: test"; then
+		printf 'check.sh: required access comparison test missing: %s\n' "$test_name" >&2
+		exit 1
+	fi
+done
+
 required_list=$(cargo test --offline --locked -p skein --test accounting_and_recovery -- --list)
 for test_name in \
 	pico_usd_amounts_are_exact_and_conserved \

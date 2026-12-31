@@ -4,6 +4,7 @@ pub const ERRORS: &str = "SKEIN_ERRORS";
 
 pub use skein_shared::{context, name};
 
+pub mod access;
 pub mod accounting;
 pub mod changes;
 pub mod clarify;

@@ -345,7 +345,8 @@ Preview form, `skein role --preview [-j] [--prune] [-s ...] NAME` (emits JSON ev
 | `user` | `boolean` | required |
 
 The command validates the complete batch and writes no role or prompt file. `adds_permissions` lists the permission
-increases across the whole batch. `followers` names the roles that inherit from this role. `pruned` lists dependent
+increases across the whole batch. Behavior settings (prompt, effort, delegation style, clarification, and tool guidance)
+grant no access and do not appear in `adds_permissions`. `followers` names the roles that inherit from this role. `pruned` lists dependent
 settings cleaned up by `--prune`. `user` reports whether the named role is one of the user's own roles.
 
 With `--from OLD`, `adds_permissions` lists what role `NAME` allows in addition to role `OLD`, and `pruned` is empty.
