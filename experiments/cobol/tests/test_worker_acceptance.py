@@ -3781,7 +3781,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             (lead / "helpers" / "one" / "journal.hlog").exists()
         )
 
-    def test_concurrent_workers_have_globally_unique_intent_ids(self):
+    def test_concurrent_workers_have_distinct_intent_ids(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
         config = lead / "config"

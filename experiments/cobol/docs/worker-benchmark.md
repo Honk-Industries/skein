@@ -10,17 +10,18 @@ history renderer, the command sandbox, the role policy, and the COBOL journal
 writer all run locally. No live model or network requests are made.
 
 Wall time is measured around the process; RSS is the macOS `/usr/bin/time -l`
-maximum resident set size of the invoked process only (the worker for direct
-worker scenarios, the orchestrator for lead scenarios; child worker RSS is not
-added to the orchestrator's figure). Each scenario runs five repetitions and
-records the median.
+maximum resident set size. On macOS that figure reflects the maximum across the
+invoked process and its waited-for children, so lead scenarios show the
+worker-sized peak (about 173 MiB) rather than the orchestrator-only footprint
+(about 66 MiB in the orchestrator benchmark). Each scenario runs five
+repetitions and records the median.
 
 | Scenario | Requests | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: |
-| `worker_direct_single_request` | 1 | 0.048 | 172.6 | `$0.000001` |
+| `worker_direct_single_request` | 1 | 0.048 | 172.7 | `$0.000001` |
 | `worker_direct_multi_turn` | 2 | 0.087 | 172.9 | `$0.000001` per request |
-| `lead_one_worker_multi_turn` | 2 | 0.092 | 172.8 | `$0.000002` |
-| `lead_two_workers_multi_turn` | 4 | 0.110 | 172.9 | `$0.000002` per worker (`$0.000004` total) |
+| `lead_one_worker_multi_turn` | 2 | 0.089 | 172.9 | `$0.000002` |
+| `lead_two_workers_multi_turn` | 4 | 0.106 | 172.9 | `$0.000002` per worker (`$0.000004` total) |
 
 Raw repeated samples, including tool resource usage and output file lists, are
 in `bench/results/worker_bench.json`.
@@ -34,7 +35,7 @@ in `bench/results/worker_bench.json`.
   experiment and is expected for the current design.
 - Adding the second model request and one sandboxed tool call to a direct
   worker costs about 39 ms over the one-request baseline (0.048 s to 0.087 s);
-  a COBOL lead adds about 5 ms for orchestration. Two read-only workers
+  a COBOL lead adds about 2 ms for orchestration. Two read-only workers
   complete in roughly the time of one.
 - The script asserts each sample's exit code, expected request count, states,
   answers, and mock costs before including it in the medians.

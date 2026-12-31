@@ -25,7 +25,8 @@ The COBOL lead (`src/orchestrator.cob`) launches COBOL workers
    provider timeouts are capped by the remaining turn wall time, the transport
    uses one absolute per-connection deadline and checks cancellation in short
    polling slices, and responses require complete Content-Length/SSE framing,
-   named-model/alias identity, valid finish reasons, and nonempty answers.
+   named-model/alias identity, nonempty answers, and a valid finish reason
+   when one is present.
 6. Executes authorized `exec` tool calls through the sandbox and records tool
    `Intent`/`Receipt` pairs with bounded output, exit/signal/timeout/cancel
    status, and resource usage (`src/tool.cob`).
@@ -61,7 +62,7 @@ tests:
 | Role enforcement | `test_role_delegation_policy_and_by_user`, `test_role_route_authorization`, `test_role_view_disjoint_and_nested_intersection`, `test_role_read_only_enforcement_and_write_allowed`, `test_role_limits_intersection_requests_tool_calls_and_wall` |
 | Single writer | `test_run_lock_rejects_second_worker_and_preserves_journal` |
 | Continuation validation | `test_continuation_rejects_wrong_role_before_say`, `test_continuation_rejects_changed_route_before_say`, `test_continuation_route_stream_setting_revalidated`, `test_continuation_writable_thread_keeps_writes`, `test_continuation_rejects_writable_thread_changes_false`, `test_continuation_write_access_bypass_cannot_escape_sub02`, `test_continuation_read_only_thread_stays_read_only`, `test_continuation_rejects_read_only_thread_changes_true`, `test_continuation_uses_recorded_system_and_folder`, `test_continuation_rejects_recorded_view_no_longer_allowed`, `test_continuation_without_view_keeps_tools_disabled` |
-| Limits and IDs | `test_direct_worker_rejects_oversized_stdin`, `test_concurrent_workers_have_globally_unique_intent_ids` (collision-resistant IDs: pid, wall time, record count, full thread hash) |
+| Limits and IDs | `test_direct_worker_rejects_oversized_stdin`, `test_concurrent_workers_have_distinct_intent_ids` (collision-resistant IDs: pid, wall time, record count, full thread hash) |
 
 `tests/test_cobol_worker.py` adds 10 worker smoke tests for single-turn,
 continuation, provider error/busy, missing route, unicode round-trips,
