@@ -311,7 +311,7 @@ their tests, and interface changes require the manual checks.
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and `python3 -B -W ignore -m unittest scripts/test_terminal.py` |
 | `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh scripts/measure.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
-| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the dry run in [Releases, Procedure step 2](#procedure) on committed changes |
+| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the [packaging dry run](#packaging-dry-run) on committed changes |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 
@@ -564,6 +564,20 @@ Human-readable display text and the separate document version fields in
   The release script accepts only normal versions, not pre-release identifiers
   or build metadata.
 
+### Packaging dry run
+
+`sh scripts/publish.sh --dry-run` verifies a commit, builds its archive twice,
+tests the archive, and prints the formula. It does not change GitHub or the tap.
+It requires a clean checkout of a branch named `main`. For a task branch, run it
+in a separate clone. Replace `TASK` with the branch and `DIR` with a new
+directory outside the repository.
+
+```sh
+git clone --quiet --branch TASK . DIR
+git -C DIR checkout --quiet -B main
+(cd DIR && sh scripts/publish.sh --dry-run)
+```
+
 ### Procedure
 
 1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
@@ -574,12 +588,12 @@ Human-readable display text and the separate document version fields in
    `publish=true` to verify and build without publishing. The commit must be on
    `main`. Later commits on `main` do not affect the release. The workflow
    verifies the commit, builds it twice, tests the archive, and stores it.
-3. **Publication requires owner approval.** The owner inspects the commit, the
+3. If the runner uses an older macOS version than the current one, run
+   `sh scripts/check.sh` on the current version before the approval.
+4. **Publication requires owner approval.** The owner inspects the commit, the
    checksum, and the formula, and approves the environment `release`. The
    workflow publishes the stored archive, updates the public tap, and tests an
    installation.
-4. Run `sh scripts/check.sh` on the current macOS version before the approval
-   if the runner uses an older one.
 5. Upgrade the host installation only with the owner's approval. It refreshes
    only the tap, then runs `brew upgrade` and `brew test` with
    `HOMEBREW_NO_AUTO_UPDATE=1`.
