@@ -584,6 +584,10 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertLess(late, 1.0, f"partial response latency too high: {late:.3f}s")
         MockModel.hold.set()
         self.assertIsNotNone(p.until(r"All clear\."), p.screen())
+        # The input placeholder is visible while the response is still streaming. Wait for the
+        # turn summary so the answer entry and its references are complete before opening the
+        # turn view.
+        self.assertIsNotNone(p.until(r"● [^\n]*· \$0"), p.screen())
         self.assertIsNotNone(p.until(r"Say something to"))
 
         p.key("Right")
