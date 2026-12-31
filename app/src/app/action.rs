@@ -166,6 +166,28 @@ impl App {
                             "Type a question to start a new thread · Shift-Tab role · Alt-M model",
                         ),
                     ),
+                    Destination::Talk(w) => {
+                        let read_only = self
+                            .world
+                            .role_of(w)
+                            .and_then(|name| {
+                                self.world.roles().into_iter().find(|r| r.name == name)
+                            })
+                            .and_then(|r| r.files)
+                            == Some(Files::Read);
+                        let failed = self
+                            .m
+                            .get(w)
+                            .is_some_and(|a| matches!(a.state, State::Failed | State::Stopped));
+                        if read_only && failed {
+                            (
+                                EnterAction::Nothing,
+                                self.hint_line("Shift-Tab allows edits for this thread"),
+                            )
+                        } else {
+                            (EnterAction::Nothing, self.hint_line(""))
+                        }
+                    }
                     _ => (EnterAction::Nothing, self.hint_line("")),
                 },
             };

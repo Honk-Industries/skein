@@ -1844,3 +1844,65 @@ fn role_switch_reports_only_increases_and_requires_a_comparison() {
     assert!(app.role_switch_confirm.is_none());
     assert!(state.borrow().acts_seen.is_empty());
 }
+
+#[test]
+fn shared_page_saves_thread_settings_through_skein_set() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("look-thread"),
+        roles: vec![role_choice_fixture("look", Files::Read, "reads files")],
+        role_page: editable_role_page("20 requests"),
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+    app.go(Destination::Role(Some("look-thread".into()), "look".into()));
+    app.paint();
+    app.role_editor.target = Some((Some("look-thread".into()), "look".into()));
+    app.role_editor
+        .pending
+        .insert("files".into(), "change".into());
+    send_text(&mut app, "s");
+    assert!(
+        matches!(
+            state.borrow().acts_seen.as_slice(),
+            [Act::SetThread { who, changes, .. }]
+                if who == "look-thread" && changes == &vec!["files=edit".to_string()]
+        ),
+        "{:?}",
+        state.borrow().acts_seen
+    );
+}
+
+#[test]
+fn failed_read_only_thread_suggests_shift_tab() {
+    let mut events = long_thread_events("look-thread");
+    events.push(ev(
+        100,
+        "look-thread",
+        Ev::Failed {
+            why: "command failed".into(),
+            way: String::new(),
+        },
+    ));
+    let state = Rc::new(RefCell::new(SharedState {
+        events,
+        roles: vec![role_choice_fixture("look", Files::Read, "reads files")],
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+    app.paint();
+    assert!(
+        bottom_flat(&app).contains("Shift-Tab allows edits"),
+        "{}",
+        bottom_flat(&app)
+    );
+}
