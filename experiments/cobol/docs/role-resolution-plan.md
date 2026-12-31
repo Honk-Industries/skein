@@ -3,10 +3,11 @@
 Implementation status: milestone R1 is implemented in `src/role.cob`,
 `src/role_prompts.c`, `tests/role_probe.cob`, and `tests/test_role.py`
 (check_name, precedence/discovery, symlink-safe reads, role schema,
-inheritance/merge, prompts, `Role::parts()`, list and `default_role`).
-`role::settings`/RunConfig assembly, route loading/selection, offers,
-specialists, and route readiness remain unimplemented. No production Rust
-changes. The behavioral authority is `src/role.rs`, with supporting definitions in `src/config.rs`,
+inheritance/merge, prompts, `Role::parts()`, list and `default_role`). The
+worker-side delegation policy is implemented in `src/role_policy.cob` with
+`tests/test_role_policy.py`. `role::settings`/RunConfig assembly, route
+loading/selection, offers, specialists, and route readiness remain
+unimplemented. No production Rust changes. The behavioral authority is `src/role.rs`, with supporting definitions in `src/config.rs`,
 `src/prompts/roles.rs`, `src/run.rs`, `src/price.rs`, `src/sandbox/mod.rs`,
 `src/credential.rs`, `src/provider/models.rs`, `src/provider/responses.rs`,
 `src/provider/chatgpt_auth.rs`, and `src/provider/claude_code.rs`. Existing

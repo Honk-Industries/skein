@@ -6,23 +6,32 @@ The experiment started with the hardest component, concurrent subagent
 process orchestration, and then ported the next hardest components that were
 practical: JSON, journal integrity and persistence, ending/result derivation,
 streaming provider protocol handling, strict configuration validation, macOS
-Seatbelt command sandboxing, and a raw-mode terminal prototype.
+Seatbelt command sandboxing, role resolution and inheritance, worker-side
+delegation policy, history rendering, sandboxed tool execution, a multi-turn
+COBOL worker engine, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 80 automated tests, including differential tests against
+shims in C. It passes 138 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
 sandbox confinement/validation/termination, configuration validation, role
-resolution and inheritance, and a protocol test suite for the streaming
-provider. The end-to-end acceptance test
-launches the COBOL lead orchestrator with the COBOL subagent worker against a
-deterministic loopback mock provider and verifies the journal written by the
-COBOL journal writer with the production Rust `journal::read` and
-`events::ending`. It is not a complete port of Skein.
+resolution/inheritance, worker role policy, history rendering, tool schema and
+results, exact request body reconstruction and `request_sha256` checks, and a
+protocol test suite for the streaming provider.
+
+The acceptance milestone demonstrates a COBOL lead delegating a multi-turn
+software engineering task to one or two COBOL workers against a deterministic
+loopback mock provider. Workers execute authorized `exec` tools, handle tool
+results and failures, continue the conversation with Rust-identical history,
+enforce role/delegation policy and limits, handle cancellation and interruption,
+account for requests and cost, and write journals accepted by production Rust
+`journal::read`, `events::ending`, `subagents::result`, and
+`journal::rebuild_request`. It is not a complete port of Skein.
 
 ## Size and interoperability
 
-Source lines (excluding tests, harness, and build artifacts):
+Production source lines (excluding tests, benchmarks, harness, and build
+artifacts):
 
 | File | Lines | Role |
 | --- | ---: | --- |
@@ -32,34 +41,50 @@ Source lines (excluding tests, harness, and build artifacts):
 | `src/journal_write.cob` | 369 | Hash-chained append, blobs, writer lock |
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,269 | Subprocess orchestration and cancellation |
-| `src/worker.cob` | 1,549 | Subagent worker: job input, provider call, journal records |
-| `src/provider.cob` | 1,779 | HTTP/1.1 chat and SSE/chunked protocol |
+| `src/worker.cob` | 3,286 | Multi-turn worker: policy, history, tool loop, limits, journal records |
+| `src/history.cob` | 1,133 | Journal-to-chat message history rendering |
+| `src/tool.cob` | 1,163 | `exec` tool schema and sandboxed result construction |
+| `src/role_policy.cob` | 2,276 | Worker delegation, route, view and limit policy |
+| `src/provider.cob` | 1,838 | HTTP/1.1 chat and SSE/chunked protocol |
 | `src/config.cob` | 4,494 | Strict config/route parsing, validation, canonical JSON |
 | `src/role.cob` | 4,236 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,506 | Seatbelt profiles, view validation, confined command runner |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL total** | **24,211** | |
+| **COBOL production total** | **30,579** | |
 | `src/osshim.c` | 1,058 | POSIX syscall/spawn/poll/signal/file/role/sandbox/CommonCrypto shim |
 | `src/netshim.c` | 223 | TCP and SecureTransport TLS shim |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
-| **C shim total** | **1,552** | 6.0% of source lines |
+| **C shim total** | **1,552** | 4.8% of production source lines |
+| **Production total** | **32,131** | COBOL + C shim |
+
+Test and harness code is reported separately:
+
+| Area | Lines |
+| --- | ---: |
+| `tests/*.cob` probes | 1,533 |
+| `tests/test_*.py` | 8,130 |
+| `bench/*.py` | 914 |
+| `diff/src/main.rs` differential harness | 1,260 |
+| **Test/harness total** | **11,837** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
-sandbox-rule, or terminal state logic. It only exposes system interfaces that
-GnuCOBOL cannot invoke safely: descriptors, `posix_spawn` (including Mach port
-stripping for confined children), `poll`, `waitpid`/`wait4`, `kill`, signal
-handlers/self-pipe, kqueue, file locking/durable append, realpath/directory
-enumeration/tree removal, Mach sandbox process marks, CommonCrypto digest,
-TCP/SecureTransport, and termios. The orchestration loop, sandbox profile and
-rule generation, view validation, limits, timers, state transitions, parsing,
-validation, cost arithmetic, and result construction are COBOL.
+sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
+It only exposes system interfaces that GnuCOBOL cannot invoke safely:
+descriptors, `posix_spawn` (including Mach port stripping for confined
+children), `poll`, `waitpid`/`wait4`, `kill`, signal handlers/self-pipe,
+kqueue, file locking/durable append, realpath/directory enumeration/tree
+removal, Mach sandbox process marks, CommonCrypto digest, TCP/SecureTransport,
+and termios. The orchestration loop, sandbox profile and rule generation, view
+validation, limits, timers, state transitions, parsing, validation, history
+rendering, tool schema/result construction, role policy, cost arithmetic, and
+result construction are COBOL.
 
 For comparison, the Rust files covering the same general areas (`subagents`,
 `journal`, `frame`, `events`, `interrupt`, `wake`, `money`, `durability`,
-`config`, `role`, `terms`, `run`, `provider/*`) total about 15,000 lines. The
-COBOL implementation is smaller in raw lines but covers fewer features and
-relies on fixed buffers.
+`config`, `role`, `terms`, `run`, `provider/*`, `engine`, `tools`) total about
+18,400 lines. The COBOL implementation is larger in raw lines and still covers
+fewer features, relying on fixed buffers.
 
 ## Which parts were easier in COBOL?
 
@@ -159,6 +184,14 @@ Most of the difficulty was inherent to Skein's requirements, not Rust:
   largest single source file in the experiment (~4,500 lines) for a
   configuration schema that Rust expresses in a few hundred lines of derives
   and helper functions.
+- Multi-turn worker integration was mostly explicit state-machine plumbing:
+  the history renderer, tool schema/result construction, role policy, provider
+  body export, and worker loop each needed their own fixed buffers and JSON
+  field dispatch. Exact request reconstruction was achievable because the
+  provider now emits sorted compact JSON matching serde_json's BTreeMap order
+  and a dry-run mode returns the body before the Intent is recorded. The
+  differential harness verified every request hash against Rust
+  `journal::rebuild_request`.
 
 Rust reduced the cost of expressing these rules through enums, `Result`,
 iterators, owned strings, and crates (`serde_json`, `ureq`, `sha2`, `libc`),
@@ -181,6 +214,17 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   200 KiB stdout+stderr flood in 0.037 s; the Rust subagent path reads stderr
   after exit and is not suitable for that comparison. See
   `docs/orchestrator-benchmark.md`.
+- Multi-turn worker against a deterministic loopback mock (five repetitions,
+  median): direct COBOL worker two-request tool loop 0.078 s and 168.1 MiB
+  RSS; COBOL lead plus one COBOL worker 0.089 s and 168.1 MiB; COBOL lead plus
+  two concurrent COBOL workers (four requests) 0.106 s and 168.2 MiB. The
+  fixed multi-megabyte buffers in the worker (JSON, provider, history, tool,
+  sandbox, role policy, journal) dominate memory. Mock accounting was
+  `$0.000001` per request (`$0.000002` per two-turn worker, `$0.000004` for
+  two workers); real paid model cost was zero because all tests and benchmarks
+  use loopback mocks. Tool resource usage (`user_us`, `system_us`,
+  `peak_rss_bytes`) is recorded from the sandbox and read back through the
+  production Rust journal reader. See `docs/worker-benchmark.md`.
 
 ## Could COBOL realistically replace Rust for this application?
 
@@ -196,9 +240,9 @@ would require:
 - A substantially larger C interop surface for networking, TLS, sandboxing,
   process spawning, file locking, terminal control, and likely credential
   handling; at that point much of the security boundary lives in C.
-- Reimplementation of role/route policy, sandbox profiles, MCP/web/search,
-  thread navigation, and the full terminal application, with corresponding
-  security review.
+- Reimplementation of full role/route settings and offers, MCP/custom tools,
+  web/search, context shortening, thread navigation, and the full terminal
+  application, with corresponding security review.
 - Performance work for cryptography and JSON/protocol hot paths, or continued
   reliance on C libraries for those pieces.
 - Tooling and team familiarity: GnuCOBOL's diagnostics and fixed-format

@@ -17,6 +17,15 @@ uses fixed working-storage tables with explicit errors:
 - Sandbox views: 32 read directories, 32 write directories, 8 Skein-owned
   paths, 16 credential files; profile 64 KiB; command arguments 128 KiB;
   command text 1 MiB; output limit 256..=262144 bytes.
+- History rendering: built message content 3 MiB, output/escape buffers 4 MiB,
+  4096 tool calls per model reply, 4 MiB tool-call pool.
+- Tool execution: arguments 4 MiB, content 2 MiB, error 8 KiB; worker bounds
+  tool calls to 1024 per reply and 2 MiB of decoded tool-call data.
+- Role policy: 32 view paths per role, 64 route/delegate/allow/subagent list
+  entries, 64 paths per intersection, 1 MiB canonical view/system output.
+- Worker: role policy paths and names are bounded by the linkage sizes (route
+  names over 256 bytes are rejected); fixed working storage makes a worker
+  process use roughly 168 MiB RSS in the benchmark.
 
 Exceeding these limits returns an explicit `resource_limit:` or
 `string_too_long` error rather than truncating silently.
@@ -40,20 +49,26 @@ Exceeding these limits returns an explicit `resource_limit:` or
   the UI, only the state/why/by_user fields needed by `events::ending` and
   subagent results.
 
-## Orchestration gaps
+## Orchestration and worker gaps
 
 - The lead-side orchestrator is implemented and differentially tested against
-  `skein::subagents::send` using the Rust test worker. A native COBOL worker
-  (`src/worker.cob`) is implemented for the end-to-end acceptance path: it
-  reads the job from stdin, calls the COBOL provider client in-process, and
-  writes Open, Terms, Say, Intent and Receipt records through the COBOL
-  journal writer. The Rust reader validates the resulting journal.
-- The COBOL worker is a single-turn chat engine, not the full Rust worker
-  engine. It does not render prior conversation history, run a tool loop,
-  apply role/delegation policy, shorten context, or watch its lead's death
-  (`SUB-09`). Its job JSON extends the Rust `SubagentJob` shape with an object
-  `route` plus optional `folder`, `system` and `timeout_ms` fields for direct
-  routing to the mock provider.
+  `skein::subagents::send` using the Rust test worker. The native COBOL worker
+  (`src/worker.cob`) is implemented and acceptance-tested for the multi-turn
+  mock-provider path: it reads the job from stdin, resolves role/delegation
+  policy, renders journal history, builds exact Rust-compatible requests,
+  executes sandboxed `exec` tool calls, handles results and failures, continues
+  across turns, enforces request/tool/time limits and cancellation, and writes
+  Open, Terms, Say, Intent, Receipt and End records through the COBOL journal
+  writer. The Rust reader and request reconstruction validate the journals.
+- The COBOL worker is not the full Rust worker engine. It only supports the
+  `exec` tool (no MCP, custom, web, search, clarify, or subagent delegation
+  tools). It does not inject the Rust `answer_now` final-request instruction,
+  retry busy responses, shorten context, intersect the lead's recorded journal
+  terms, or watch its lead's death (`SUB-09`). It uses a fixed tool-time
+  reserve similar to Rust, but does not implement every `answer_now` refusal
+  path. Its job JSON extends the Rust `SubagentJob` shape with an object
+  `route` plus optional `folder`, `system`, `timeout_ms` and `config_dir`
+  fields for direct mock routing.
 - `SUB-09` worker-side lead-death watching is not implemented in COBOL. The
   orchestrator does implement the renewal exception check during SIGKILL
   escalation, but that path is not covered by an automated test.
@@ -61,6 +76,10 @@ Exceeding these limits returns an explicit `resource_limit:` or
   differential test; cancellation and SIGKILL escalation are covered.
 - Worker stdout is drained into a bounded buffer but not reported in results,
   matching the Rust subagent path that sends stdout to `/dev/null`.
+- History rendering ignores pictures/offers, `Shortened`/`Undone`, reasoning
+  `items`/`reasoning_content`, delegate `for_model` rewriting, `params["last"]`,
+  and `ask_user` crash-recovery fallback. The worker emits no such records in
+  the mock environment.
 
 ## Provider gaps
 
@@ -95,14 +114,21 @@ Exceeding these limits returns an explicit `resource_limit:` or
   one-level inheritance and merge, prompt heading/join/default-prompt rules,
   built-in prompt bytes (`src/role_prompts.c`), `Role::parts()`,
   `can_start_subagents`, origin, role listing, and `default_role`.
+- Worker-side role policy is ported (`src/role_policy.cob`): delegation
+  enablement/allow-list checks, project-role opt-in, route authorization,
+  canonical view intersection, read-only enforcement, system prompt selection,
+  and limit intersection, with differential tests against a Rust harness that
+  uses the real `skein::role` API.
 - Still not ported: `role::settings`/RunConfig assembly, route file loading
   and selection/suggestions, subagent offers/specialists, route readiness and
   credential-key scanning, and UI/editing helpers. See
-  `docs/role-resolution-plan.md`. Duplicate-key diagnostics omit the key name
-  and line/column; other schema diagnostics use semantic wording without
-  serde line/column/value details. Configuration schema diagnostics differ
-  from Rust's serde wording and omit line/column numbers; validation
-  diagnostics match for the tested cases.
+  `docs/role-resolution-plan.md`. Worker role policy uses supplied
+  `route_name`/`billing` rather than loading route files, and derives project
+  opt-in root from the specialist role file path. Duplicate-key diagnostics
+  omit the key name and line/column; other schema diagnostics use semantic
+  wording without serde line/column/value details. Configuration schema
+  diagnostics differ from Rust's serde wording and omit line/column numbers;
+  validation diagnostics match for the tested cases.
 - Price conditional days/hours are type-checked but not value-normalized or
   displayed; price and request objects are emitted as validated raw JSON.
 
@@ -135,6 +161,6 @@ Exceeding these limits returns an explicit `resource_limit:` or
 
 ## Not ported
 
-Role/route file resolution and inheritance, MCP/custom tools, web retrieval,
-search, thread navigation/CLI commands, deletion, fork, undo, and Claude Code
-transport are not ported. See `docs/parity-matrix.md`.
+Role/route file selection and offers, MCP/custom tools, web retrieval, search,
+thread navigation/CLI commands, deletion, fork, undo, context shortening, and
+Claude Code transport are not ported. See `docs/parity-matrix.md`.

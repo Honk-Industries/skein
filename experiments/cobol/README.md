@@ -24,17 +24,33 @@ Implemented and tested:
   `posix_spawn` supervision, process groups, nonblocking stdin/stdout/stderr,
   `poll` plus self-pipe event loop, cancellation, SIGTERM-to-SIGKILL
   escalation, role concurrency caps, wait limits, reaping and result assembly.
-- Subagent worker (`src/worker.cob`): reads a subagent job from stdin, calls
-  the COBOL provider client in-process, and appends Open, Terms, Say, Intent
-  and Receipt records through the COBOL journal writer. An end-to-end test
-  launches the COBOL lead with this COBOL worker against a deterministic
-  loopback mock provider and verifies the journal with the production Rust
-  journal reader.
+- Subagent worker engine (`src/worker.cob`): reads a subagent job from stdin,
+  resolves role/delegation policy, renders journal history, calls the COBOL
+  provider client in-process with an exact Rust-compatible request body and
+  `request_sha256`, executes authorized `exec` tool calls through the sandbox,
+  handles tool results and failures, continues the conversation across model
+  turns, enforces request/tool/time limits and cancellation, and appends Open,
+  Terms, Say, Intent, Receipt and End records through the COBOL journal writer.
+  Acceptance tests launch the COBOL lead with one or two COBOL workers against
+  a deterministic loopback mock provider and verify the journals with the
+  production Rust journal reader, ending derivation, and request reconstruction.
+- History rendering (`src/history.cob`): renders journal records into the exact
+  Rust Chat Completions message history, including assistant tool calls,
+  tool results, `not_run`/`outcome_unknown` fallbacks, and piped input framing.
+- Tool execution (`src/tool.cob`): byte-exact Rust `exec` tool schema and
+  sandboxed tool result construction with strict argument validation, output
+  truncation reporting, exit/signal/timeout/cancel outcomes, protected-file
+  notices, duration, and resource usage.
+- Worker role/delegation policy (`src/role_policy.cob`): resolves the worker
+  and lead roles, enforces automatic/specialist delegation, project-role
+  opt-in, route authorization, canonical view intersection, read-only
+  enforcement, system prompt selection, and limit intersection.
 - Streaming provider client (`src/provider.cob`): HTTP/1.1 chat request
-  construction, plain JSON and SSE streaming, Content-Length and chunked
-  decoding, usage/cost extraction, tool calls, redirect/proxy refusal and
-  provider/model checks. Also exposes a callable `PROVIDER-CALL` entry for the
-  COBOL worker while preserving the standalone command.
+  construction in Rust-sorted compact JSON, dry-run body export for request
+  hashing, plain JSON and SSE streaming, Content-Length and chunked decoding,
+  usage/cost extraction, tool calls, redirect/proxy refusal and provider/model
+  checks. Also exposes a callable `PROVIDER-CALL` entry for the COBOL worker
+  while preserving the standalone command.
 - Configuration validation (`src/config.cob`): strict `SkeinConfig` and
   `RouteConfig` parsing, unknown-field and duplicate-key rejection, route
   destination/request/effort/subscription/Claude Code checks, view and limit
@@ -56,9 +72,9 @@ Implemented and tested:
 Partial or not ported: role `settings` assembly, route file loading/selection,
 offers/specialists, route readiness (see
 [docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
-tools, web/search, full thread navigation/CLI, and the full worker-side engine
-(tool loop, context rendering, lead-death watching). See
-[docs/parity-matrix.md](docs/parity-matrix.md) and
+tools, web/search, full thread navigation/CLI, worker final-answer injection,
+busy retry, context shortening, lead-death watching (`SUB-09`), and full
+feature parity. See [docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 
 ## Build
@@ -87,16 +103,21 @@ python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 The suite covers the JSON parser, native SHA-256, journal reader/writer,
 ending/result derivation, orchestrator concurrency/cancellation/escalation,
 COBOL lead plus COBOL worker end-to-end journal production against a mock
-provider, provider protocol, configuration validation, role resolution and
-inheritance, sandbox confinement/validation/termination, and terminal PTY
-behavior. Rust differential tests use `diff/`, a small harness linked against
-the real `skein` crate.
+provider, history rendering, tool schema and execution, role policy and
+delegation, multi-turn worker acceptance (cancellation, failed tools,
+interrupted workers, accounting, role enforcement), provider protocol,
+configuration validation, role resolution and inheritance, sandbox
+confinement/validation/termination, and terminal PTY behavior. Rust
+differential tests use `diff/`, a small harness linked against the real
+`skein` crate.
 
 ## Benchmarks and reports
 
 - [docs/engineering-report.md](docs/engineering-report.md)
 - [docs/parity-matrix.md](docs/parity-matrix.md)
 - [docs/limitations.md](docs/limitations.md)
+- [docs/worker-acceptance.md](docs/worker-acceptance.md)
+- [docs/worker-benchmark.md](docs/worker-benchmark.md)
 - [docs/sha256-benchmark.md](docs/sha256-benchmark.md)
 - [docs/orchestrator-benchmark.md](docs/orchestrator-benchmark.md)
 
@@ -106,4 +127,5 @@ Reproduce benchmarks:
 cd experiments/cobol
 python3 -B bench/bench_sha256.py
 python3 -B bench/bench_orchestrator.py
+python3 -B bench/bench_worker.py
 ```
