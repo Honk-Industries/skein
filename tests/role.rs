@@ -135,12 +135,24 @@ fn project_role_sets_a_prompt_and_inherits_permissions() {
         "# Only reads · like look, built in”\n\nAs CHANGES.md does.",
     );
     let about = home.about("notes");
-    assert!(
-        about.starts_with(
-            "can change this directory · deep · inherits from edit, defined in this project · “Only reads"
-        ),
-        "{about}"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            about.starts_with(
+                "can change this directory · deep · inherits from edit, defined in this project · “Only reads"
+            ),
+            "{about}"
+        );
+    } else {
+        assert!(
+            about.starts_with("can change this directory, but not here: commands require macOS"),
+            "{about}"
+        );
+        assert!(
+            about.contains("inherits from edit, defined in this project")
+                && about.contains("“Only reads"),
+            "{about}"
+        );
+    }
     assert!(about.ends_with("built in'”"), "{about}");
 }
 
@@ -287,7 +299,20 @@ fn project_roles_apply_only_inside_the_project() {
             .current_dir(home.0.join(dir))
             .output()
             .unwrap();
-        String::from_utf8(out.stdout).unwrap().contains("Notes")
+        if cfg!(target_os = "macos") {
+            return String::from_utf8(out.stdout).unwrap().contains("Notes");
+        }
+        let out = home
+            .command(&["role", "-j"])
+            .current_dir(home.0.join(dir))
+            .output()
+            .unwrap();
+        let all: Value = serde_json::from_slice(&out.stdout).unwrap();
+        all["roles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|role| role["name"] == "notes")
     };
     assert!(
         from("work") && !from("work/sub"),
@@ -350,10 +375,12 @@ fn inheriting_role_defines_only_its_differences() {
 #[test]
 fn unsupported_role_effort_does_not_block_a_thread() {
     let home = Home::new();
-    home.user_config(
-        "roles/hard.json",
-        &json!({"like": "look", "effort": "high"}).to_string(),
-    );
+    let hard = if cfg!(target_os = "macos") {
+        json!({"like": "look", "effort": "high"})
+    } else {
+        json!({"like": "look", "effort": "high", "view": null})
+    };
+    home.user_config("roles/hard.json", &hard.to_string());
     let effort = |name: &str| home.terms("hard", name).route.effort;
     home.skein(&["ask", "-r", "hard", "-n", "a", "q"]);
     assert_eq!(effort("a").as_deref(), Some("high"));
@@ -384,12 +411,23 @@ fn unsupported_role_effort_does_not_block_a_thread() {
 fn thread_keeps_its_initial_project_prompt() {
     let home = Home::new();
     home.project("notes.md", "First.");
+    if !cfg!(target_os = "macos") {
+        home.project("notes.json", &json!({"like": "talk"}).to_string());
+    }
+    let expected = if cfg!(target_os = "macos") {
+        "Look.\n\nFirst.".to_string()
+    } else {
+        format!(
+            "{}\n\nFirst.",
+            home.cfg("talk").system_prompt.as_deref().unwrap()
+        )
+    };
     home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     home.project("notes.md", "Second.");
     home.skein(&["reply", "x", "go on"]);
     assert_eq!(
         home.terms("notes", "x").system.as_deref(),
-        Some("Look.\n\nFirst.")
+        Some(expected.as_str())
     );
 }
 
@@ -435,11 +473,23 @@ fn role_is_created_only_if_the_template_was_edited() {
 #[test]
 fn thread_does_not_continue_in_a_different_role_with_the_same_name() {
     let home = Home::new();
+    if !cfg!(target_os = "macos") {
+        home.user_config(
+            "roles/review.json",
+            &json!({"routes": ["deep", "plain"], "view": null, "system_prompt": "Review."})
+                .to_string(),
+        );
+    }
     home.skein(&["ask", "-r", "review", "-n", "x", "q"]);
-    home.project(
-        "review.json",
-        &json!({"like": "look", "limits": {"max_requests": 9}}).to_string(),
-    );
+    if !cfg!(target_os = "macos") {
+        fs::remove_file(home.0.join(".config/skein/roles/review.json")).unwrap();
+    }
+    let review = if cfg!(target_os = "macos") {
+        json!({"like": "look", "limits": {"max_requests": 9}})
+    } else {
+        json!({"like": "look", "view": null, "limits": {"max_requests": 9}})
+    };
+    home.project("review.json", &review.to_string());
     for args in [
         &["reply", "x", "go on"][..],
         &["retry", "x"],
@@ -462,6 +512,8 @@ fn thread_does_not_continue_in_a_different_role_with_the_same_name() {
     );
 }
 
+// Web and file-access changes require the macOS sandbox.
+#[cfg(target_os = "macos")]
 #[test]
 fn customized_builtin_role_continues_unless_it_adds_file_access() {
     let home = Home::new();
@@ -493,6 +545,17 @@ fn customized_builtin_role_continues_unless_it_adds_file_access() {
 #[test]
 fn thread_with_a_missing_project_role_can_be_forked() {
     let home = Home::new();
+    if !cfg!(target_os = "macos") {
+        home.user_config(
+            "roles/look.json",
+            &json!({"routes": ["deep", "plain"], "system_prompt": "Look.", "view": null})
+                .to_string(),
+        );
+        home.user_config(
+            "roles/edit.json",
+            &json!({"routes": ["deep"], "system_prompt": "Change.", "view": null}).to_string(),
+        );
+    }
     home.project(
         "notes.json",
         &json!({"like": "edit", "effort": "high"}).to_string(),
@@ -809,7 +872,11 @@ fn role_setting_can_be_reset() {
         .status
         .success());
     let look: Value = serde_json::from_str(&file("look")).unwrap();
-    assert_eq!(look["view"], json!({"read": ["."]}), "{}", file("look"));
+    if cfg!(target_os = "macos") {
+        assert_eq!(look["view"], json!({"read": ["."]}), "{}", file("look"));
+    } else {
+        assert!(look["view"].is_null(), "{}", file("look"));
+    }
     // Models of subagents are toggled individually, and "none" replaces an empty selection.
     let choice = |key: &str, value: &str| -> Value {
         let all = setting("mine", key)["choices"].as_array().unwrap().clone();
@@ -870,7 +937,11 @@ fn role_details_mark_settings_that_extend_permissions() {
             + &gains(&look, "web", "off"),
         ""
     );
-    assert!(gains(&look, "web", "on").contains("public pages"));
+    if cfg!(target_os = "macos") {
+        assert!(gains(&look, "web", "on").contains("public pages"));
+    } else {
+        assert_eq!(gains(&look, "web", "on"), "");
+    }
     assert_eq!(
         gains(&page("edit"), "files", "read"),
         "",
@@ -926,7 +997,11 @@ fn role_details_mark_settings_that_extend_permissions() {
         all.contains("read this directory") && !all.contains("public pages"),
         "{all}"
     );
-    assert!(gains(&page("talk"), "web", "on").contains("public pages"));
+    if cfg!(target_os = "macos") {
+        assert!(gains(&page("talk"), "web", "on").contains("public pages"));
+    } else {
+        assert_eq!(gains(&page("talk"), "web", "on"), "");
+    }
     // A different service receives the queries written by subagents, regardless of its position in
     // the list.
     let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
@@ -937,7 +1012,11 @@ fn role_details_mark_settings_that_extend_permissions() {
         "roles/seeks.json",
         &json!({"like": "look", "web": true, "search": "two"}).to_string(),
     );
-    assert!(gains(&page("seeks"), "search", "one").contains("can search with"));
+    if cfg!(target_os = "macos") {
+        assert!(gains(&page("seeks"), "search", "one").contains("can search with"));
+    } else {
+        assert_eq!(gains(&page("seeks"), "search", "one"), "");
+    }
 
     let followers = look["followers"].as_array().unwrap();
     assert!(
@@ -1074,29 +1153,45 @@ fn talk_is_built_in_and_ignores_the_prompt_of_look() {
 
     // Allowing web access creates the user's own copy, still without file access. The prompt is
     // unchanged.
-    let o = home.skein(&["role", "-s", "web=on", "talk"]);
-    assert!(o.status.success(), "{}", err(&o));
-    let its: Value =
-        serde_json::from_slice(&fs::read(home.0.join(".config/skein/roles/talk.json")).unwrap())
-            .unwrap();
-    assert_eq!(its, json!({"like": "look", "view": null, "web": true}));
-    let mine = home.cfg("talk");
-    assert!(
-        mine.view.is_none()
-            && mine.web
-            && !mine.subagents.is_empty()
-            && mine.system_prompt.unwrap() == words
-    );
-    assert!(
-        !home.cfg("look").web && !home.cfg("review").web,
-        "the default must apply only to talk"
-    );
+    if cfg!(target_os = "macos") {
+        let o = home.skein(&["role", "-s", "web=on", "talk"]);
+        assert!(o.status.success(), "{}", err(&o));
+        let its: Value = serde_json::from_slice(
+            &fs::read(home.0.join(".config/skein/roles/talk.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(its, json!({"like": "look", "view": null, "web": true}));
+        let mine = home.cfg("talk");
+        assert!(
+            mine.view.is_none()
+                && mine.web
+                && !mine.subagents.is_empty()
+                && mine.system_prompt.unwrap() == words
+        );
+        assert!(
+            !home.cfg("look").web && !home.cfg("review").web,
+            "the default must apply only to talk"
+        );
+    } else {
+        let o = home.skein(&["role", "-s", "web=on", "talk"]);
+        assert!(
+            !o.status.success()
+                && err(&o).contains("web access and search require sandboxed commands"),
+            "{}",
+            err(&o)
+        );
+    }
 
     // The default `talk` role has the permissions of `look`, except for file access.
     let home = Home::new();
     let look = json!({"routes": ["plain"], "web": true, "view": {"read": ["."]}});
     home.user_config("roles/look.json", &look.to_string());
-    assert!(home.cfg("talk").web && home.cfg("talk").view.is_none());
+    assert_eq!(
+        home.cfg("talk").web,
+        cfg!(target_os = "macos"),
+        "web access requires the sandbox"
+    );
+    assert!(home.cfg("talk").view.is_none());
     // A user role with the same name takes precedence.
     home.user_config(
         "roles/talk.json",
@@ -1163,6 +1258,8 @@ fn role_that_removes_file_access_keeps_other_inherited_settings() {
     assert_eq!(home.cfg("mine").system_prompt.unwrap(), "Look.");
 }
 
+// View exclusion and fallback to talk depend on the macOS sandbox.
+#[cfg(target_os = "macos")]
 #[test]
 fn talk_is_the_default_where_files_cannot_be_read() {
     let home = Home::new();
@@ -1234,18 +1331,25 @@ fn only_threads_without_file_access_continue_after_their_directory_is_gone() {
     let home = Home::new();
     let gone = home.0.join("gone");
     fs::create_dir(&gone).unwrap();
-    for (role, name) in [("talk", "words"), ("look", "files")] {
+    let roles: Vec<(&str, &str)> = if cfg!(target_os = "macos") {
+        vec![("talk", "words"), ("look", "files")]
+    } else {
+        vec![("talk", "words")]
+    };
+    for (role, name) in roles {
         home.command(&["ask", "-r", role, "-n", name, "hello"])
             .current_dir(&gone)
             .output()
             .unwrap();
     }
     fs::remove_dir(&gone).unwrap();
-    let said = err(&home.skein(&["reply", "files", "again"]));
-    assert!(
-        said.contains("the directory of this thread is not available"),
-        "{said}"
-    );
+    if cfg!(target_os = "macos") {
+        let said = err(&home.skein(&["reply", "files", "again"]));
+        assert!(
+            said.contains("the directory of this thread is not available"),
+            "{said}"
+        );
+    }
     let said = err(&home.skein(&["reply", "words", "again"]));
     assert!(
         !said.contains("folder") && said.contains("no file access"),
@@ -1440,19 +1544,34 @@ fn json_settings_can_be_edited_directly() {
     // applied.
     let kept = home.0.join(".local/state/skein/editing/review.json");
     let before = read("review.json").unwrap();
-    let web = "sed -i '' 's/\"like\": \"look\"/\"like\": \"look\", \"web\": true/'";
-    let o = edit(web, &["review"]);
+    let (permission_edit, permission_gain, permission_key) = if cfg!(target_os = "macos") {
+        (
+            "sed -i '' 's/\"like\": \"look\"/\"like\": \"look\", \"web\": true/'",
+            "subagents can read public pages",
+            "web",
+        )
+    } else {
+        (
+            "perl -pi -e 's/\"like\": \"look\"/\"like\": \"look\", \"view\": {\"read\": [\".\"], \"write\": [\".\"]}/'",
+            "commands can change this directory",
+            "view",
+        )
+    };
+    let o = edit(permission_edit, &["review"]);
     assert!(!o.status.success());
     assert!(
-        err(&o).contains("additional permissions: subagents can read public pages"),
+        err(&o).contains(&format!("additional permissions: {permission_gain}")),
         "{}",
         err(&o)
     );
     assert_eq!(read("review.json").unwrap(), before);
-    assert!(fs::read_to_string(&kept).unwrap().contains("web"));
-    // An edit that adds the web permission is also rejected if the editor fails after saving.
+    assert!(fs::read_to_string(&kept).unwrap().contains(permission_key));
+    // An edit that adds the permission is also rejected if the editor fails after saving.
     fs::remove_file(&kept).unwrap();
-    let o = edit(&format!("f() {{ {web} \"$1\"; false; }}; f"), &["review"]);
+    let o = edit(
+        &format!("f() {{ {permission_edit} \"$1\"; false; }}; f"),
+        &["review"],
+    );
     assert!(!o.status.success() && read("review.json").unwrap() == before);
     fs::remove_file(&kept).unwrap();
     // If the previous permissions are unknown because the role was invalid, all of them are listed.
@@ -1928,11 +2047,24 @@ fn human_role_output_has_clear_columns_and_concise_list_lines() {
             "list line is too long: {line:?}"
         );
     }
-    assert!(
-        list.lines()
-            .any(|line| line.starts_with("look ") && line.contains("· deep (+1 more) ·")),
-        "{list}"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            list.lines()
+                .any(|line| line.starts_with("look ") && line.contains("· deep (+1 more) ·")),
+            "{list}"
+        );
+    } else {
+        assert!(
+            list.lines()
+                .any(|line| line.starts_with("look ") && line.contains("commands require macOS")),
+            "{list}"
+        );
+        assert!(
+            list.lines()
+                .any(|line| line.starts_with("talk ") && line.contains("· deep (+1 more) ·")),
+            "{list}"
+        );
+    }
 }
 
 #[test]
@@ -2325,16 +2457,12 @@ fn repeated_settings_apply_atomically_and_prune_dependencies() {
     // A preview computes additional permissions across the whole batch and writes nothing.
     home.user_config("roles/child.json", &json!({"like": "look"}).to_string());
     let look_before = fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap();
-    let out = home.skein(&[
-        "role",
-        "--preview",
-        "-j",
-        "-s",
-        "files=change",
-        "-s",
-        "web=on",
-        "look",
-    ]);
+    let mut preview_args = vec!["role", "--preview", "-j", "-s", "files=change"];
+    if cfg!(target_os = "macos") {
+        preview_args.extend(["-s", "web=on"]);
+    }
+    preview_args.push("look");
+    let out = home.skein(&preview_args);
     assert!(out.status.success(), "{}", err(&out));
     let preview: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(preview["skein_role_preview"], 1);
@@ -2356,9 +2484,12 @@ fn repeated_settings_apply_atomically_and_prune_dependencies() {
         .collect::<Vec<_>>()
         .join("; ");
     assert!(
-        adds.contains("commands can change this directory") && adds.contains("public pages"),
+        adds.contains("commands can change this directory"),
         "{adds}"
     );
+    if cfg!(target_os = "macos") {
+        assert!(adds.contains("public pages"), "{adds}");
+    }
     assert_eq!(
         fs::read_to_string(home.0.join(".config/skein/roles/look.json")).unwrap(),
         look_before

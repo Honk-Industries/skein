@@ -412,6 +412,14 @@ mod tests {
         }
         let plain =
             "say on Monday, 2026-12-24, it doesn't cost 10000 to use the plan with JSON and GitHub";
-        assert!(private(&t, plain).is_empty(), "public text must pass");
+        if std::path::Path::new(DICTIONARY_PATH).is_file() {
+            assert!(private(&t, plain).is_empty(), "public text must pass");
+        } else {
+            // Without a system word list, ordinary words are reported instead of being allowed.
+            assert!(
+                !private(&t, plain).is_empty(),
+                "a missing word list must keep the check conservative"
+            );
+        }
     }
 }
