@@ -60,7 +60,7 @@ def build():
         "-fixed",
         "-Wcolumn-overflow",
         "-A",
-        "-Wno-deprecated-declarations",
+        "-Wno-deprecated-declarations -DSP_TEST_CONNECT",
         "-Q",
         "-framework Security -framework CoreFoundation",
     ]
@@ -100,6 +100,11 @@ def build():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
+
+
+class ThreadedServer(socketserver.ThreadingTCPServer):
+    allow_reuse_address = True
+    daemon_threads = True
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -253,6 +258,84 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(reply)
+        elif mode == "short_body":
+            reply = json.dumps(
+                {
+                    "model": "mock",
+                    "provider": "Mock",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "hello from mock",
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 7, "cost": "0.000001"},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply) + 8))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(reply)
+            self.wfile.flush()
+        elif mode == "slow_drip":
+            reply = json.dumps(
+                {
+                    "model": "mock",
+                    "provider": "Mock",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "hello from mock",
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 7, "cost": "0.000001"},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(reply)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.flush()
+            try:
+                for byte in reply:
+                    self.wfile.write(bytes([byte]))
+                    self.wfile.flush()
+                    time.sleep(0.05)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        elif mode in ("sse_finish_override", "sse_numeric_finish",
+                      "sse_null_finish"):
+            if mode == "sse_finish_override":
+                chunks = [
+                    b'data: {"model":"mock","choices":[{"delta":{"content":"hi"},"finish_reason":"length"}]}\n\n',
+                    b'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_numeric_finish":
+                chunks = [
+                    b'data: {"model":"mock","choices":[{"delta":{"content":"hi"},"finish_reason":7}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            else:
+                chunks = [
+                    b'data: {"model":"mock","choices":[{"delta":{"content":"hi"},"finish_reason":null}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            body = b"".join(chunks)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
 
     model = "mock"
     provider = "Mock"
@@ -272,8 +355,7 @@ class ProviderTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         build()
-        socketserver.TCPServer.allow_reuse_address = True
-        cls.server = socketserver.TCPServer(("127.0.0.1", 0), Handler)
+        cls.server = ThreadedServer(("127.0.0.1", 0), Handler)
         cls.port = cls.server.server_address[1]
         cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
         cls.thread.start()
@@ -376,6 +458,42 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(r["status"], "no_reply")
         self.assertIn("model mismatch", r["error"])
         r = self.run_provider("json", route_extra={"only_from": "Other"})
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("identity mismatch", r["error"])
+        r = self.run_provider("json", model="alias",
+                              route_extra={"only_as": "alias"})
+        self.assertEqual(r["status"], "completed")
+        r = self.run_provider("json", model="mock",
+                              route_extra={"only_as": "alias"})
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("model mismatch", r["error"])
+        for host in ("openrouter.ai", "api.openrouter.ai"):
+            with self.subTest(host=host):
+                r = self.run_provider(
+                    "json",
+                    model="mock-20261231",
+                    route_extra={"base_url": f"http://{host}:{self.port}/v1"},
+                    env={"SP_TEST_LOOPBACK_HOST": host},
+                )
+                self.assertEqual(r["status"], "completed")
+                r = self.run_provider(
+                    "json",
+                    model="alias-20261231",
+                    route_extra={
+                        "base_url": f"http://{host}:{self.port}/v1",
+                        "only_as": "alias",
+                    },
+                    env={"SP_TEST_LOOPBACK_HOST": host},
+                )
+                self.assertEqual(r["status"], "no_reply")
+                self.assertIn("model mismatch", r["error"])
+        r = self.run_provider("json", model="mock-20261231")
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("model mismatch", r["error"])
+        r = self.run_provider("json", route_extra={"only_from": "mock"})
+        self.assertEqual(r["status"], "completed")
+        r = self.run_provider("json", provider=None,
+                              route_extra={"only_from": "Mock"})
         self.assertEqual(r["status"], "no_reply")
         self.assertIn("identity mismatch", r["error"])
 
@@ -623,6 +741,33 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(r["status"], "no_reply")
         self.assertIn("missing assistant message", r["error"])
 
+    def test_sse_finish_reason_preservation_and_type(self):
+        r = self.run_provider("sse_finish_override", stream=True)
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["error"], "the response was truncated: length")
+        r = self.run_provider("sse_numeric_finish", stream=True)
+        self.assertNotEqual(r["status"], "completed")
+        self.assertIn("finish_reason", r["error"])
+        r = self.run_provider("json", finish_reason=7)
+        self.assertNotEqual(r["status"], "completed")
+        self.assertIn("finish_reason", r["error"])
+        r = self.run_provider("sse_null_finish", stream=True)
+        self.assertEqual(r["status"], "completed")
+
+    def test_short_content_length_rejected(self):
+        r = self.run_provider("short_body")
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("the response ended prematurely", r["error"])
+
+    def test_streaming_read_uses_absolute_deadline(self):
+        began = time.monotonic()
+        r = self.run_provider("slow_drip", timeout_ms=300)
+        elapsed = time.monotonic() - began
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("response read failed", r["error"])
+        self.assertGreaterEqual(elapsed, 0.2)
+        self.assertLess(elapsed, 1.5)
+
     def test_empty_answer_and_truncated_finish_reason(self):
         r = self.run_provider("json", text="  \n\t ")
         self.assertEqual(r["status"], "failed")
@@ -650,7 +795,10 @@ class ProviderTests(unittest.TestCase):
         local_bad_cost = self.run_provider("json", cost="-0.01")
         self.assertEqual(
             local_bad_cost["billing"],
-            {"status": "verified_zero", "reason": "local_route"},
+            {
+                "status": "unknown",
+                "reason": "malformed_or_negative_usage_cost",
+            },
         )
         sub_no_cost = self.run_provider(
             "json", cost=None, route_extra={"billing": "subscription"}
@@ -673,7 +821,10 @@ class ProviderTests(unittest.TestCase):
         )
         self.assertEqual(
             metered_bad["billing"],
-            {"status": "unknown", "reason": "missing_usage_cost"},
+            {
+                "status": "unknown",
+                "reason": "malformed_or_negative_usage_cost",
+            },
         )
         metered_zero_tokens = self.run_provider(
             "json",
@@ -724,6 +875,51 @@ class ProviderTests(unittest.TestCase):
                 "reason": "unverified_zero_token_counts",
             },
         )
+        metered_cached_gt_prompt = self.run_provider(
+            "json",
+            cost="0.00",
+            prompt_tokens=0,
+            completion_tokens=0,
+            cached=5,
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            metered_cached_gt_prompt["billing"],
+            {
+                "status": "unknown",
+                "reason": "unverified_zero_token_counts",
+            },
+        )
+        metered_cache_hit = self.run_provider(
+            "json",
+            cost="0.00",
+            prompt_tokens=5,
+            completion_tokens=0,
+            cached=5,
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            metered_cache_hit["billing"],
+            {
+                "status": "verified_zero",
+                "reason": "verified_100pct_free_cache_hit",
+            },
+        )
+        metered_bad_cached = self.run_provider(
+            "json",
+            cost="0.00",
+            prompt_tokens=5,
+            completion_tokens=0,
+            cached="bad",
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            metered_bad_cached["billing"],
+            {
+                "status": "unknown",
+                "reason": "unverified_zero_token_counts",
+            },
+        )
 
     def test_sub_pico_and_overflow_costs_are_unknown(self):
         for cost in (
@@ -739,7 +935,10 @@ class ProviderTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     r["billing"],
-                    {"status": "unknown", "reason": "missing_usage_cost"},
+                    {
+                        "status": "unknown",
+                        "reason": "malformed_or_negative_usage_cost",
+                    },
                 )
         r = self.run_provider(
             "json",

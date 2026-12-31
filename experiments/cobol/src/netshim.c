@@ -26,7 +26,8 @@
 
 #define MAX_CONN 1024
 static SSLContextRef g_ssl[MAX_CONN];
-static int g_timeout_ms[MAX_CONN];
+/* Absolute monotonic deadline for each connection, fixed after connect/handshake. */
+static long long g_deadline_ms[MAX_CONN];
 
 extern int sp_cancel_requested(int *out);
 
@@ -90,6 +91,13 @@ int sp_http_connect(const char *host, int *host_len, int *port,
     hostbuf[*host_len] = 0;
     char portstr[16];
     snprintf(portstr, sizeof(portstr), "%d", *port);
+#ifdef SP_TEST_CONNECT
+    /* Tests may map a hostname (for example openrouter.ai) to the loopback mock. */
+    const char *loop_host = getenv("SP_TEST_LOOPBACK_HOST");
+    if (loop_host && strcmp(hostbuf, loop_host) == 0) {
+        snprintf(hostbuf, sizeof(hostbuf), "%s", "127.0.0.1");
+    }
+#endif
     struct addrinfo hints;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -128,7 +136,6 @@ int sp_http_connect(const char *host, int *host_len, int *port,
     freeaddrinfo(res);
     if (fd < 0) { *err_out = last_err; return 0; }
     if (fd >= MAX_CONN) { close(fd); *err_out = EMFILE; return 0; }
-    g_timeout_ms[fd] = *timeout_ms;
     if (*use_tls) {
         SSLContextRef ctx = SSLCreateContext(NULL, kSSLClientSide, kSSLStreamType);
         if (!ctx) { close(fd); *err_out = ENOMEM; return 0; }
@@ -164,6 +171,7 @@ int sp_http_connect(const char *host, int *host_len, int *port,
         }
         g_ssl[fd] = ctx;
     }
+    g_deadline_ms[fd] = now_ms() + *timeout_ms;
     *conn_out = fd;
     return 0;
 }
@@ -173,7 +181,7 @@ int sp_http_write(int *conn, const char *buf, int *len, int *written, int *err_o
     *err_out = 0;
     int fd = *conn;
     if (fd < 0 || fd >= MAX_CONN) { *err_out = EBADF; return 0; }
-    long long deadline = now_ms() + g_timeout_ms[fd];
+    long long deadline = g_deadline_ms[fd];
     int off = 0;
     while (off < *len) {
         int cancelled = 0;
@@ -213,7 +221,7 @@ int sp_http_read(int *conn, char *buf, int *max, int *err_out) {
     *err_out = 0;
     int fd = *conn;
     if (fd < 0 || fd >= MAX_CONN) { *err_out = EBADF; return -1; }
-    long long deadline = now_ms() + g_timeout_ms[fd];
+    long long deadline = g_deadline_ms[fd];
     for (;;) {
         int cancelled = 0;
         sp_cancel_requested(&cancelled);
@@ -254,6 +262,7 @@ int sp_http_close(int *conn) {
         g_ssl[fd] = NULL;
     }
     close(fd);
+    g_deadline_ms[fd] = 0;
     *conn = -1;
     return 0;
 }

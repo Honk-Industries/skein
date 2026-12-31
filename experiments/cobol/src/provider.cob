@@ -118,13 +118,17 @@
        01 PR-PROMPT-PRESENT PIC S9(4) COMP-5.
        01 PR-COMPLETION-PRESENT PIC S9(4) COMP-5.
        01 PR-CACHED-PRESENT PIC S9(4) COMP-5.
+       01 PR-CACHED-INVALID PIC S9(4) COMP-5.
        01 PR-REASONING-PRESENT PIC S9(4) COMP-5.
+       01 PR-REASONING-INVALID PIC S9(4) COMP-5.
        01 PR-BILL-STATUS PIC X(32).
        01 PR-BILL-STATUSLEN PIC S9(9) COMP-5.
        01 PR-BILL-REASON PIC X(128).
        01 PR-BILL-REASONLEN PIC S9(9) COMP-5.
        01 PR-COST-PICOS PIC 9(30) COMP-3.
        01 PR-COST-PRESENT PIC S9(4) COMP-5.
+       01 PR-COST-INVALID PIC S9(4) COMP-5.
+       01 PR-MATCH PIC S9(4) COMP-5.
        01 PR-ERROR-PRESENT PIC S9(4) COMP-5.
        01 PR-ERROR-STR PIC X(1024).
        01 PR-ERROR-LEN PIC S9(9) COMP-5.
@@ -281,7 +285,9 @@
            MOVE 0 TO PR-TEXTLEN PR-TOOLCALLS-LEN
            MOVE 0 TO PR-PROMPT-PRESENT PR-COMPLETION-PRESENT
            MOVE 0 TO PR-CACHED-PRESENT PR-REASONING-PRESENT
-           MOVE 0 TO PR-COST-PRESENT PR-ERROR-PRESENT
+           MOVE 0 TO PR-CACHED-INVALID PR-REASONING-INVALID
+           MOVE 0 TO PR-COST-PRESENT PR-COST-INVALID PR-ERROR-PRESENT
+           MOVE 0 TO PR-MATCH
            MOVE 0 TO PR-AGAIN-PRESENT PR-TOOLS-PRESENT
            MOVE 0 TO PR-COST-PICOS
            MOVE 0 TO PR-PROMPT PR-COMPLETION PR-CACHED
@@ -1071,6 +1077,11 @@
                  EXIT PARAGRAPH
               END-IF
               COMPUTE PR-N = PR-RAWLEN - PR-J + 1
+              IF PR-N < PR-CONTENT-LENGTH
+                 MOVE "the response ended prematurely" TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 EXIT PARAGRAPH
+              END-IF
               IF PR-N > PR-CONTENT-LENGTH
                  MOVE PR-CONTENT-LENGTH TO PR-N
               END-IF
@@ -1502,17 +1513,39 @@
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
-           IF PR-TYPE NOT = 3
+           IF PR-TYPE = 7
               EXIT PARAGRAPH
+           END-IF
+           IF PR-TYPE NOT = 3
+              MOVE "invalid reply: finish_reason is not text"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO PR-STR
+           MOVE 0 TO PR-STRLEN
+           CALL "JSON-GET-STRING" USING PR-CHILD PR-STR
+             256 PR-STRLEN PR-JERR
+           IF FUNCTION TRIM(PR-JERR) NOT = SPACES
+              MOVE "invalid reply: finish_reason is not text"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-STRLEN = 0
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-FINISH-PRESENT = 1
+              IF NOT ((PR-FINISH-REASONLEN = 4 AND
+                       PR-FINISH-REASON(1:4) = "stop") OR
+                      (PR-FINISH-REASONLEN = 10 AND
+                       PR-FINISH-REASON(1:10) = "tool_calls"))
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            MOVE SPACES TO PR-FINISH-REASON
-           MOVE 0 TO PR-FINISH-REASONLEN
-           CALL "JSON-GET-STRING" USING PR-CHILD PR-FINISH-REASON
-             256 PR-FINISH-REASONLEN PR-JERR
-           IF FUNCTION TRIM(PR-JERR) NOT = SPACES
-              MOVE 0 TO PR-FINISH-REASONLEN
-              EXIT PARAGRAPH
-           END-IF
+           MOVE PR-STR(1:PR-STRLEN) TO PR-FINISH-REASON
+           MOVE PR-STRLEN TO PR-FINISH-REASONLEN
            MOVE 1 TO PR-FINISH-PRESENT
            EXIT.
 
@@ -1683,10 +1716,16 @@
                  MOVE PR-CHILD TO PR-NODE
                  MOVE "cached_tokens" TO PR-KEY MOVE 13 TO PR-KEYLEN
                  PERFORM PR-GET-INT-KEY
-                 IF PR-CHILD > 0 AND PR-OK = 1
-                    MOVE PR-VAL TO PR-CACHED
-                    MOVE 1 TO PR-CACHED-PRESENT
+                 IF PR-CHILD > 0
+                    IF PR-OK = 1 AND PR-VAL >= 0
+                       MOVE PR-VAL TO PR-CACHED
+                       MOVE 1 TO PR-CACHED-PRESENT
+                    ELSE
+                       MOVE 1 TO PR-CACHED-INVALID
+                    END-IF
                  END-IF
+              ELSE
+                 MOVE 1 TO PR-CACHED-INVALID
               END-IF
            END-IF
            MOVE PR-SAVE1 TO PR-NODE
@@ -1700,10 +1739,16 @@
                  MOVE "reasoning_tokens" TO PR-KEY
                  MOVE 16 TO PR-KEYLEN
                  PERFORM PR-GET-INT-KEY
-                 IF PR-CHILD > 0 AND PR-OK = 1
-                    MOVE PR-VAL TO PR-REASONING
-                    MOVE 1 TO PR-REASONING-PRESENT
+                 IF PR-CHILD > 0
+                    IF PR-OK = 1 AND PR-VAL >= 0
+                       MOVE PR-VAL TO PR-REASONING
+                       MOVE 1 TO PR-REASONING-PRESENT
+                    ELSE
+                       MOVE 1 TO PR-REASONING-INVALID
+                    END-IF
                  END-IF
+              ELSE
+                 MOVE 1 TO PR-REASONING-INVALID
               END-IF
            END-IF
            MOVE PR-SAVE1 TO PR-NODE
@@ -1711,14 +1756,22 @@
            PERFORM PR-LOOKUP-KEY
            IF PR-CHILD > 0
               CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
-              IF PR-TYPE = 4 OR PR-TYPE = 3
-                 CALL "JSON-RAW" USING PR-CHILD PR-RAW PR-RAWMAX
-                   PR-RAWLEN PR-JERR
-                 IF PR-RAWLEN > 0 AND PR-RAWLEN <= 128
-                    MOVE SPACES TO PR-COST-RAW
-                    MOVE PR-RAW(1:PR-RAWLEN) TO PR-COST-RAW
-                    MOVE PR-RAWLEN TO PR-COST-RAWLEN
-                    PERFORM PR-PARSE-COST
+              IF PR-TYPE = 7
+                 CONTINUE
+              ELSE
+                 IF PR-TYPE = 4 OR PR-TYPE = 3
+                    CALL "JSON-RAW" USING PR-CHILD PR-RAW PR-RAWMAX
+                      PR-RAWLEN PR-JERR
+                    IF PR-RAWLEN > 0 AND PR-RAWLEN <= 128
+                       MOVE SPACES TO PR-COST-RAW
+                       MOVE PR-RAW(1:PR-RAWLEN) TO PR-COST-RAW
+                       MOVE PR-RAWLEN TO PR-COST-RAWLEN
+                       PERFORM PR-PARSE-COST
+                    ELSE
+                       MOVE 1 TO PR-COST-INVALID
+                    END-IF
+                 ELSE
+                    MOVE 1 TO PR-COST-INVALID
                  END-IF
               END-IF
            END-IF
@@ -1726,6 +1779,7 @@
 
        PR-PARSE-COST.
            MOVE 0 TO PR-COST-PICOS PR-COST-PRESENT
+           MOVE 1 TO PR-COST-INVALID
            MOVE 0 TO PR-COST-DOT PR-COST-NEG PR-COST-EXP
            MOVE 0 TO PR-COST-OK PR-COST-SCALE
            IF PR-COST-RAWLEN < 1
@@ -1814,6 +1868,7 @@
            IF PR-COST-OK NOT = 1
               EXIT PARAGRAPH
            END-IF
+           MOVE 0 TO PR-COST-INVALID
            MOVE 1 TO PR-COST-PRESENT
            EXIT.
 
@@ -1823,29 +1878,46 @@
               MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
-           IF PR-RESP-MODELLEN NOT = PR-MODELLEN OR
-              PR-RESP-MODEL(1:PR-RESP-MODELLEN) NOT =
-              PR-MODEL(1:PR-MODELLEN)
+           MOVE 0 TO PR-MATCH
+           IF PR-ONLY-ASLEN > 0
+              IF PR-RESP-MODELLEN = PR-ONLY-ASLEN AND
+                 PR-RESP-MODEL(1:PR-RESP-MODELLEN) =
+                 PR-ONLY-AS(1:PR-ONLY-ASLEN)
+                 MOVE 1 TO PR-MATCH
+              END-IF
+           ELSE
+              IF PR-RESP-MODELLEN = PR-MODELLEN AND
+                 PR-RESP-MODEL(1:PR-RESP-MODELLEN) =
+                 PR-MODEL(1:PR-MODELLEN)
+                 MOVE 1 TO PR-MATCH
+              ELSE
+                 PERFORM PR-DATED-MODEL-MATCH
+              END-IF
+           END-IF
+           IF PR-MATCH NOT = 1
               MOVE "provider model mismatch" TO PR-ERR
               MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            IF PR-ONLY-FROMLEN > 0
               IF PR-RESP-PROVIDERLEN = 0 OR
-                 PR-RESP-PROVIDERLEN NOT = PR-ONLY-FROMLEN OR
-                 PR-RESP-PROVIDER(1:PR-RESP-PROVIDERLEN) NOT =
-                 PR-ONLY-FROM(1:PR-ONLY-FROMLEN)
+                 PR-RESP-PROVIDERLEN NOT = PR-ONLY-FROMLEN
                  MOVE "provider identity mismatch" TO PR-ERR
                  MOVE 1 TO PR-FAIL
                  EXIT PARAGRAPH
               END-IF
-           END-IF
-           IF PR-ONLY-ASLEN > 0
-              IF PR-RESP-MODELLEN > 0 AND
-                 PR-RESP-MODELLEN = PR-ONLY-ASLEN AND
-                 PR-RESP-MODEL(1:PR-RESP-MODELLEN) =
-                 PR-ONLY-AS(1:PR-ONLY-ASLEN)
-                 CONTINUE
+              MOVE PR-RESP-PROVIDER(1:PR-RESP-PROVIDERLEN)
+                TO PR-STR
+              MOVE FUNCTION LOWER-CASE(PR-STR(1:PR-RESP-PROVIDERLEN))
+                TO PR-TMP
+              MOVE PR-ONLY-FROM(1:PR-ONLY-FROMLEN) TO PR-STR2
+              MOVE FUNCTION LOWER-CASE(PR-STR2(1:PR-ONLY-FROMLEN))
+                TO PR-STR
+              IF PR-TMP(1:PR-RESP-PROVIDERLEN) NOT =
+                 PR-STR(1:PR-ONLY-FROMLEN)
+                 MOVE "provider identity mismatch" TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 EXIT PARAGRAPH
               END-IF
            END-IF
            IF PR-ERROR-PRESENT = 1 AND PR-ERROR-LEN > 0
@@ -1900,9 +1972,68 @@
            MOVE 9 TO PR-REPLY-STATUSLEN
            EXIT.
 
+       PR-DATED-MODEL-MATCH.
+           IF PR-RESP-MODELLEN NOT = PR-MODELLEN + 9
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-RESP-MODEL(1:PR-MODELLEN) NOT =
+              PR-MODEL(1:PR-MODELLEN)
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-RESP-MODEL(PR-MODELLEN + 1:1) NOT = "-"
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM PR-IS-OPENROUTER-HOST
+           IF PR-OK NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           COMPUTE PR-N = PR-MODELLEN + 2
+           PERFORM VARYING PR-I FROM PR-N BY 1
+              UNTIL PR-I > PR-RESP-MODELLEN
+              MOVE PR-RESP-MODEL(PR-I:1) TO PR-CH
+              MOVE FUNCTION ORD(PR-CH) TO PR-ORD
+              SUBTRACT 1 FROM PR-ORD
+              IF PR-ORD < 48 OR PR-ORD > 57
+                 EXIT PARAGRAPH
+              END-IF
+           END-PERFORM
+           MOVE 1 TO PR-MATCH
+           EXIT.
+
+       PR-IS-OPENROUTER-HOST.
+           MOVE 0 TO PR-OK
+           MOVE PR-HOSTLEN TO PR-N
+           PERFORM UNTIL PR-N <= 0 OR
+              PR-HOST(PR-N:1) NOT = "."
+              SUBTRACT 1 FROM PR-N
+           END-PERFORM
+           IF PR-N < 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO PR-TMP
+           MOVE FUNCTION LOWER-CASE(PR-HOST(1:PR-N))
+             TO PR-TMP(1:PR-N)
+           IF PR-N = 13 AND PR-TMP(1:13) = "openrouter.ai"
+              MOVE 1 TO PR-OK
+           ELSE
+              IF PR-N > 13 AND
+                 PR-TMP(PR-N - 13:14) = ".openrouter.ai"
+                 MOVE 1 TO PR-OK
+              END-IF
+           END-IF
+           EXIT.
+
        PR-SET-BILLING.
            MOVE SPACES TO PR-BILL-REASON
            MOVE 0 TO PR-BILL-REASONLEN
+           IF PR-COST-INVALID = 1
+              MOVE "unknown" TO PR-BILL-STATUS
+              MOVE 7 TO PR-BILL-STATUSLEN
+              MOVE "malformed_or_negative_usage_cost"
+                TO PR-BILL-REASON
+              PERFORM PR-TRIM-BILL-REASON
+              EXIT PARAGRAPH
+           END-IF
            IF PR-COST-PRESENT = 1
               IF PR-COST-PICOS > 0
                  MOVE "settled" TO PR-BILL-STATUS
@@ -1928,7 +2059,19 @@
               IF PR-BILLINGLEN = 7 AND
                  PR-BILLING(1:7) = "metered"
                  IF PR-PROMPT-PRESENT NOT = 1 OR
-                    PR-COMPLETION-PRESENT NOT = 1
+                    PR-COMPLETION-PRESENT NOT = 1 OR
+                    PR-PROMPT < 0 OR PR-COMPLETION < 0 OR
+                    PR-CACHED-INVALID = 1 OR
+                    PR-REASONING-INVALID = 1
+                    MOVE "unknown" TO PR-BILL-STATUS
+                    MOVE 7 TO PR-BILL-STATUSLEN
+                    MOVE "unverified_zero_token_counts"
+                      TO PR-BILL-REASON
+                    PERFORM PR-TRIM-BILL-REASON
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-CACHED-PRESENT = 1 AND
+                    PR-CACHED > PR-PROMPT
                     MOVE "unknown" TO PR-BILL-STATUS
                     MOVE 7 TO PR-BILL-STATUSLEN
                     MOVE "unverified_zero_token_counts"
@@ -1942,6 +2085,18 @@
                     MOVE "verified_zero" TO PR-BILL-STATUS
                     MOVE 13 TO PR-BILL-STATUSLEN
                     MOVE "zero_tokens_zero_cost" TO PR-BILL-REASON
+                    PERFORM PR-TRIM-BILL-REASON
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-CACHED-PRESENT = 1 AND
+                    PR-CACHED = PR-PROMPT AND
+                    PR-COMPLETION = 0 AND
+                    (PR-REASONING-PRESENT NOT = 1 OR
+                     PR-REASONING = 0)
+                    MOVE "verified_zero" TO PR-BILL-STATUS
+                    MOVE 13 TO PR-BILL-STATUSLEN
+                    MOVE "verified_100pct_free_cache_hit"
+                      TO PR-BILL-REASON
                     PERFORM PR-TRIM-BILL-REASON
                     EXIT PARAGRAPH
                  END-IF
