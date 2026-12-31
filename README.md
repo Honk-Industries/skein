@@ -106,7 +106,9 @@ Full command sandboxing, web access, MCP servers, custom tools, and Claude Code 
 - [`DESIGN.md`](DESIGN.md) — normative guarantees, terminology, architecture, and goals.
 - [`docs/design/README.md`](docs/design/README.md) — design rationale, security, providers, costs, interface, evaluation, distribution, and performance.
 - [`docs/json.md`](docs/json.md) — versioned `-j` documents and error codes.
-- [`AGENTS.md`](AGENTS.md) — engineering rules, writing standards, verification commands, and release rules.
+- [`AGENTS.md`](AGENTS.md) — engineering rules, writing standards, verification commands, and authorization.
+- [`docs/writing.md`](docs/writing.md) — wording of requirements, and manual page conventions.
+- [`docs/releasing.md`](docs/releasing.md) — version numbers and the release procedure.
 - [`app/README.md`](app/README.md) — terminal application layout, tests, and known limitations.
 
 ## Development

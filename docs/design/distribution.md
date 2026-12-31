@@ -24,7 +24,7 @@ Public Apple Silicon distribution uses the `honk-industries/homebrew-tap` reposi
 brew install honk-industries/tap/skein
 ```
 
-`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited through `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. Skein follows [Semantic Versioning 2.0.0](https://semver.org/); [AGENTS.md](../../AGENTS.md#releases) declares the public interface and the increment rules.
+`Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited through `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. Skein follows [Semantic Versioning 2.0.0](https://semver.org/); [Releases](../releasing.md#versions) declares the public interface and the increment rules.
 
 `scripts/publish.sh --build DIR` verifies the commit and leaves its archive and
 `SHA256SUMS` in `DIR` without changing GitHub. `scripts/publish.sh --publish

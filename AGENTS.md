@@ -6,7 +6,7 @@ not establish exceptions.
 
 Imperative sentences in this document are instructions. Only uppercase MUST,
 MUST NOT, SHOULD, SHOULD NOT, and MAY have the meanings defined in BCP 14.
-Examples and the [Sources](#sources) section add no requirements.
+Examples add no requirements.
 
 Read AGENTS.md completely. Use bounded reads with explicit offsets and limits,
 continue until the entire file has been read, and verify that no portion was
@@ -15,16 +15,29 @@ omitted.
 Skein is a personal Unix application. Assume one user, one machine, and a
 functioning operating system.
 
-Read [DESIGN.md](DESIGN.md) before changing behavior. Its guarantees are
-binding. Its architecture describes preferences.
-
 | Document | Contents |
 | --- | --- |
 | [DESIGN.md](DESIGN.md) | Terms, guarantees, architecture, and goals |
 | [skein.1](skein.1) | User interface and command-line interface |
 | [docs/json.md](docs/json.md) | Machine-readable interfaces |
+| [docs/writing.md](docs/writing.md) | Wording of requirements, and manual page conventions |
+| [docs/releasing.md](docs/releasing.md) | Version numbers, the packaging dry run, and the release procedure |
 | [docs/installed.md](docs/installed.md) | README included in release archives; describes an installed release |
 | [docs/design/](docs/design/README.md) | Design history and rationale; not normative |
+
+The guarantees in DESIGN.md are binding. Its architecture describes preferences.
+The instructions in docs/writing.md and docs/releasing.md are as binding as the
+instructions in this document.
+
+Read the listed text before you start one of these activities.
+
+| Activity | Required reading |
+| --- | --- |
+| Change behavior | [DESIGN.md](DESIGN.md) |
+| Edit `skein.1` | [Manual pages](docs/writing.md#manual-pages) |
+| Add or reword a requirement in a normative specification, such as DESIGN.md or docs/json.md, or a rule in this document, docs/writing.md, or docs/releasing.md | [Requirements](docs/writing.md#requirements) |
+| Change packaging, the formula, or workspace manifests | [Packaging dry run](docs/releasing.md#packaging-dry-run) |
+| Change a version, start the release workflow, or build, publish, or resume a release | [docs/releasing.md](docs/releasing.md) |
 
 Give each requirement one authoritative definition. Link to it elsewhere instead
 of copying it.
@@ -66,7 +79,7 @@ Treat memory notes and session summaries as interpretations. Check consequential
 instructions against the owner's original request.
 
 Obtain the owner's approval before you change the meaning of a rule in this
-document.
+document, docs/writing.md, or docs/releasing.md.
 
 ## Workflow
 
@@ -190,7 +203,8 @@ attention to the following security boundaries and ownership areas.
 - `examples/` contains test-fixture programs, not public examples.
   `cargo build --examples` builds them, and they are never installed.
 - `scripts/` contains development and release tools.
-- `docs/` contains the machine contracts, the README included in release
+- `docs/` contains the machine contracts, the task-specific development
+  instructions (`writing.md` and `releasing.md`), the README included in release
   archives (`installed.md`), and the design history.
 - `art/` contains documentation screenshots and their source art.
 - `skein.1`, `_skein`, and `skein.bash` are the manual and shell completions.
@@ -311,7 +325,7 @@ their tests, and interface changes require the manual checks.
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and `python3 -B -W ignore -m unittest scripts/test_terminal.py` |
 | `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh scripts/measure.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
-| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the [packaging dry run](#packaging-dry-run) on committed changes |
+| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the [packaging dry run](docs/releasing.md#packaging-dry-run), `sh scripts/publish.sh --dry-run`, on committed changes |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 
@@ -342,16 +356,23 @@ python3 -B -W ignore -m unittest scripts/test_terminal.py
 python3 scripts/check_language.py
 ```
 
-| Script | Responsibility | Exit status |
-| --- | --- | --- |
-| `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `python3`, `mandoc`, and `tmux`. | `0` pass, non-zero on first failure |
-| `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
-| `scripts/release.py` | Owns workspace version checks, reproducible archive construction, archive naming, SHA-256 parsing, required archive files, formula data, and GitHub release metadata. | `0` pass, non-zero on failure |
-| `scripts/publish.sh` | Orchestrates publication by running the publication steps in order. | `0` pass, non-zero on failure |
-| `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
-| `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
-| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Not part of `check.sh`. Required as the baseline when optimizing the behavior it covers. | `0` when it completes, nonzero if it cannot run |
-| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory findings do not fail verification; if the script is invoked and cannot complete, that is a verification failure. | `0` when it completes, nonzero if it cannot run |
+The header of each script describes how to use it. Exit statuses follow the rules
+under [Implementation](#implementation).
+
+| Script | Purpose |
+| --- | --- |
+| `scripts/check.sh` | Runs the complete mandatory verification sequence. Requires `python3`, `mandoc`, and `tmux`. |
+| `scripts/check_deps.py` | Audits dependencies, their sources, and their licenses. |
+| `scripts/check_language.py` | Lists comments and test names worth rereading. |
+| `scripts/measure.sh` | Measures idle use, memory, typing overhead, and startup. Not part of `check.sh`. |
+| `scripts/publish.sh` | Runs the publication steps in order. |
+| `scripts/release.py` | Owns version checks, archives, checksums, formula data, and release metadata. |
+| `scripts/test_archive.py` | Tests a release archive in isolation. |
+| `scripts/test_terminal.py` | Tests both binaries in a real terminal. Requires `tmux`. |
+
+Findings of `scripts/check_language.py` are advisory and do not fail
+verification. If you run it and it cannot complete, treat that as a verification
+failure.
 
 Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
 `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit statuses.
@@ -367,11 +388,10 @@ termination, session isolation, and subscription billing of that transport.
 Documentation explains behavior. Manual pages describe the interface. Update
 documentation with behavior changes.
 
-Skein follows the principles of the [sources](#sources) without claiming formal
-compliance. It uses neither a restricted vocabulary nor fixed word counts. The
-rules for sentences, words, and structure apply to technical documentation,
-comments, and commit messages. Commit-specific conventions take precedence over
-general prose conventions in commit messages.
+The rules for sentences, words, and structure apply to technical documentation,
+comments, and commit messages. They set neither a restricted vocabulary nor
+fixed word counts. Commit-specific conventions take precedence over general prose
+conventions in commit messages.
 
 Preserve qualifications and uncertainty in all text, in particular about
 outcomes and charges. Preserve intentional humor and the voices of Gossamer,
@@ -380,10 +400,7 @@ Frank, and Wayne in all text. Avoid personification elsewhere.
 Interface text, such as labels and prompts, is not technical documentation,
 comments, or commit messages for the general rules in this section. It can use
 contractions, humor, and sentence fragments. The rules against slang, invented
-terminology, and ambiguous references still apply to interface text. The
-Documentation Project avoids contractions and humor. ASD-STE100 principles apply
-to technical documentation, comments, and commit messages, not to interface
-text.
+terminology, and ambiguous references still apply to interface text.
 
 ### Sentences
 
@@ -431,36 +448,6 @@ text.
   condition, and then state the risk.
 - Wrap paragraphs for source review.
 
-### Requirements
-
-Use IETF BCP 14 (RFC 2119 and RFC 8174) in normative specifications throughout
-the repository, including the guarantees in DESIGN.md and the JSON interface.
-
-| Word | Meaning |
-| --- | --- |
-| MUST, MUST NOT | An absolute requirement or prohibition. |
-| SHOULD, SHOULD NOT | A requirement or prohibition to which a justified exception is possible. Understand the consequences before making an exception. |
-| MAY | A permitted choice. |
-
-- Reserve the uppercase words for these meanings. Use them sparingly and
-  consistently.
-- State the scope, the binding parts, and the BCP 14 words in each normative
-  document. Explain that only uppercase forms carry the defined meanings.
-- Use a BCP 14 word only to require behavior or to limit harm, not to impose a
-  method that the result does not need.
-- State each requirement once and make it verifiable.
-- Separate requirements, recommendations, and explanations. Do not put a
-  requirement in a note, an example, or a footnote.
-- Use "can" for a possibility. Do not write "may not", which can mean either a
-  prohibition or a possibility.
-- Where the effect on security is not obvious, state what happens when a
-  requirement is not met.
-- Use ordinary technical English in explanations, examples, comments, manual
-  pages, and historical notes unless quoting a requirement.
-
-BCP 14 takes precedence over other drafting conventions for requirement
-terminology and levels.
-
 ### Messages, prompts, and structured data
 
 - A diagnostic identifies the failed operation, gives the cause when known, and
@@ -468,35 +455,6 @@ terminology and levels.
 - Use structured data for machine interfaces. Keep machine-readable fields
   independent of display text.
 - Review model-facing prompt changes separately.
-
-## Manual pages
-
-`skein.1` uses mdoc(7).
-
-- Use semantic macros for commands, options, arguments, and paths.
-- Keep the synopsis, descriptions, and examples consistent with the accepted
-  command line.
-- Describe defaults, side effects, and failure conditions where users need them.
-- Keep the standard sections in this order, and omit those that do not apply:
-  NAME, SYNOPSIS, DESCRIPTION, ENVIRONMENT, EXIT STATUS, EXAMPLES,
-  COMPATIBILITY, SEE ALSO, STANDARDS, HISTORY, BUGS, AUTHORS. Place other
-  sections, such as FILES, SETTINGS, and CAVEATS, where `mandoc -T lint` accepts
-  them.
-- List options in alphabetical order.
-- Mark complete literal commands and quoted literal strings with `.Ql`. Outside
-  a complete literal command, use the semantic macros for individual commands,
-  options, arguments, and paths. Do not style the parts of a literal command
-  with other macros.
-- Format each example as an item of a `.Bl -tag -width 0n` list with the heading
-  `.It Sy Example N\&: Title`.
-- Set the `-width` of any other list to its longest item, or to `indent` if that
-  item is too long to read well.
-- Do not put spaces around the `|` between alternatives in the synopsis.
-- Use `.Cm` for characters that modify a command, such as `,`, `@`, or `=`.
-- Quote ordinary nonliteral text with `.Dq`, and use `.Sq` for a quotation
-  inside a quotation.
-- Put an argument in angle brackets with `.Aq` when it adjoins text in a similar
-  style.
 
 ## Commit messages
 
@@ -537,105 +495,16 @@ Separate the body from the subject with a blank line, and wrap it at 72 columns.
 
 ## Releases
 
-Versions follow Semantic Versioning 2.0.0. The public interface consists of the
-following.
+[docs/releasing.md](docs/releasing.md) defines version numbers and the release
+procedure. [Authorization](#authorization) lists the release activities that need
+the owner's approval.
 
-- The command line.
-- The JSON documents in [docs/json.md](docs/json.md).
-- The settings and role files in `~/.config/skein`.
-- The thread journals and retained records in `~/.local/state/skein`.
-- The archive layout.
-
-Human-readable display text and the separate document version fields in
-`docs/json.md` follow their own rules.
-
-- Increment MAJOR for a backward-incompatible change to the public interface.
-- Increment MINOR for backward-compatible functionality or a deprecation.
-- Increment PATCH for backward-compatible fixes only.
-- Reset lower components to zero when a higher component increases.
-- Choose the increment from the most significant change since the previous
-  release.
-- While the major version is zero, increment MINOR for incompatible changes or
-  new functionality and PATCH for backward-compatible fixes. The public
-  interface is not stable until version 1.0.0.
 - Never modify a released version. Any change after publication requires a new
   version.
-- Use normal `X.Y.Z` versions with non-negative integers and no leading zeroes.
-  The release script accepts only normal versions, not pre-release identifiers
-  or build metadata.
-
-### Packaging dry run
-
-`sh scripts/publish.sh --dry-run` verifies a commit, builds its archive twice,
-tests the archive, and prints the formula. It does not change GitHub or the tap.
-It requires a clean checkout of a branch named `main`. For a task branch, run it
-in a separate clone. Replace `TASK` with the branch and `DIR` with a new
-directory outside the repository.
-
-```sh
-git clone --quiet --branch TASK . DIR
-git -C DIR checkout --quiet -B main
-(cd DIR && sh scripts/publish.sh --dry-run)
-```
-
-### Procedure
-
-1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
-   `Cargo.lock`. All three packages inherit `[workspace.package].version`. The
-   tag is `vX.Y.Z`.
-2. Push the commit to `main` and start the workflow `release` with its full
-   hash, the release notes, and `publish=true` for publication. Omit
-   `publish=true` to verify and build without publishing. The commit must be on
-   `main`. Later commits on `main` do not affect the release. The workflow
-   verifies the commit, builds it twice, tests the archive, and stores it.
-3. If the runner uses an older macOS version than the current one, run
-   `sh scripts/check.sh` on the current version before the approval.
-4. **Publication requires owner approval.** The owner inspects the commit, the
-   checksum, and the formula, and approves the environment `release`. The
-   workflow publishes the stored archive, updates the public tap, and tests an
-   installation.
-5. Upgrade the host installation only with the owner's approval. It refreshes
-   only the tap, then runs `brew upgrade` and `brew test` with
-   `HOMEBREW_NO_AUTO_UPDATE=1`.
-
-Use `sh scripts/publish.sh --build DIR` to verify a commit and leave its
-archive in `DIR`, and `sh scripts/publish.sh --publish DIR --notes TEXT` only
-for an archive that `--build` verified for the same commit. The publish step
-does not verify or build again. If the commit changes, restart verification.
-Resume interrupted publication only if existing tags point to the same commit
-and the published assets match the rebuilt archive and its SHA-256 checksum.
-
-Keep `honk-industries/homebrew-tap` public. Only the owner, or a release
-workflow explicitly approved by the owner, may write to the tap. Retain
-standalone archives. Preserve repository visibility, `~/.config/skein`, and
-`~/.local/state/skein`.
-
-## Sources
-
-Skein adapted these conventions from the sources below. The rules in this
-repository replace the listed sources for work on Skein. Reading the sources is
-not required.
-
-| Source | Edition | Used for |
-| --- | --- | --- |
-| [style(9)](https://man.freebsd.org/cgi/man.cgi?query=style&sektion=9&manpath=FreeBSD+15.0-RELEASE) | FreeBSD 15.0, July 28, 2025 | Code, comments, and usage messages |
-| [FreeBSD Developers' Handbook, chapter 5](https://docs.freebsd.org/en/books/developers-handbook/policies/) | June 18, 2026 | Files that need approval |
-| [FreeBSD Documentation Project Primer, chapters 11 and 12](https://docs.freebsd.org/en/books/fdp-primer/writing-style/) | November 15, 2026 | Writing and manual pages |
-| [style.mdoc(5)](https://man.freebsd.org/cgi/man.cgi?query=style.mdoc&sektion=5) | December 21, 2024 | Manual pages |
-| [FreeBSD Committer's Guide, sections 8 and 10](https://docs.freebsd.org/en/articles/committers-guide/) | Read on December 30, 2026 | Review and commit messages |
-| ISO/IEC Directives, Part 2 | Ninth edition, 2021 | Requirements and structure |
-| ASD-STE100, Simplified Technical English | Issue 9, January 15, 2025 | Sentences and words |
-| BCP 14: [RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174) | 1997 and 2017 | Requirement levels |
-| [Semantic Versioning](https://semver.org/) | 2.0.0 | Releases |
-
-Skein differs from its sources in these points.
-
-- `rustfmt.toml` sets a line width of 100 characters and four spaces of
-  indentation for Rust. style(9) prefers 80 characters and tabs.
-- Skein expresses requirements with BCP 14 words. ISO/IEC uses "shall", and the
-  Documentation Project advises against "should".
-- Skein wraps paragraphs. The Documentation Project puts one sentence on each
-  line.
-- Skein has no limits on sentence length or paragraph length. ASD-STE100 does.
-- Skein requires review for the changes named in its review rules. The
-  Committer's Guide recommends it for all non-trivial changes.
+- **Publication requires owner approval.** The owner inspects the commit, the
+  checksum, and the formula, and approves the environment `release`.
+- Keep `honk-industries/homebrew-tap` public. Only the owner, or a release
+  workflow explicitly approved by the owner, may write to the tap.
+- Retain standalone archives.
+- Preserve repository visibility, `~/.config/skein`, and
+  `~/.local/state/skein`.
