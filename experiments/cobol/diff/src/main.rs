@@ -308,6 +308,329 @@ fn run_exec_like(view: &View, raw_args: &str, limit_ms: u64) -> (ToolResult, Opt
     )
 }
 
+fn rp_path_covered(candidate: &str, dir: &str) -> bool {
+    if candidate == dir {
+        return true;
+    }
+    if dir == "/" {
+        return candidate.starts_with('/');
+    }
+    candidate.len() > dir.len()
+        && candidate.starts_with(dir)
+        && candidate.as_bytes()[dir.len()] == b'/'
+}
+
+fn rp_resolve_view(
+    view: &skein::config::ViewConfig,
+    here: &Path,
+) -> Result<(Vec<String>, Vec<String>, u64, usize), String> {
+    let mut reads = Vec::new();
+    for raw in &view.read {
+        if raw == "." {
+            let real = std::fs::canonicalize(here)
+                .map_err(|e| format!("directory {:?}: {}", here, e))?;
+            reads.push(real.to_string_lossy().into_owned());
+        } else {
+            if !raw.starts_with('/') {
+                return Err("view.read must contain at least one absolute path".into());
+            }
+            let real = std::fs::canonicalize(raw)
+                .map_err(|e| format!("view directory {:?}: {}", raw, e))?;
+            if !real.is_dir() {
+                return Err(format!("view directory {:?} is not a directory", raw));
+            }
+            reads.push(real.to_string_lossy().into_owned());
+        }
+    }
+    if reads.is_empty() {
+        return Err("view.read must contain at least one absolute path".into());
+    }
+    let mut writes = Vec::new();
+    for raw in &view.write {
+        let real_str = if raw == "." {
+            let real = std::fs::canonicalize(here)
+                .map_err(|e| format!("directory {:?}: {}", here, e))?;
+            real.to_string_lossy().into_owned()
+        } else {
+            if !raw.starts_with('/') {
+                return Err(format!(
+                    "view.write contains {:?}, which is not inside a directory listed in view.read",
+                    raw
+                ));
+            }
+            let real = std::fs::canonicalize(raw)
+                .map_err(|e| format!("view directory {:?}: {}", raw, e))?;
+            if !real.is_dir() {
+                return Err(format!("view directory {:?} is not a directory", raw));
+            }
+            real.to_string_lossy().into_owned()
+        };
+        if !reads.iter().any(|r| rp_path_covered(&real_str, r)) {
+            return Err(format!(
+                "view.write contains {:?}, which is not inside a directory listed in view.read",
+                raw
+            ));
+        }
+        writes.push(real_str);
+    }
+    if !(1..=600).contains(&view.timeout_seconds) {
+        return Err(format!(
+            "view.timeout_seconds out of bounds (1..=600): {}",
+            view.timeout_seconds
+        ));
+    }
+    if !(256..=262_144).contains(&view.max_output_bytes) {
+        return Err(format!(
+            "view.max_output_bytes out of bounds (256..=262144): {}",
+            view.max_output_bytes
+        ));
+    }
+    Ok((reads, writes, view.timeout_seconds, view.max_output_bytes))
+}
+
+fn rp_try(
+    spec: &serde_json::Value,
+) -> Result<(serde_json::Value, Option<String>, u32, u32, u64), String> {
+    let config = std::path::PathBuf::from(
+        spec.get("config").and_then(|v| v.as_str()).unwrap_or(""),
+    );
+    let here = std::path::PathBuf::from(
+        spec.get("here").and_then(|v| v.as_str()).unwrap_or(""),
+    );
+    let role_name = spec
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let lead_input = spec
+        .get("lead_role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let lead_name = if lead_input.is_empty() {
+        role_name.clone()
+    } else {
+        lead_input.to_string()
+    };
+    let same = role_name == lead_name;
+    let route_name = spec
+        .get("route_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let billing = spec
+        .get("billing")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let by_user = spec
+        .get("by_user")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let route_explicit = spec
+        .get("route_explicit")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let changes = spec
+        .get("changes")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let requests = spec
+        .get("requests")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as u32;
+    let tool_calls_job = spec
+        .get("tool_calls")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
+    let seconds = spec
+        .get("seconds")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    let job_system = spec
+        .get("system")
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+    let lead = skein::role::open(&config, &lead_name, &here)?;
+    let spec_owned = if same {
+        None
+    } else {
+        Some(skein::role::open(&config, &role_name, &here)?)
+    };
+    let spec_role = spec_owned.as_ref().unwrap_or(&lead);
+    if !same {
+        if !by_user {
+            if !lead.auto_delegate {
+                return Err(
+                    "role_selection_disabled: automatic specialist role selection is disabled for this role"
+                        .into(),
+                );
+            }
+            if !lead.delegate_roles.iter().any(|r| r == &role_name) {
+                return Err(format!(
+                    "role_not_allowed: role {:?} is not allowed for delegation by role {:?}",
+                    role_name, lead_name
+                ));
+            }
+        }
+        if spec_role.from == skein::role::From::Project
+            && !skein::role::is_project_role_opted_in(
+                &lead.allow_project_roles,
+                &role_name,
+                &here,
+            )
+        {
+            return Err(format!(
+                "project_role_not_opted_in: project role {:?} requires explicit user opt-in in allow_project_roles",
+                role_name
+            ));
+        }
+    }
+    if !same && !spec_role.routes.iter().any(|r| r == &route_name) {
+        return Err(format!(
+            "route {:?} is not authorized by role {:?}",
+            route_name, role_name
+        ));
+    }
+    if !lead.routes.iter().any(|r| r == &route_name) {
+        return Err(format!(
+            "route {:?} is not authorized by lead role {:?}",
+            route_name, lead_name
+        ));
+    }
+    if !route_explicit {
+        let allowed = match lead.parts().3 {
+            Some(list) => list.iter().any(|r| r == &route_name),
+            None => {
+                billing == "local" || lead.default_route() == Some(route_name.as_str())
+            }
+        };
+        if !allowed {
+            return Err(format!(
+                "route {:?} is not authorized for subagents by lead role {:?}",
+                route_name, lead_name
+            ));
+        }
+    }
+    let (role_view, role_limits, _, _) = spec_role.parts();
+    let (lead_view, lead_limits, _, _) = lead.parts();
+    let view_json = match role_view {
+        None => {
+            if changes {
+                if !same {
+                    return Err(
+                        "specialist role shares no writable directories with the lead".into(),
+                    );
+                }
+                return Err(
+                    "view.write is empty: changes require at least one writable directory".into(),
+                );
+            }
+            serde_json::Value::Null
+        }
+        Some(rv) => {
+            let (r_reads, r_writes, r_timeout, r_maxout) = rp_resolve_view(rv, &here)?;
+            if changes && r_writes.is_empty() {
+                if !same {
+                    return Err(
+                        "specialist role shares no writable directories with the lead".into(),
+                    );
+                }
+                return Err(
+                    "view.write is empty: changes require at least one writable directory".into(),
+                );
+            }
+            if same {
+                let writes = if changes { r_writes.clone() } else { Vec::new() };
+                json!({
+                    "read": r_reads,
+                    "write": writes,
+                    "timeout_seconds": r_timeout,
+                    "max_output_bytes": r_maxout,
+                })
+            } else {
+                let (l_reads, l_writes, l_timeout, l_maxout) = match lead_view {
+                    Some(lv) => {
+                        let (lr, lw, lt, lm) = rp_resolve_view(lv, &here)?;
+                        (lr, lw, Some(lt), Some(lm))
+                    }
+                    None => (Vec::new(), Vec::new(), None, None),
+                };
+                let reads = skein::role::intersect_canonical_paths(&l_reads, &r_reads);
+                if reads.is_empty() {
+                    return Err(
+                        "specialist role shares no readable directories with the lead".into(),
+                    );
+                }
+                let writes = if changes {
+                    let w = skein::role::intersect_canonical_paths(&l_writes, &r_writes);
+                    if w.is_empty() {
+                        return Err(
+                            "specialist role shares no writable directories with the lead".into(),
+                        );
+                    }
+                    w
+                } else {
+                    Vec::new()
+                };
+                let timeout = l_timeout.map_or(r_timeout, |lt| r_timeout.min(lt));
+                let maxout = l_maxout.map_or(r_maxout, |lm| r_maxout.min(lm));
+                json!({
+                    "read": reads,
+                    "write": writes,
+                    "timeout_seconds": timeout,
+                    "max_output_bytes": maxout,
+                })
+            }
+        }
+    };
+    let system = match job_system {
+        Some(s) => Some(s),
+        None => spec_role
+            .system_prompt
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    };
+    let max_requests = requests
+        .min(role_limits.max_requests)
+        .min(lead_limits.max_requests);
+    let mut max_tool_calls = role_limits.max_tool_calls.min(lead_limits.max_tool_calls);
+    if let Some(tc) = tool_calls_job {
+        max_tool_calls = max_tool_calls.min(tc);
+    }
+    let max_wall_seconds = seconds
+        .min(role_limits.max_wall_seconds)
+        .min(lead_limits.max_wall_seconds);
+    Ok((view_json, system, max_requests, max_tool_calls, max_wall_seconds))
+}
+
+fn role_policy(spec: &serde_json::Value) -> serde_json::Value {
+    match rp_try(spec) {
+        Ok((view, system, requests, tool_calls, wall)) => json!({
+            "ok": true,
+            "view": view,
+            "system": system,
+            "limits": {
+                "max_requests": requests,
+                "max_tool_calls": tool_calls,
+                "max_wall_seconds": wall,
+            },
+            "error": null,
+        }),
+        Err(e) => json!({
+            "ok": false,
+            "view": null,
+            "system": null,
+            "limits": {
+                "max_requests": 0,
+                "max_tool_calls": 0,
+                "max_wall_seconds": 0,
+            },
+            "error": e,
+        }),
+    }
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -762,6 +1085,11 @@ fn main() {
                 .unwrap_or(serde_json::Value::Array(vec![]));
             let body = skein::provider::request_body(&params, "messages", messages).unwrap();
             std::io::stdout().write_all(&body).unwrap();
+        }
+        Some("role-policy") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let spec: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            println!("{}", role_policy(&spec));
         }
         Some("config-parse") => {
             let raw = std::fs::read_to_string(&args[2]).unwrap();
