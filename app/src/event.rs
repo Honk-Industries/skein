@@ -287,6 +287,8 @@ pub enum Act {
         who: String,
         route: String,
         effort: Option<String>,
+        /// The exact confirmations the user gave for this change, if any.
+        consent: Option<Box<RouteConsent>>,
     },
     /// Set the role of the next new thread. `persist`: store in `new.role` across restarts before
     /// the thread starts (`false` keeps quick Shift-Tab cycling within this run of Skein).
@@ -356,6 +358,25 @@ pub enum Act {
     Remove {
         who: String,
     },
+}
+
+/// Confirmations for an existing thread's route change.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RouteConsent {
+    /// The provider confirmed for this exact change.
+    pub provider: Option<String>,
+    /// Whether metered spending was confirmed for this exact change.
+    pub accept_metered: bool,
+}
+
+impl RouteConsent {
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.provider.is_none() && !self.accept_metered
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -977,9 +998,8 @@ pub trait World {
         self.need_routes(who)?;
         Ok(Default::default())
     }
-    /// Allow a role to use a model, specified as a route name or `model@provider`, with an
-    /// optional tier.
-    fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<(), String> {
+    /// Add a route for `model@provider` with an optional tier, and return its route name.
+    fn allow(&mut self, _role: &str, _model: &str, _tier: Option<&str>) -> Result<String, String> {
         Err("This is not supported here.".into())
     }
     /// All models at OpenRouter with their prices, from the public list.

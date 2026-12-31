@@ -2237,6 +2237,7 @@ mod tests {
             route: "mock".into(),
             reach: String::new(),
             blind: false,
+            files: crate::event::Files::Read,
             lead,
             timed,
         }

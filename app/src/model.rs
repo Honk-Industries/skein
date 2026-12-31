@@ -5,8 +5,8 @@ use crate::cited::Evidence;
 use crate::context::Context;
 pub use crate::event::Ms;
 use crate::event::{
-    Act, Ask, Cost, DiffersKind, Ev, Event, How, Kind, PerformedAct, ReasoningKind, Sent, Used,
-    World,
+    Act, Ask, Cost, DiffersKind, Ev, Event, Files, How, Kind, PerformedAct, ReasoningKind, Sent,
+    Used, World,
 };
 use std::collections::HashMap;
 
@@ -1083,6 +1083,7 @@ mod tests {
                 route: "mock".into(),
                 reach: String::new(),
                 blind: false,
+                files: crate::event::Files::Read,
                 lead: who.contains('/'),
                 timed: true,
             },

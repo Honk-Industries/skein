@@ -97,7 +97,9 @@ impl World for Skein {
                     who,
                 )
             }
-            Act::Route { who, route, effort } if who.is_empty() => {
+            Act::Route {
+                who, route, effort, ..
+            } if who.is_empty() => {
                 let first = self
                     .new_thread_models
                     .iter()
@@ -162,18 +164,22 @@ impl World for Skein {
                     .map(|_| who.clone()),
                 who,
             ),
-            Act::Route { who, route, effort } => {
-                let provider = self
-                    .routes
-                    .1
-                    .iter()
-                    .chain(self.new_thread_models.iter().flatten())
-                    .find(|c| c.name == *route)
-                    .and_then(|c| c.new_provider.clone());
-                let provider_args = provider.iter().flat_map(|p| ["--provider", p]);
+            Act::Route {
+                who,
+                route,
+                effort,
+                consent,
+            } => {
+                // Only the exact provider and metered-spending consent carried from the
+                // application's confirmation is passed. Otherwise the CLI refuses and explains
+                // what must be confirmed.
+                let consent = consent.as_deref().cloned().unwrap_or_default();
+                let provider_args = consent.provider.iter().flat_map(|p| ["--provider", p]);
+                let metered = consent.accept_metered.then_some("--accept-metered");
                 let effort = effort.iter().flat_map(|e| ["-e", e]);
-                let args: Vec<_> = ["model", "--accept-metered"]
+                let args: Vec<_> = ["model"]
                     .into_iter()
+                    .chain(metered)
                     .chain(provider_args)
                     .chain(effort)
                     .chain([who.as_str(), route])
@@ -750,7 +756,7 @@ impl World for Skein {
         let all = ask_in(folder, &self.program, &["role", "-j", name])?;
         let document = all
             .first()
-            .filter(|v| v["skein_role"] == 3)
+            .filter(|v| v["skein_role"] == 4)
             .ok_or(OTHER_VERSION)?;
         let some = |v: &Value| {
             v.as_str()
@@ -832,7 +838,7 @@ impl World for Skein {
         let all = ask_in(folder, &self.program, &["set", "-j", who])?;
         let document = all
             .first()
-            .filter(|v| v["skein_set"] == 1)
+            .filter(|v| v["skein_set"] == 2)
             .ok_or(OTHER_VERSION)?;
         let fields = document["fields"].as_array().ok_or(OTHER_VERSION)?;
         let mut values = std::collections::BTreeMap::new();
@@ -861,7 +867,7 @@ impl World for Skein {
         let all = ask_in(None, &self.program, &args)?;
         let document = all
             .first()
-            .filter(|v| v["skein_set_preview"] == 1)
+            .filter(|v| v["skein_set_preview"] == 2)
             .ok_or(OTHER_VERSION)?;
         let list = |key: &str| -> Result<Vec<String>, String> {
             document[key]
@@ -888,13 +894,11 @@ impl World for Skein {
         name: &str,
         folder: Option<&str>,
         changes: &[String],
-        prune: bool,
+        _prune: bool,
     ) -> Result<RolePreview, String> {
-        let prune = prune.then_some("--prune");
         let changes = changes.iter().flat_map(|c| ["-s", c.as_str()]);
         let args: Vec<&str> = ["role", "--preview", "-j"]
             .into_iter()
-            .chain(prune)
             .chain(changes)
             .chain([name])
             .collect();
@@ -927,14 +931,12 @@ impl World for Skein {
         folder: Option<&str>,
         like: Option<&str>,
         changes: &[String],
-        prune: bool,
+        _prune: bool,
     ) -> Result<(), String> {
-        let prune = prune.then_some("--prune");
         let like = like.iter().flat_map(|l| ["-r", l]);
         let changes = changes.iter().flat_map(|c| ["-s", c.as_str()]);
-        let args: Vec<&str> = ["role"]
+        let args: Vec<&str> = ["role", "--accept-permissions"]
             .into_iter()
-            .chain(prune)
             .chain(like)
             .chain(changes)
             .chain([name])
@@ -959,7 +961,7 @@ impl World for Skein {
     fn load_model_menu(&mut self, who: &str) -> Result<(Vec<Choice>, String), String> {
         let role = self.role.as_deref().filter(|_| who.is_empty());
         let pinned = self.pinned.as_deref().filter(|_| who.is_empty());
-        let (all, granting_role) = models(&self.program, "-aj", who, role, pinned)?;
+        let (all, role_name) = models(&self.program, "-j", who, role, pinned)?;
         let (allowed, disallowed): (Vec<Choice>, Vec<Choice>) =
             all.into_iter().partition(|c| c.add.is_none());
         if who.is_empty() {
@@ -967,23 +969,32 @@ impl World for Skein {
         } else {
             self.routes = (who.to_string(), allowed);
         }
-        Ok((disallowed, granting_role))
+        Ok((disallowed, role_name))
     }
 
-    fn allow(&mut self, _role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
+    fn allow(&mut self, _role: &str, model: &str, tier: Option<&str>) -> Result<String, String> {
         let tier_arguments = tier.iter().flat_map(|t| ["-t", t]);
         let args: Vec<&str> = ["add"].into_iter().chain(tier_arguments).collect();
+        let added = |out: String| -> Result<String, String> {
+            let first = out.lines().next().unwrap_or_default();
+            let name = first
+                .split_once(": ")
+                .map(|(name, _)| name.trim())
+                .filter(|name| !name.is_empty())
+                .ok_or_else(|| format!("skein add did not name the created route: {first:?}"))?;
+            Ok(name.to_string())
+        };
         let first = self.run_with_input(&[args.as_slice(), &[model]].concat(), "");
         if !first.as_ref().is_err_and(|f| f.is("route_exists")) {
-            return first.map(|_| ()).map_err(String::from);
+            return first.map_err(String::from).and_then(added);
         }
         // A route for this model already exists with a different provider or tier, so the name of
         // the new one includes the provider.
         let (what, whom) = model.split_once('@').unwrap_or((model, "any"));
         let name = route_name(what, whom, tier);
         self.run_with_input(&[args.as_slice(), &["-n", &name, model]].concat(), "")
-            .map(|_| ())
             .map_err(String::from)
+            .and_then(added)
     }
 
     fn catalogue(&self) -> Result<Vec<(String, String)>, String> {
@@ -1369,7 +1380,7 @@ impl World for Skein {
             .unwrap_or_default();
         let mut attached: HashMap<String, Vec<String>> = HashMap::new();
         if let Ok(role_all) = ask(&self.program, &["role", "-j"]) {
-            if let Some(role_doc) = role_all.first().filter(|v| v["skein_role"] == 1) {
+            if let Some(role_doc) = role_all.first().filter(|v| v["skein_role"] == 2) {
                 if let Some(roles) = role_doc["roles"].as_array() {
                     for role in roles {
                         let Some(name) = role["name"].as_str() else {
@@ -1521,15 +1532,23 @@ fn overlay_thread_page(
     values: &std::collections::BTreeMap<String, String>,
 ) {
     const KEYS: &[&str] = &[
-        "default",
+        "model",
         "files",
+        "also_read",
         "web",
         "search",
+        "clarify",
         "subagents",
+        "prompts",
         "mcp",
+        "tools",
         "requests",
         "commands",
-        "minutes",
+        "seconds",
+        "command_seconds",
+        "output_bytes",
+        "subagent_requests",
+        "searches",
         "concurrency",
         "warn",
         "stop",
@@ -1565,7 +1584,7 @@ fn overlay_thread_page(
     let folder = values.get("folder").cloned().unwrap_or_default();
     for setting in &mut page.settings {
         match setting.key.as_str() {
-            "default" => {
+            "model" => {
                 if let Some(model) = values.get("model") {
                     setting.current_value = model.clone();
                     mark(setting, model);
@@ -1575,7 +1594,7 @@ fn overlay_thread_page(
                 let writes = list("writes");
                 let reads = list("reads");
                 let on = if writes.contains(&folder) {
-                    "change"
+                    "edit"
                 } else if reads.contains(&folder) {
                     "read"
                 } else {
@@ -1663,20 +1682,64 @@ fn overlay_thread_page(
                     mark(setting, n);
                 }
             }
-            "minutes" => {
-                if let Some(seconds) = values.get("seconds").and_then(|v| v.parse::<u64>().ok()) {
-                    setting.current_value = if seconds % 60 == 0 {
-                        format!("{} minutes", seconds / 60)
+            "seconds" => {
+                if let Some(seconds) = values.get("seconds") {
+                    setting.current_value = format!("{seconds} seconds");
+                    mark(setting, seconds);
+                }
+            }
+            "command_seconds" => {
+                if let Some(seconds) = values.get("command_seconds") {
+                    setting.current_value = format!("{seconds} seconds");
+                    mark(setting, seconds);
+                }
+            }
+            "output_bytes" => {
+                if let Some(bytes) = values.get("output_bytes") {
+                    setting.current_value = format!("{bytes} bytes");
+                    mark(setting, bytes);
+                }
+            }
+            "subagent_requests" => {
+                if let Some(n) = values.get("subagent_requests") {
+                    setting.current_value = format!("{n} requests");
+                    mark(setting, n);
+                }
+            }
+            "searches" => {
+                if let Some(n) = values.get("searches") {
+                    setting.current_value = format!("{n} searches");
+                    mark(setting, n);
+                }
+            }
+            "prompts" => {
+                let prompts = list("prompts");
+                setting.current_value = if prompts.is_empty() {
+                    "none".into()
+                } else {
+                    prompts.join(", ")
+                };
+                for choice in &mut setting.choices {
+                    choice.on = if prompts.is_empty() {
+                        choice.value == "none"
                     } else {
-                        format!("{seconds} seconds")
+                        prompts.contains(&choice.value)
                     };
-                    for choice in &mut setting.choices {
-                        choice.on = choice
-                            .value
-                            .parse::<u64>()
-                            .ok()
-                            .is_some_and(|m| m * 60 == seconds);
-                    }
+                }
+            }
+            "tools" => {
+                let tools = list("tools");
+                setting.current_value = if tools.is_empty() {
+                    "none".into()
+                } else {
+                    tools.join(", ")
+                };
+                for choice in &mut setting.choices {
+                    choice.on = if tools.is_empty() {
+                        choice.value == "none"
+                    } else {
+                        tools.contains(&choice.value)
+                    };
                 }
             }
             "concurrency" => {
@@ -1704,7 +1767,7 @@ fn role_preview(
     let all = ask_in(folder, program, args).map_err(String::from)?;
     let document = all
         .first()
-        .filter(|v| v["skein_role_preview"] == 1)
+        .filter(|v| v["skein_role_preview"] == 2)
         .ok_or(OTHER_VERSION)?;
     let list = |key: &str| -> Result<Vec<String>, String> {
         let items = document[key].as_array().ok_or(OTHER_VERSION)?;
@@ -1748,12 +1811,12 @@ mod tests {
                     choices: vec![
                         choice("none", false),
                         choice("read", true),
-                        choice("change", false),
+                        choice("edit", false),
                     ],
                     ..Setting::default()
                 },
                 Setting {
-                    key: "default".into(),
+                    key: "model".into(),
                     current_value: "mock".into(),
                     choices: vec![choice("mock", true), choice("neon", false)],
                     ..Setting::default()
@@ -1795,8 +1858,8 @@ mod tests {
         assert!(page.thread);
         assert!(page.settings.iter().all(|s| s.key != "effort"));
         let files = page.settings.iter().find(|s| s.key == "files").unwrap();
-        assert!(files.choices.iter().any(|c| c.value == "change" && c.on));
-        let model = page.settings.iter().find(|s| s.key == "default").unwrap();
+        assert!(files.choices.iter().any(|c| c.value == "edit" && c.on));
+        let model = page.settings.iter().find(|s| s.key == "model").unwrap();
         assert_eq!(model.current_value, "neon");
         assert!(model.choices.iter().any(|c| c.value == "neon" && c.on));
         let requests = page.settings.iter().find(|s| s.key == "requests").unwrap();

@@ -2,7 +2,7 @@
 //! made through `skein`, so the same names can be used in the shell.
 
 use super::*;
-use crate::event::{Readiness, RoleFile};
+use crate::event::{Readiness, RoleFile, RouteConsent};
 use crate::menu::{Item, Menu, MenuKind};
 
 /// The entries that open the list of all models, and that create a new role.
@@ -249,7 +249,6 @@ impl App {
                 self.show_progress(&format!(
                     "Requesting the providers of {model} from OpenRouter…"
                 ));
-                let role = self.granting_role.clone();
                 let model_accent = crate::colors::resolve_model_accent(model);
                 let one = |(tag, about): (String, String)| {
                     Item {
@@ -260,7 +259,7 @@ impl App {
                     )],
                     levels: ["default", "flex", "priority"].map(String::from).to_vec(),
                     needs_consent: Some(format!(
-                        "Role {role} can then send the contents of its threads to {tag}, and you pay per request: {about}."
+                        "This adds a metered route that sends requests to {tag} at openrouter.ai, and you pay per request: {about}."
                     )),
                     accent: model_accent,
                     ..item(&tag)
@@ -438,6 +437,7 @@ impl App {
                 who,
                 route: String::new(),
                 effort: None,
+                consent: None,
             }),
             MenuKind::Effort => self.world.refuses(&Act::Effort {
                 who,
@@ -476,10 +476,13 @@ impl App {
         };
         let mut all: Vec<(_, Choice)> = all.into_iter().map(|c| (sort_rank(&c), c)).collect();
         all.sort_by_key(|x| x.0);
-        let role = match self.model_of() {
-            Some(a) => self.world.role_of(&a.who).unwrap_or_default(),
-            None => self.world.role().unwrap_or(PLAIN.into()),
-        };
+        let who = self.model_of().map_or(String::new(), |a| a.who.clone());
+        let old_metered = self
+            .world
+            .routes(&who)
+            .iter()
+            .find(|c| c.current || c.selected)
+            .is_some_and(|c| c.metered);
         let one = |((group, _), c): ((usize, Option<usize>), Choice)| {
             let mut levels = c.levels;
             // The model does not support the pinned effort. The pin is removed so the model can
@@ -537,13 +540,20 @@ impl App {
                     format!("Its settings have changed: {what}. Enter accepts this."),
                 )
             }));
-            let permissions_gained = c.add.as_ref().map(|_| {
-                let paid = if c.metered { ", metered" } else { "" };
-                format!(
-                    "Role {} doesn't allow {} yet. Allow it? Threads with this role, and with roles that inherit from it, can then use it{paid}.",
-                    self.granting_role, c.name
-                )
-            });
+            let permissions_gained = if who.is_empty() {
+                None
+            } else {
+                let mut lines = Vec::new();
+                if let Some(provider) = &c.new_provider {
+                    lines.push(format!(
+                        "{provider} hasn't received this thread before and is sent all of it."
+                    ));
+                }
+                if c.metered && !old_metered {
+                    lines.push("This change adds metered spending.".to_string());
+                }
+                (!lines.is_empty()).then(|| format!("{}\nAllow this?", lines.join("\n")))
+            };
             let accent = crate::colors::resolve_route_accent(&c.name, &c.model);
             let row_badge = match c.readiness {
                 Readiness::Ready => Some("ready"),
@@ -564,19 +574,14 @@ impl App {
                 }
             }
             let model = model_parts.join(" · ");
-            let payer = if c.add.is_some() && group < 3 && !c.payer.is_empty() {
-                format!("{} · not allowed by {role}", c.payer)
-            } else {
-                c.payer
-            };
+            let payer = c.payer;
             Item {
                 id: c.name.clone(),
                 cols: vec![model, payer],
                 group: match group {
                     0 => "Your favorites".into(),
                     1 => "Recently used".into(),
-                    2 => format!("Allowed by role {role}"),
-                    _ => format!("Not allowed by role {role} yet"),
+                    _ => "Configured routes".into(),
                 },
                 mark: kept.contains(&c.name),
                 now: c.selected,
@@ -1041,17 +1046,40 @@ impl App {
                     .iter()
                     .find(|c| c.name == i.id)
                     .and_then(|c| c.add.clone());
-                self.select_model(who, i.id, effort, add, None);
+                let consent = if who.is_empty() {
+                    RouteConsent::none()
+                } else {
+                    let old_metered = self
+                        .world
+                        .routes(&who)
+                        .iter()
+                        .find(|c| c.current || c.selected)
+                        .is_some_and(|c| c.metered);
+                    RouteConsent {
+                        provider: own.as_ref().and_then(|c| c.new_provider.clone()),
+                        accept_metered: own.as_ref().is_some_and(|c| c.metered) && !old_metered,
+                    }
+                };
+                self.select_model(who, i.id, effort, add, None, consent);
             }
             MenuKind::Catalogue => self.choose(MenuKind::Providers(i.id), ""),
             MenuKind::Providers(model) => {
                 let tier = i.levels.get(i.level).filter(|_| i.level > 0).cloned();
+                let consent = if who.is_empty() {
+                    RouteConsent::none()
+                } else {
+                    RouteConsent {
+                        provider: Some(format!("{} at openrouter.ai", i.id)),
+                        accept_metered: true,
+                    }
+                };
                 self.select_model(
                     who,
                     String::new(),
                     None,
                     Some(format!("{model}@{}", i.id)),
                     tier,
+                    consent,
                 );
             }
             MenuKind::Effort if i.now => {
@@ -1177,7 +1205,8 @@ impl App {
         Ok(false)
     }
 
-    /// `add`: allow the role to use the route first, then use it under the resulting name.
+    /// Add a route for `add` if needed, then select `route` for the thread or new thread.
+    /// `consent` carries only the confirmations already shown to the user.
     fn select_model(
         &mut self,
         who: String,
@@ -1185,42 +1214,42 @@ impl App {
         effort: Option<String>,
         add: Option<String>,
         tier: Option<String>,
+        consent: RouteConsent,
     ) {
         let mut name = route;
         if let Some(add) = add {
-            // Changes made in a different shell are not detected automatically. Otherwise, the
-            // role would allow the route but the thread could not use it.
             if !who.is_empty() {
                 self.update_state(Some(&who));
                 if self.closed().is_some() {
                     return;
                 }
             }
-            let names = |app: &Self| {
-                app.world
-                    .routes(&who)
-                    .into_iter()
-                    .map(|c| c.name)
-                    .collect::<Vec<_>>()
+            self.show_progress(&format!("Adding route for {add}…"));
+            let made = self.world.allow("", &add, tier.as_deref());
+            let made = match made.and_then(|name| {
+                self.world.need_routes(&who)?;
+                Ok(name)
+            }) {
+                Ok(name) => name,
+                Err(e) => {
+                    self.note = Some(e);
+                    return;
+                }
             };
-            let before = names(self);
-            self.show_progress(&format!("Adding {add} to role {}…", self.granting_role));
-            let done = self
-                .world
-                .allow(&self.granting_role.clone(), &add, tier.as_deref());
-            if let Err(e) = done.and_then(|()| self.world.need_routes(&who)) {
-                self.note = Some(e);
+            if !self.world.routes(&who).iter().any(|c| c.name == made) {
+                self.menus.clear();
+                self.note = Some(format!(
+                    "The added route {made:?} is not available; nothing was selected."
+                ));
                 return;
             }
-            // The new route is the last one, unless the role already had it.
-            let new = names(self).into_iter().rev().find(|n| !before.contains(n));
-            let Some(new) = new.or(Some(name).filter(|n| before.contains(n))) else {
-                self.menus.clear();
-                self.note = Some("The role already allows it. /model shows it.".into());
-                return;
-            };
-            name = new;
+            name = made;
         }
+        let consent = if who.is_empty() {
+            RouteConsent::none()
+        } else {
+            consent
+        };
         let by = effort
             .as_ref()
             .filter(|e| *e != UNPINNED)
@@ -1234,6 +1263,7 @@ impl App {
             who: who.clone(),
             route: name.clone(),
             effort,
+            consent: (!consent.is_empty()).then(|| Box::new(consent)),
         };
         if self.act(act).is_some() {
             if who.is_empty() {
@@ -1989,12 +2019,12 @@ impl App {
     }
 
     fn role_effective_default(&self) -> Option<String> {
-        if let Some(value) = self.role_editor.pending.get("default") {
+        if let Some(value) = self.role_editor.pending.get("model") {
             if !value.is_empty() {
                 return Some(value.clone());
             }
         }
-        let setting = self.role.settings.iter().find(|s| s.key == "default")?;
+        let setting = self.role.settings.iter().find(|s| s.key == "model")?;
         setting
             .choices
             .iter()
@@ -2017,8 +2047,7 @@ impl App {
             edit.note = None;
             return;
         }
-        if matches!(key, "delegate_roles" | "allow_project_roles" | "mcp") && choice.value == "none"
-        {
+        if matches!(key, "prompts" | "also_read" | "mcp" | "tools") && choice.value == "none" {
             if self.role_effective_many(setting).is_empty() {
                 edit.note = None;
                 return;
@@ -2044,7 +2073,7 @@ impl App {
                     edit.note = Some("At least one route is required.".into());
                     return;
                 }
-                "subagents" | "delegate_roles" | "allow_project_roles" | "mcp" => {
+                "subagents" | "prompts" | "also_read" | "mcp" | "tools" => {
                     self.role_editor
                         .pending
                         .insert(setting.key.clone(), "none".into());
@@ -2074,7 +2103,7 @@ impl App {
                 labels.push("Worker models".into());
             }
             if lead_is {
-                labels.push("Lead model".into());
+                labels.push("Default model".into());
             }
         }
         if !labels.is_empty() {
@@ -2098,22 +2127,24 @@ impl App {
                 }
             }
         }
-        if (lead_is || labels.iter().any(|l| l == "Lead model"))
+        if (lead_is
+            || labels
+                .iter()
+                .any(|l| l == "Default model" || l == "Lead model"))
             && self
                 .role_editor
                 .pending
-                .get("default")
+                .get("model")
                 .is_some_and(|v| *v == choice.value)
         {
-            self.role_editor.pending.remove("default");
+            self.role_editor.pending.remove("model");
         }
     }
 
     fn role_pending_changes(&self) -> Vec<String> {
         let mut keys: Vec<&String> = self.role_editor.pending.keys().collect();
         keys.sort_by_key(|key| match key.as_str() {
-            "routes" => 0,
-            "default" => 1,
+            "model" => 0,
             _ => 2,
         });
         keys.into_iter()
@@ -2158,15 +2189,21 @@ impl App {
                         key,
                         "model"
                             | "files"
+                            | "also_read"
                             | "web"
                             | "search"
+                            | "clarify"
                             | "subagents"
+                            | "prompts"
                             | "mcp"
                             | "tools"
                             | "requests"
                             | "commands"
                             | "seconds"
                             | "command_seconds"
+                            | "output_bytes"
+                            | "subagent_requests"
+                            | "searches"
                             | "concurrency"
                             | "warn"
                             | "stop"
@@ -2406,7 +2443,7 @@ impl App {
 
 fn role_special_many(key: &str, value: &str) -> bool {
     (key == "subagents" && (value == "auto" || value == "none"))
-        || (["delegate_roles", "allow_project_roles", "mcp"].contains(&key) && value == "none")
+        || (["prompts", "also_read", "mcp", "tools"].contains(&key) && value == "none")
 }
 
 fn role_split_many(key: &str, value: &str) -> Vec<String> {

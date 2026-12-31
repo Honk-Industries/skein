@@ -122,12 +122,12 @@ impl World for MockWorld {
         Ok((s.disallowed_routes.clone(), s.granting_role.clone()))
     }
 
-    fn allow(&mut self, role: &str, model: &str, _tier: Option<&str>) -> Result<(), String> {
+    fn allow(&mut self, role: &str, model: &str, _tier: Option<&str>) -> Result<String, String> {
         self.state
             .borrow_mut()
             .allowed_grants
             .push((role.to_string(), model.to_string()));
-        Ok(())
+        Ok(model.to_string())
     }
 
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
@@ -271,6 +271,7 @@ fn open_ev(title: &str, role: &str, route: &str) -> Ev {
         route: route.into(),
         reach: "can read ~/work".into(),
         blind: false,
+        files: crate::event::Files::Read,
         lead: false,
         timed: true,
     }
@@ -729,9 +730,9 @@ fn editable_role_page(requests_val: &str) -> RolePage {
         followers: Vec::new(),
         settings: vec![
             Setting {
-                group: "Lead & Models".into(),
-                key: "default".into(),
-                label: "Lead model".into(),
+                group: "Model".into(),
+                key: "model".into(),
+                label: "Default model".into(),
                 description: "Default route".into(),
                 current_value: "mock".into(),
                 choices: vec![
@@ -767,8 +768,8 @@ fn editable_role_page(requests_val: &str) -> RolePage {
                         ..SettingChoice::default()
                     },
                     SettingChoice {
-                        value: "change".into(),
-                        sets: Some("change".into()),
+                        value: "edit".into(),
+                        sets: Some("edit".into()),
                         on: false,
                         extends: Some("commands can change this directory".into()),
                         ..SettingChoice::default()
@@ -931,7 +932,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     app.role_editor.target = Some((None, "mine".into()));
     app.role_editor
         .pending
-        .insert("files".into(), "change".into());
+        .insert("files".into(), "edit".into());
     app.paint();
     send_text(&mut app, "s");
     assert!(
@@ -970,11 +971,11 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     app.role_editor.target = Some((None, "mine".into()));
     app.role_editor
         .pending
-        .insert("default".into(), "neon".into());
+        .insert("model".into(), "neon".into());
     send_text(&mut app, "s");
     assert!(app.role_editor.confirm.is_none());
     assert_eq!(state.borrow().role_saves.len(), 1);
-    assert_eq!(state.borrow().role_saves[0].1, vec!["default=neon"]);
+    assert_eq!(state.borrow().role_saves[0].1, vec!["model=neon"]);
 }
 
 // ---- 5. Question visibility across heights 18..35 (replaces 36.7s 18-tmux loop in check.py) ----
@@ -1254,6 +1255,7 @@ fn hints_typos_sibling_cycling_mcp_page_and_narrow_layouts_work_headlessly() {
                 route: "mock".into(),
                 reach: String::new(),
                 blind: false,
+                files: crate::event::Files::Read,
                 lead: true,
                 timed: true,
             },
@@ -1775,6 +1777,72 @@ fn model_menu_enforces_consent_on_ctrl_s_and_displays_readiness_and_web_hint() {
     assert_eq!(app.line(), "Keep this draft");
 }
 
+// DESIGN.md PERM-07 PERM-09
+#[test]
+fn existing_thread_route_change_carries_only_confirmed_provider_and_spending() {
+    let state = Rc::new(RefCell::new(SharedState {
+        events: long_thread_events("look-thread"),
+        routes: vec![
+            Choice {
+                name: "mock".into(),
+                model: "mock".into(),
+                about: "mock · on this computer".into(),
+                current: true,
+                readiness: Readiness::Ready,
+                ..Choice::default()
+            },
+            Choice {
+                name: "paid".into(),
+                model: "paid-mock".into(),
+                about: "paid-mock · metered".into(),
+                metered: true,
+                new_provider: Some("deepinfra at openrouter.ai".into()),
+                readiness: Readiness::Ready,
+                ..Choice::default()
+            },
+        ],
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+    app.choose(MenuKind::Model, "paid");
+    app.paint();
+    send_key(&mut app, Key::Enter);
+    assert!(
+        state.borrow().acts_seen.is_empty(),
+        "selection needs consent"
+    );
+    let confirmation = app
+        .menus
+        .last()
+        .and_then(|m| m.confirmation.clone())
+        .expect("confirmation shown");
+    assert!(
+        confirmation.contains("deepinfra at openrouter.ai")
+            && confirmation.contains("metered spending"),
+        "{confirmation}"
+    );
+    if let Some(m) = app.menus.last_mut() {
+        m.confirmation_shown = (now().saturating_sub(1000), true);
+    }
+    send_key(&mut app, Key::Enter);
+    assert!(
+        matches!(
+            state.borrow().acts_seen.as_slice(),
+            [Act::Route { route, consent: Some(consent), .. }]
+                if route == "paid"
+                    && consent.provider.as_deref() == Some("deepinfra at openrouter.ai")
+                    && consent.accept_metered
+        ),
+        "{:?}",
+        state.borrow().acts_seen
+    );
+}
+
 // DESIGN.md PERM-09 PERM-10 WORK-03
 #[test]
 fn role_menu_in_a_thread_lists_increases_before_it_forks() {
@@ -1863,7 +1931,26 @@ fn role_switch_reports_only_increases_and_requires_a_comparison() {
     assert!(app.role_switch_confirm.is_none());
 
     // A thread without file access opens the access page instead.
-    state.borrow_mut().roles[0] = role_choice_fixture("look", Files::None, "no files");
+    let mut events = long_thread_events("look-thread");
+    if let Ev::Open { files, .. } = &mut events[0].ev {
+        *files = Files::None;
+    }
+    let state = Rc::new(RefCell::new(SharedState {
+        events,
+        roles: vec![
+            role_choice_fixture("look", Files::None, "no files"),
+            role_choice_fixture("plan", Files::Read, "reads files"),
+            role_choice_fixture("talk", Files::None, "no files"),
+        ],
+        role_page: editable_role_page("9 requests"),
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
     send_key(&mut app, Key::BackTab);
     assert!(app.role_switch_confirm.is_none());
     assert!(state.borrow().acts_seen.is_empty());
@@ -1893,7 +1980,7 @@ fn shared_page_saves_thread_settings_through_skein_set() {
     assert!(app.role.thread, "thread page must be marked as a thread");
     app.role_editor
         .pending
-        .insert("files".into(), "change".into());
+        .insert("files".into(), "edit".into());
     send_text(&mut app, "s");
     assert!(state.borrow().acts_seen.is_empty());
     let screen = format!("{} {}", flat(&app), bottom_flat(&app));

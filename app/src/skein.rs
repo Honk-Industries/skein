@@ -245,7 +245,7 @@ fn models(
     let document = all.first().unwrap_or(&Value::Null);
     let list = document["routes"]
         .as_array()
-        .filter(|_| document["skein_model"] == 1)
+        .filter(|_| document["skein_model"] == 2)
         .ok_or(OTHER_VERSION)?;
     let some = |value: &Value| value.as_str().map(str::to_string);
     let level = |level: &Value| {
@@ -370,7 +370,7 @@ fn roles(program: &Path, folder: Option<&str>) -> Result<Vec<Choice>, String> {
     let document = all.first().unwrap_or(&Value::Null);
     let list = document["roles"]
         .as_array()
-        .filter(|_| document["skein_role"] == 1)
+        .filter(|_| document["skein_role"] == 2)
         .ok_or(OTHER_VERSION)?;
     let some = |value: &Value| value.as_str().map(str::to_string);
     let one = |role: &Value| {
@@ -1397,6 +1397,7 @@ impl Assignment {
                 route: String::new(),
                 reach: role,
                 blind: false,
+                files: crate::event::Files::Read,
                 lead: self.subagent,
                 timed: false,
             },

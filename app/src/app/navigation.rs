@@ -1443,6 +1443,7 @@ mod tests {
             route: "m".into(),
             reach: String::new(),
             blind: false,
+            files: crate::event::Files::Read,
             lead: false,
             timed: true,
         }

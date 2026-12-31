@@ -77,6 +77,7 @@ fn swarm(answer: &str) -> Model {
         route: "m".into(),
         reach: String::new(),
         blind: false,
+        files: crate::event::Files::Read,
         lead,
         timed: true,
     };
@@ -505,6 +506,7 @@ fn open_ev(title: &str, lead: bool) -> Ev {
         route: "small-mock".into(),
         reach: "role look".into(),
         blind: false,
+        files: crate::event::Files::Read,
         lead,
         timed: true,
     }
@@ -1661,6 +1663,7 @@ fn view_notice_is_shown_in_header_and_status_line() {
                 route: "mock-local · on this computer".into(),
                 reach: "role research · no file access".into(),
                 blind: true,
+                files: crate::event::Files::Read,
                 lead: false,
                 timed: true,
             },
@@ -1678,6 +1681,7 @@ fn view_notice_is_shown_in_header_and_status_line() {
                 now: String::new(),
                 reach: "role research · no file access".into(),
                 blind: true,
+                files: crate::event::Files::Read,
                 view_notice: Some(notice.into()),
             },
         },
@@ -1707,6 +1711,7 @@ fn not_sent_closes_pending_request_without_billing_or_unknown_cost() {
                 route: "mock · metered".into(),
                 reach: "role look · can read".into(),
                 blind: false,
+                files: crate::event::Files::Read,
                 lead: false,
                 timed: true,
             },
@@ -1876,6 +1881,7 @@ fn reasoning_is_one_line_that_names_its_kind_and_opens_a_page() {
         route: "m".into(),
         reach: String::new(),
         blind: false,
+        files: crate::event::Files::Read,
         lead: false,
         timed: true,
     };

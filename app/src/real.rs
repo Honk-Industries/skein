@@ -6,13 +6,13 @@
 
 use crate::context::Context;
 use crate::event::{
-    now, Ask, Cost, DiffersKind, Ev, Event, How, Kind, Ms, ReasoningKind, Sent, Used,
+    now, Ask, Cost, DiffersKind, Ev, Event, Files, How, Kind, Ms, ReasoningKind, Sent, Used,
 };
 use crate::model::Spend;
 use crate::picture;
 use serde_json::Value;
 
-pub const VERSION: u64 = 2;
+pub const VERSION: u64 = 3;
 
 /// Concise, sanitized label for a structured `failure` object emitted by `skein`.
 fn format_failure(value: &Value) -> Option<(&'static str, String)> {
@@ -388,6 +388,23 @@ impl ThreadHistory {
                 }
             }
             "terms" => self.terms(value)?,
+            "instructions" => {
+                let paths: Vec<String> = value["instructions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|instruction| instruction["path"].as_str())
+                    .map(str::to_string)
+                    .collect();
+                self.put(Ev::Moved {
+                    what: "instructions",
+                    now: paths.join(", "),
+                    reach: self.reach.clone(),
+                    blind: self.blind,
+                    files: self.files,
+                    view_notice: self.view_notice.clone(),
+                });
+            }
             "model" => {
                 let now = (
                     text(value, "model")?.to_string(),
