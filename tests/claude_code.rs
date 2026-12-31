@@ -207,10 +207,10 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
     // prefix.
     assert!(home.skein(&["reply", "t", "Sure?"]).0);
     let handed = home.handed();
-    assert_eq!(handed[0].len(), 2);
-    assert_eq!(handed[1][..2], handed[0][..]);
+    assert_eq!(handed[0].len(), 3);
+    assert_eq!(handed[1][..3], handed[0][..]);
     assert!(
-        handed[1][2].contains("forty-two") && handed[1][3] == "<user>\nSure?\n</user>",
+        handed[1][3].contains("forty-two") && handed[1][4] == "<user>\nSure?\n</user>",
         "{handed:?}"
     );
     assert!(
@@ -442,7 +442,7 @@ fn builtin_claude_code_tools_are_rejected() {
         let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
         assert!(ok && out == "I see.\n", "{err}");
         assert!(home.results()[1].contains(why), "{:?}", home.results());
-        assert!(home.handed()[1][2].contains(why), "{:?}", home.handed());
+        assert!(home.handed()[1][3].contains(why), "{:?}", home.handed());
     }
 
     // Claude Code does not know the tool by its short name. Skein ran the command, so the model
@@ -452,7 +452,7 @@ fn builtin_claude_code_tools_are_rejected() {
     let (ok, out, err) = home.skein(&["ask", "-n", "t", "?"]);
     assert!(ok && out == "Forty-two.\n", "{err}");
     assert!(
-        home.handed()[1][2].contains("forty-two"),
+        home.handed()[1][3].contains("forty-two"),
         "{:?}",
         home.handed()
     );
@@ -741,7 +741,7 @@ fn queued_messages_reach_claude_code() {
     assert_eq!((handed.len(), home.replies().len()), (2, 2), "{handed:?}");
     let last = &handed[1];
     assert!(
-        last[2].contains("forty-two") && last.last().unwrap() == "<user>\nbriefly\n</user>",
+        last[3].contains("forty-two") && last.last().unwrap() == "<user>\nbriefly\n</user>",
         "{last:?}"
     );
     let order: String = home.records().iter().map(kind).collect();

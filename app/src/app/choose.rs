@@ -650,21 +650,40 @@ impl App {
                 let now = own.as_ref().map_or(r.selected, |own| r.name == *own);
                 let what = match &of {
                     Some(name) if !now => {
-                        let there = if r.files == Some(Files::None) { "" } else { &there };
+                        let there = if r.files == Some(Files::None) {
+                            ""
+                        } else {
+                            &there
+                        };
                         format!(
-                            "Enter shows what changes before a copy of {name} continues with this role. {name} itself is unchanged.{there}"
+                            "Enter shows what changes before changing the role of {name}.{there}"
                         )
                     }
                     _ => String::new(),
                 };
                 // A role that cannot be read has no permissions to display.
-                let reach = if r.trouble.is_some() && !r.reach.is_empty() { "not usable here" } else { &r.reach };
+                let reach = if r.trouble.is_some() && !r.reach.is_empty() {
+                    "not usable here"
+                } else {
+                    &r.reach
+                };
                 Item {
                     cols: vec![reach.into(), r.purpose.clone()],
-                    group: if r.project { "This project".into() } else { String::new() },
+                    group: if r.project {
+                        "This project".into()
+                    } else {
+                        String::new()
+                    },
                     now,
                     about: vec![
-                        (S::Plain, if r.trouble.is_some() { String::new() } else { r.about.clone() }),
+                        (
+                            S::Plain,
+                            if r.trouble.is_some() {
+                                String::new()
+                            } else {
+                                r.about.clone()
+                            },
+                        ),
                         (S::Plain, what),
                     ],
                     trouble: r.trouble.clone(),
@@ -1613,10 +1632,8 @@ impl App {
                     if let Some(draft) = carried_draft {
                         self.editor().set(&draft);
                     }
-                    self.note = Some(format!(
-                        "Forked into {name} with role {}. Original {} is unchanged.",
-                        confirm.to_role, confirm.who
-                    ));
+                    let _ = &name;
+                    self.note = Some(format!("Changed to role {} in place.", confirm.to_role));
                 }
             }
             _ => {

@@ -376,7 +376,7 @@ impl App {
             return "Enter approves · Esc cancels".into();
         }
         if self.role_switch_confirm.is_some() {
-            return "Enter forks · Shift-Tab next role · Esc cancels".into();
+            return "Enter applies this role · Shift-Tab next role · Esc cancels".into();
         }
         const ALWAYS: u8 = 0;
         const HELP: u8 = 1;

@@ -556,7 +556,7 @@ fn thread_with_a_missing_project_role_can_be_forked() {
     assert!(!err(&out).contains("skein fork -r"), "{}", err(&out));
     let list: Value = serde_json::from_slice(&home.skein(&["list", "-j"]).stdout).unwrap();
     assert!(list["threads"][0]["new_route"].is_null(), "{list}");
-    let out = home.skein(&["fork", "-r", "edit", "x"]);
+    let out = home.skein(&["set", "x", "role=edit"]);
     assert!(out.status.success(), "{}", err(&out));
     home.project(
         "blind.json",
@@ -564,15 +564,10 @@ fn thread_with_a_missing_project_role_can_be_forked() {
     );
     home.skein(&["ask", "-r", "blind", "-n", "y", "q"]);
     fs::remove_dir_all(home.0.join("work/.skein")).unwrap();
-    let out = home.skein(&["fork", "-r", "look", "y"]);
+    let out = home.skein(&["set", "y", "role=look"]);
     assert!(out.status.success(), "{}", err(&out));
-    // The original role allowed one route. A role with more routes must not circumvent this.
-    let out = home.skein(&["fork", "-r", "look", "x"]);
-    assert!(
-        err(&out).contains("which role edit does not"),
-        "{}",
-        err(&out)
-    );
+    // Applying a role in place keeps the current model.
+    assert_eq!(home.terms("notes", "x").route.name, "deep");
 }
 
 #[test]

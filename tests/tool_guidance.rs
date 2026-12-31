@@ -263,7 +263,7 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
             .collect();
         assert_eq!(tool_names, ["exec", "delegate"]);
         // Turn 2 must forward Claude's `reasoning_details` from Turn 1 without stripping them.
-        let r1_msg = &reqs[1]["messages"][2];
+        let r1_msg = &reqs[1]["messages"][3];
         assert!(
             r1_msg["reasoning_details"]
                 .as_array()

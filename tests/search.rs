@@ -701,31 +701,13 @@ fn reused_subagent_name_does_not_make_private_answers_public() {
         json!({"routes": ["n"], "view": {"read": ["."]}, "web": true, "search": "parallel"}),
         json!({}),
     );
+    // Changing a role happens in place; the old role-change fork is gone.
     let o = home.skein(&["fork", "-r", "two", "t"]);
-    assert!(o.status.success(), "{o:?}");
-    let other = json!({"name": "r", "task": "say hello", "web": true, "search": false});
-    let words = go(
-        "https://b.example/",
-        vec![
-            ("delegate", json!({"subagents": [other]})),
-            (
-                "delegate",
-                json!({"subagents": [who("w", "search how to dismiss counsel; say done")]}),
-            ),
-        ],
+    assert!(
+        !o.status.success() && out(&o).contains("unknown option -r"),
+        "{o:?}"
     );
-    let name = fs::read_dir(home.0.join(".local/state/skein/threads/two"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .file_name();
-    let o = home.skein(&["reply", &format!("two/{}", name.to_str().unwrap()), &words]);
-    let o = if o.status.success() {
-        o
-    } else {
-        home.skein(&["reply", name.to_str().unwrap(), &words])
-    };
+    let o = home.skein(&["set", "t", "role=two"]);
     assert!(o.status.success(), "{o:?}");
     assert_eq!(queries(&web), Vec::<Value>::new());
 }

@@ -88,6 +88,7 @@ fn local_terms() -> Terms {
         tool_guidance: None,
         access: skein::access::Access::default(),
         prompts: None,
+        confirmed_providers: Vec::new(),
         legacy: false,
         delegation: Some(DelegationStyle::Selective),
         delegation_pinned: true,

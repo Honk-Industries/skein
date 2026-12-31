@@ -31,7 +31,7 @@ pub(crate) fn shortened_output(
 ) -> String {
     match version {
         PromptVersion::V1 => historical::shortened_output(lines, bytes, omitted_bytes, by_user),
-        PromptVersion::V2 | PromptVersion::V3 => {
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
             let more = omitted_bytes.map_or(String::new(), |n| {
                 format!(", plus {n} previously truncated bytes")
             });
@@ -47,7 +47,7 @@ pub(crate) fn shortened_output(
 pub(crate) fn omitted_images(names: &[&str], by_user: bool, version: PromptVersion) -> String {
     match version {
         PromptVersion::V1 => historical::omitted_images(names, by_user),
-        PromptVersion::V2 | PromptVersion::V3 => {
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
             let actor = if by_user { "the user" } else { "Skein" };
             format!(
                 "\n\n[from Skein: {actor} omitted the attached images to free context: {}]",
@@ -61,7 +61,7 @@ pub(crate) fn omitted_images(names: &[&str], by_user: bool, version: PromptVersi
 pub(crate) fn undone_changes(asked: &str, files: &[String], version: PromptVersion) -> String {
     match version {
         PromptVersion::V1 => historical::undone_changes(asked, files),
-        PromptVersion::V2 | PromptVersion::V3 => format!(
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => format!(
             "[from Skein, not from the user: the file changes from {asked:?} were undone. The following files \
              were restored to their previous state: {}]",
             files.join(", ")
@@ -73,17 +73,73 @@ pub(crate) fn undone_changes(asked: &str, files: &[String], version: PromptVersi
 pub(crate) fn user_urls_prefix(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::USER_URLS_PREFIX,
-        PromptVersion::V2 | PromptVersion::V3 => {
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
             "[from Skein: URLs provided by the user that you can open by number]"
         }
     }
+}
+
+/// The complete current access, appended to the history when access changes. V4 and later only.
+pub(crate) fn access_note(terms: &crate::terms::Terms, version: PromptVersion) -> Option<String> {
+    if version != PromptVersion::V4 {
+        return None;
+    }
+    let access = &terms.access;
+    let paths = |list: &[String]| {
+        if list.is_empty() {
+            "none".to_string()
+        } else {
+            list.join(", ")
+        }
+    };
+    let search = |s: &Option<Box<crate::search::SearchService>>| {
+        s.as_ref()
+            .map(|s| s.recipient())
+            .unwrap_or_else(|| "off".into())
+    };
+    let models = if access.subagent_models.is_empty() {
+        "none".to_string()
+    } else {
+        access.subagent_models.join(", ")
+    };
+    let lists = |all: &[String]| {
+        if all.is_empty() {
+            "none".to_string()
+        } else {
+            all.join(", ")
+        }
+    };
+    let l = &access.limits;
+    Some(format!(
+        "[from Skein, not from the user: current access for this thread. Directory: {}. Files: read {}; change {}. Web: {}; search: {}. Subagents: web {}; search {}; models {}. MCP servers: {}; custom tools: {}. Limits: {} requests, {} commands, {} seconds per turn, {} seconds per command, {} output bytes, {} subagent requests, {} searches, concurrency {}. Spending thresholds: warn ${}, stop ${}.]",
+        terms.folder,
+        paths(&access.reads),
+        paths(&access.writes),
+        if access.web { "on" } else { "off" },
+        search(&access.search),
+        if access.subagent_web { "on" } else { "off" },
+        search(&access.subagent_search),
+        models,
+        lists(&access.mcp),
+        lists(&access.tools),
+        l.max_requests,
+        l.max_tool_calls,
+        l.max_wall_seconds,
+        access.command_seconds,
+        access.max_output_bytes,
+        l.max_subagent_requests,
+        l.max_searches,
+        l.max_subagent_concurrency,
+        access.stop.warn_usd,
+        access.stop.stop_usd
+    ))
 }
 
 /// Leading instruction block explaining Skein's XML transcript format to Claude Code.
 pub(crate) fn claude_code_intro(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::CLAUDE_CODE_INTRO,
-        PromptVersion::V2 | PromptVersion::V3 => {
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
             "Conversation history follows. <user> contains messages from the user. <assistant> contains \
              previous assistant responses, tool calls, and tool results. Respond to the final <user> \
              message without emitting these XML tags."
@@ -95,7 +151,7 @@ pub(crate) fn claude_code_intro(version: PromptVersion) -> &'static str {
 pub(crate) fn claude_code_interrupted(version: PromptVersion) -> &'static str {
     match version {
         PromptVersion::V1 => historical::CLAUDE_CODE_INTERRUPTED,
-        PromptVersion::V2 | PromptVersion::V3 => {
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
             "The previous turn was interrupted here. Continue from this point."
         }
     }

@@ -62,7 +62,7 @@
 .Nm
 .Cm fork
 .Op Fl jl
-.Op Fl b Ar message | Fl r Ar role
+.Op Fl b Ar message
 .Ar thread
 .Nm
 .Cm list
@@ -129,6 +129,10 @@
 .Nm
 .Cm search
 .Ar string
+.Nm
+.Cm set
+.Op Fl j
+.Ar thread Op Ar setting Ns = Ns Ar value
 .Nm
 .Cm shorten
 .Ar thread
@@ -366,13 +370,9 @@ Nothing is sent.
 .It Cm fork
 Copy a thread, including its subagents, and print the name of the copy.
 The thread and its subagents must not be working.
-With
-.Fl r ,
-the copy continues in another role, for example one that can change files.
-This is refused if that role names a route that the original role does not.
-A copy made with
-.Fl r
-of a thread without file access uses the current directory.
+A copy takes the source's current access, including when
+.Fl b
+ends the copy earlier than a reduction.
 .Pp
 With
 .Fl b ,
@@ -696,6 +696,25 @@ Subagents cannot be deleted individually.
 Print the lines of all threads that contain
 .Ar string ,
 ignoring case.
+.It Cm set
+Show the recorded settings of a
+.Ar thread
+and when each value was set, or change them in place.
+With
+.Fl j ,
+the listing writes a JSON document.
+The settings include
+.Cm model , files , read , also_read , unread , web , search , subagents , mcp , tools ,
+.Cm requests , commands , seconds , command_seconds , output_bytes , subagent_requests ,
+.Cm searches , concurrency , warn , stop , provider , metered
+and
+.Cm role .
+A typed setting is consent only to what it names.
+A new provider or metered spending is listed and confirmed; without a terminal,
+the command is refused and prints a command that names it.
+A reduction stops the worker and its subagents before recording the narrower
+access.
+Nothing is sent to a model.
 .It Cm shorten
 Free up context in a thread that is nearly full: from now on, images and the
 output of earlier commands are not sent to the model.

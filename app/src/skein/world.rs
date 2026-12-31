@@ -200,12 +200,30 @@ impl World for Skein {
             Act::Fork {
                 who, role, before, ..
             } => {
+                if let Some(role) = role {
+                    // Applying a role changes the thread in place and keeps its model.
+                    let change = format!("role={role}");
+                    return match self.run_with_input(&["set", who, &change], "") {
+                        Ok(_) => {
+                            let _ = self.refresh_threads();
+                            let _ = self.need(who, true);
+                            Ok(PerformedAct {
+                                at: now(),
+                                id: String::new(),
+                                act,
+                            })
+                        }
+                        Err(f) => {
+                            let _ = self.refresh_threads();
+                            let _ = self.need(who, true);
+                            Err(f.error)
+                        }
+                    };
+                }
                 let before = before.map(|n| n.to_string());
-                let role = role.iter().flat_map(|r| ["-r", r]);
                 let end = before.iter().flat_map(|n| ["-b", n.as_str()]);
                 let args: Vec<_> = ["fork"]
                     .into_iter()
-                    .chain(role)
                     .chain(end)
                     .chain([who.as_str()])
                     .collect();

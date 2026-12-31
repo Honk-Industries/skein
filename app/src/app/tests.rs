@@ -842,7 +842,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         rendered_confirm.contains("Permission increase")
             && rendered_confirm.contains("commands can change this directory")
             && rendered_confirm.contains("~/work")
-            && rendered_confirm.contains("Enter forks into this role"),
+            && rendered_confirm.contains("Enter applies this role"),
         "rendered confirmation must visibly display permission delta: {rendered_confirm}"
     );
 

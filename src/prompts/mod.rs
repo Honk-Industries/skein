@@ -33,11 +33,13 @@ pub enum PromptVersion {
     V2 = 2,
     /// Omit unfinished subagent text from both forms of delegation.
     V3 = 3,
+    /// Record access in a history note instead of the exec tool description.
+    V4 = 4,
 }
 
 impl PromptVersion {
     /// The version stamped onto all newly constructed live model requests.
-    pub const CURRENT: Self = Self::V3;
+    pub const CURRENT: Self = Self::V4;
 
     /// Only historical requests included partial subagent responses.
     pub(crate) fn includes_drafts(self) -> bool {
@@ -68,6 +70,7 @@ impl PromptVersion {
             Some(1) => Ok(Self::V1),
             Some(2) => Ok(Self::V2),
             Some(3) => Ok(Self::V3),
+            Some(4) => Ok(Self::V4),
             _ => Err(format!("unsupported prompt_version: {raw}")),
         }
     }
@@ -81,10 +84,10 @@ mod tests {
     fn live_version_is_stamped_explicitly_and_is_not_v1() {
         let mut params = json!({"model": "test"});
         PromptVersion::stamp_live(&mut params);
-        assert_eq!(params[PROMPT_VERSION_PARAM], json!(3));
+        assert_eq!(params[PROMPT_VERSION_PARAM], json!(4));
         assert_eq!(
             PromptVersion::from_recorded_params(&params),
-            Ok(PromptVersion::V3)
+            Ok(PromptVersion::V4)
         );
         assert_ne!(PromptVersion::CURRENT, PromptVersion::V1);
     }
@@ -107,9 +110,17 @@ mod tests {
             PromptVersion::from_recorded_params(&json!({"prompt_version": 2})),
             Ok(PromptVersion::V2)
         );
+        assert_eq!(
+            PromptVersion::from_recorded_params(&json!({"prompt_version": 3})),
+            Ok(PromptVersion::V3)
+        );
+        assert_eq!(
+            PromptVersion::from_recorded_params(&json!({"prompt_version": 4})),
+            Ok(PromptVersion::V4)
+        );
         for invalid in [
             json!(0),
-            json!(4),
+            json!(5),
             json!(99),
             json!(-1),
             json!("2"),

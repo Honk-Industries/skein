@@ -123,7 +123,7 @@ pub(crate) fn wrapper_for_request(
 ) -> &'static SubagentWrapper {
     match version {
         PromptVersion::V1 => historical::subagent_wrapper(arguments),
-        PromptVersion::V2 | PromptVersion::V3 => &LIVE_SUBAGENT_WRAPPER,
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => &LIVE_SUBAGENT_WRAPPER,
     }
 }
 
@@ -131,7 +131,9 @@ pub(crate) fn wrapper_for_request(
 pub(crate) fn tag_escape_prefixes(tag: &str, version: PromptVersion) -> &'static [&'static str] {
     match version {
         PromptVersion::V1 => historical::tag_escape_prefixes(tag),
-        PromptVersion::V2 | PromptVersion::V3 => &["</", "<user", "<stdin", "<subagent", "<helper"],
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
+            &["</", "<user", "<stdin", "<subagent", "<helper"]
+        }
     }
 }
 

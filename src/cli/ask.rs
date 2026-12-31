@@ -33,7 +33,6 @@ use skein::notes::{self, Note};
 use skein::picture::{Picture, TOKENS};
 use skein::provider::models::{plan_models, SavedModels, Source, SubscriptionService};
 use skein::role::{self, check_name, short};
-use skein::sandbox::View;
 use skein::spend::Spend;
 use skein::subagents::{self, SubagentJob};
 use skein::terms::{pin, Route, RunSettings, Subagent, TermChanges, Terms, UNPINNED};
@@ -86,6 +85,10 @@ struct Order {
     with: Vec<String>,
     /// Opt in to `ask_user` clarification for this invocation.
     clarify: bool,
+    /// Providers the user explicitly confirmed for this request.
+    providers: Vec<String>,
+    /// The user accepted a change that adds metered spending.
+    accept_metered: bool,
 }
 
 /// Where the work takes place, and with which settings.
@@ -105,6 +108,8 @@ struct Plan {
     price_change: Option<String>,
     /// The context used by the thread, without the new message.
     context: Context,
+    /// The old and new directories when `-C` moved an existing thread.
+    moved: Option<(String, String)>,
 }
 
 /// Report a missing role. There may be no settings yet, or they may predate a built-in role.
@@ -210,6 +215,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             new_provider: None,
             price_change: None,
             context,
+            moved: None,
         });
     };
     let location = threads::find_thread(name)?;
@@ -293,7 +299,11 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         })?;
     settled.cfg.clarify |= order.clarify;
     may_send(&config, &location.role, order, &settled)?;
-    let new_provider = new_provider(&t, &settled.terms.route);
+    let old_folder = t.terms().map(|terms| terms.folder.clone());
+    let moved = old_folder
+        .filter(|old| order.moves && *old != settled.terms.folder)
+        .map(|old| (old, settled.terms.folder.clone()));
+    let mut new_provider = new_provider(&t, &settled.terms.route);
     let price_change = new_price(&t, &settled.cfg.route);
     // The application must have shown new providers and changed prices before anything is sent.
     // The command line prints them instead.
@@ -302,9 +312,64 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         return Err(format!("{what}; nothing was sent").into());
     }
     if let Some(who) = new_provider.as_ref().filter(not_shown) {
-        return Err(
-            format!("{who} hasn't received this thread before and would be sent all of it; nothing was sent").into()
-        );
+        return Err(format!(
+            "{who} hasn't received this thread before and is sent all of it; nothing was sent"
+        )
+        .into());
+    }
+    if let Some(who) = new_provider.clone() {
+        let named = order.providers.iter().any(|p| p == &who)
+            || (order.after.is_some() && order.told.iter().any(|t| t == &who));
+        if !named {
+            if order.after.is_some() {
+                // The application handles its own confirmation.
+            } else if super::threads::is_interactive() {
+                if !super::prompt::ask_to_confirm(&format!(
+                    "\n{who} hasn't received this thread before and is sent all of it.\nAllow this provider?"
+                ))? {
+                    return Err(Fail::from("nothing was sent: you did not allow the new provider"));
+                }
+            } else {
+                let hint = format!(
+                    "skein set {} model={} provider={}",
+                    location.command_argument(),
+                    settled.terms.route.name,
+                    super::threads::quote_argument(&who)
+                );
+                return Err(Fail::from(format!(
+                    "{who} hasn't received this thread before and is sent all of it; nothing was sent"
+                ))
+                .hint(hint));
+            }
+        }
+        if !settled.terms.confirmed_providers.iter().any(|p| p == &who) {
+            settled.terms.confirmed_providers.push(who.clone());
+        }
+        new_provider = None;
+    }
+    let old_metered = t.terms().is_some_and(|terms| terms.route.spends_money());
+    let new_metered = settled.terms.route.spends_money();
+    if order.route.is_some()
+        && new_metered
+        && !old_metered
+        && !order.accept_metered
+        && order.after.is_none()
+    {
+        if super::threads::is_interactive() {
+            if !super::prompt::ask_to_confirm("\nThis change adds metered spending.\nApply it?")? {
+                return Err(Fail::from(
+                    "nothing was sent: you did not accept metered spending",
+                ));
+            }
+        } else {
+            return Err(
+                Fail::from("not changed: this change adds metered spending").hint(format!(
+                    "skein set {} model={} metered=yes",
+                    location.command_argument(),
+                    settled.terms.route.name
+                )),
+            );
+        }
     }
     let context = skein::context_usage::of_thread(&t);
     Ok(Plan {
@@ -316,6 +381,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         new_provider,
         price_change,
         context,
+        moved,
     })
 }
 
@@ -460,6 +526,13 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
 
 /// The new provider, if the thread was sent to other providers but never to this one.
 pub fn new_provider(thread: &Thread, new_route: &Route) -> Option<String> {
+    if thread.terms().is_some_and(|t| {
+        t.confirmed_providers
+            .iter()
+            .any(|p| p == &new_route.provider())
+    }) {
+        return None;
+    }
     let (mut route, mut sent, mut knows) = (None, false, Vec::new());
     for record in &thread.records {
         match record {
@@ -479,7 +552,7 @@ pub fn new_provider(thread: &Thread, new_route: &Route) -> Option<String> {
     // If a route names no provider, only earlier routes to the same host that named none count as
     // the same recipient.
     let known = match new_route.providers.as_slice() {
-        [] => knows.iter().any(|k| k.is_empty()),
+        [] => !knows.is_empty(),
         named => named.iter().all(|p| knows.iter().any(|k| k.contains(p))),
     };
     (sent && !known).then(|| new_route.provider())
@@ -669,9 +742,10 @@ fn start_queued_turn(
     };
     let turn_plan = plan(&order)?;
     if let Some(who) = &turn_plan.new_provider {
-        return Err(
-            format!("{who} hasn't received this thread before and would be sent all of it; nothing was sent").into()
-        );
+        return Err(format!(
+            "{who} hasn't received this thread before and is sent all of it; nothing was sent"
+        )
+        .into());
     }
     if let Some(what) = &turn_plan.price_change {
         return Err(format!("{what}; nothing was sent").into());
@@ -803,6 +877,10 @@ struct WorkerJob {
     told: Vec<String>,
     with: Vec<String>,
     clarify: bool,
+    #[serde(default)]
+    providers: Vec<String>,
+    #[serde(default)]
+    accept_metered: bool,
     /// Terms validated by the parent before detaching; the worker fails closed if they drift.
     expected_terms: Terms,
     /// Thread terms observed by the parent before detaching (`None` for a new thread or one without
@@ -882,6 +960,8 @@ fn detach_work(p: Plan, order: &Order) -> Result<(), Fail> {
         told: order.told.clone(),
         with: order.with.clone(),
         clarify: order.clarify,
+        providers: order.providers.clone(),
+        accept_metered: order.accept_metered,
         expected_terms: p.settled.terms.clone(),
         expected_seen: p.seen.clone(),
     };
@@ -1059,6 +1139,8 @@ pub fn run_worker() -> Result<i32, Fail> {
             job: None,
             with: job.with,
             clarify: job.clarify,
+            providers: job.providers,
+            accept_metered: job.accept_metered,
         };
         let turn_plan = plan(&order)?;
         if !turn_plan.taken
@@ -1421,6 +1503,8 @@ fn order(g: &Arguments) -> Result<Order, Fail> {
         told: g.values_of("--told").to_vec(),
         with: g.values_of("-w").to_vec(),
         clarify: g.has_flag("--clarify"),
+        providers: g.values_of("--provider").to_vec(),
+        accept_metered: g.has_flag("--accept-metered"),
         pictures: g
             .values_of("-p")
             .iter()
@@ -1975,6 +2059,7 @@ fn begin(order: &Order) -> Result<i32, Fail> {
     let price_change = turn_plan.price_change.clone();
     let warned = new_provider.is_some() || price_change.is_some();
     let mut context = turn_plan.context;
+    let moved = turn_plan.moved.clone();
     context.add(
         order.say.as_ref().map_or(0, String::len) + order.piped.as_ref().map_or(0, String::len),
     );
@@ -1986,6 +2071,9 @@ fn begin(order: &Order) -> Result<i32, Fail> {
         let location = location.clone();
         move || {
             write_stderr(&header(&location.role, &settled.terms, &location.name));
+            if let Some((old, new)) = &moved {
+                write_stderr(&format!("  directory: added {new}, removed {old}"));
+            }
             if settled.prompt_changed {
                 write_stderr(&format!(
                     "  the prompt of role {} has changed; this thread keeps its original prompt",
@@ -2096,81 +2184,6 @@ fn begin(order: &Order) -> Result<i32, Fail> {
         Some(error) if done.is_ok() => Err(Fail::failed(error)),
         _ => done,
     }
-}
-
-/// The role and terms for the copy of a subagent when its lead is forked to `new_lead_role`:
-/// limited to what both the subagent's own role and the new lead role allow.
-fn subagent_terms(
-    t: &Thread,
-    orig_lead_role: &str,
-    new_lead_role: &str,
-    moved: Option<&Path>,
-) -> Result<(String, Terms), String> {
-    let old = t.terms().ok_or("it has no recorded permissions")?;
-    let config = home()?.join(".config/skein");
-    let folder = moved.unwrap_or(Path::new(&old.folder));
-    let sub_role = t.role().unwrap_or(orig_lead_role);
-    let is_specialist = sub_role != orig_lead_role;
-    let target_role = if is_specialist {
-        sub_role
-    } else {
-        new_lead_role
-    };
-    let lead_routes = role::routes(&config, new_lead_role, folder)?;
-    let eligible_routes: Vec<String> = if is_specialist {
-        let new_lead = role::open(&config, new_lead_role, folder)?;
-        let spec = role::open(&config, sub_role, folder)?;
-        if spec.from == role::From::Project
-            && !role::is_project_role_opted_in(&new_lead.allow_project_roles, sub_role, folder)
-        {
-            return Err(format!(
-                "project specialist role {sub_role:?} is not opted in on role {new_lead_role:?}"
-            ));
-        }
-        lead_routes
-            .into_iter()
-            .filter(|r| spec.routes.contains(r))
-            .collect()
-    } else {
-        lead_routes
-    };
-    if eligible_routes.is_empty() {
-        return Err(format!(
-            "specialist role {sub_role:?} shares no allowed routes with role {new_lead_role:?}"
-        ));
-    }
-    let route = if eligible_routes.contains(&old.route.name) {
-        Some(&old.route.name)
-    } else {
-        eligible_routes.first()
-    };
-    let requested = TermChanges {
-        route: route.map(String::as_str),
-        here: true,
-        subagent: Some(Subagent::of(old)),
-        ..TermChanges::default()
-    };
-    let mut settled = Terms::next_as_role(old, &config, target_role, requested, folder)?.terms;
-    // Intersect specialist view with the new lead role's view so forking never widens file access.
-    if is_specialist && !settled.outside() {
-        let lead_settled = Terms::first(&config, new_lead_role, TermChanges::default(), folder)?;
-        let reads = role::intersect_canonical_paths(
-            &lead_settled.terms.access.reads,
-            &settled.access.reads,
-        );
-        if reads.is_empty() && !settled.access.reads.is_empty() {
-            return Err(format!(
-                "specialist role {sub_role:?} shares no readable directories with role {new_lead_role:?}"
-            ));
-        }
-        let writes = role::intersect_canonical_paths(
-            &lead_settled.terms.access.writes,
-            &settled.access.writes,
-        );
-        settled.access.reads = reads;
-        settled.access.writes = writes;
-    }
-    Ok((target_role.to_string(), settled))
 }
 
 /// The copy of a subagent, prepared before anything is written.
@@ -2349,94 +2362,12 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
         }
     }
     let part = match g.value("-b") {
-        Some(_) if g.has_flag("-r") => {
-            return Err(
-                "-b and -r can't be combined; copy the thread with -b first, then copy the result with -r"
-                    .into(),
-            )
-        }
         Some(number) => Some(part_before(&from.dir, &t, number)?),
         None => None,
     };
-    let mut moved = None;
-    // With another role, the copy is treated as if it had been started in that role in the same
-    // directory. The original keeps its role.
-    let other = match g.value("-r").filter(|r| *r != role) {
-        Some(other) => {
-            let config = home()?.join(".config/skein");
-            let old = t
-                .terms()
-                .ok_or("this thread predates recorded permissions, so its role can't be changed")?;
-            let folder = Path::new(&old.folder);
-            // Anything that prevents the original from continuing, such as a moved directory, also
-            // prevents this copy.
-            let permission_role = old.origin.as_ref().map_or(role, |o| o.like.as_str());
-            let can_continue = match &old.origin {
-                None => Terms::next(Some(old), &config, role, TermChanges::default(), folder)
-                    .map(|_| ()),
-                // A project role or built-in role can have been removed or replaced. The user role
-                // it inherits from determines the permissions.
-                Some(_) => old.check_unchanged(&config, permission_role),
-            };
-            can_continue.map_err(|e| format!("{} can't continue at the moment: {e}", from.name))?;
-            // A thread without file access is not tied to a directory, so the copy uses the current
-            // one.
-            let blind = old.access.reads.is_empty() && !old.outside();
-            if blind {
-                moved =
-                    Some(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?);
-            }
-            let (old_folder, folder) = (folder, moved.as_deref().unwrap_or(folder));
-            missing_role_error(&config, other, folder)?;
-            let (routes, allowed) = (
-                role::routes(&config, other, folder)?,
-                role::routes(&config, permission_role, old_folder)?,
-            );
-            // Data read in one role must not be sent to providers that this role does not allow.
-            if let Some(r) = routes.iter().find(|r| !allowed.contains(r)) {
-                return Err(format!(
-                    "role {other} allows route {r}, which role {permission_role} does not"
-                )
-                .into());
-            }
-            // The copy keeps the thread's route if the new role allows it, and otherwise takes the
-            // first route that the role allows.
-            let route = routes.first().filter(|_| !routes.contains(&old.route.name));
-            // Name the route explicitly, so that the preferred effort of the new role applies.
-            let on = route.unwrap_or(&old.route.name);
-            let subagent = old.outside().then(|| Subagent::of(old));
-            let requested = TermChanges {
-                route: Some(on),
-                here: true,
-                subagent,
-                ..TermChanges::default()
-            };
-            let new = Terms::next_as_role(old, &config, other, requested, folder)?;
-            if let Some(view) = &new.cfg.view {
-                View::open(view, new.cfg.route.credential_file.as_deref()).map_err(
-                    |e| match blind {
-                        true => Fail::from(e).hint(format!(
-                            "cd FOLDER && skein fork -r {other} {}",
-                            from.command_argument()
-                        )),
-                        false => e.into(),
-                    },
-                )?;
-            }
-            if route.is_some() {
-                write_stderr(&format!(
-                    "role {other} doesn't allow {}; the copy uses {}",
-                    old.route.name, new.terms.route.name
-                ));
-            }
-            Some((other, new.terms))
-        }
-        None => None,
-    };
-    let new_role = other.as_ref().map(|o| o.0);
     // Copy the subagents too, because the thread refers to them. Their cost counts towards its
     // spending threshold, also if they cannot be copied.
-    let (mut part, parts) = match part {
+    let (part, parts) = match part {
         Some((part, parts)) => (Some(part), Some(parts)),
         None => (None, None),
     };
@@ -2459,39 +2390,37 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
         };
         let subagent_thread = read_undamaged(&dir)
             .map_err(|error| format!("subagent {name} can't be copied: {error}"))?;
-        let role_and_terms = new_role
-            .map(|new_r| subagent_terms(&subagent_thread, role, new_r, moved.as_deref()))
-            .transpose();
-        match role_and_terms {
-            Ok(role_and_terms) => copies.push(SubagentCopy {
-                name,
-                from: dir,
-                role_and_terms,
-                part: own,
-            }),
-            Err(e) => {
-                let whole = part.get_or_insert_with(|| Part {
-                    records: t.records.len(),
-                    not_copied: Spend::before(&t),
-                    also: Vec::new(),
-                });
-                whole.not_copied = whole.not_copied.plus(&Spend::of(&subagent_thread)?)?;
-                write_stderr(&format!(
-                    "  subagent {name} was not copied, but its cost still counts: {}",
-                    single_line(&e)
-                ));
-            }
-        }
+        let role_and_terms = if own.is_some() {
+            subagent_thread
+                .terms()
+                .cloned()
+                .map(|terms| (subagent_thread.role().unwrap_or(role).to_string(), terms))
+        } else {
+            None
+        };
+        copies.push(SubagentCopy {
+            name,
+            from: dir,
+            role_and_terms,
+            part: own,
+        });
     }
     let to = fresh_thread(
-        new_role.unwrap_or(role),
+        role,
         &if check_name("name", &from.name).is_ok() {
             from.name.clone()
         } else {
             slug(&from.name, 24)
         },
     )?;
-    let done = Journal::fork(&from.dir, &to.dir, other, part).and_then(|()| {
+    // A partial fork takes the source's current access, not the access in force at the earlier
+    // message, so branching before a reduction cannot restore revoked access.
+    let current = if part.is_some() {
+        t.terms().cloned().map(|terms| (role, terms))
+    } else {
+        None
+    };
+    let done = Journal::fork(&from.dir, &to.dir, current, part).and_then(|()| {
         for sub in copies {
             let to = subagents::subagent_directory(&to.dir, &sub.name);
             DirBuilder::new()

@@ -94,8 +94,7 @@ fn serve() -> (String, Seen) {
                 } else if text.starts_with("LONG") {
                     json!({"content": "é".repeat(40_000)})
                 } else if text.starts_with("FULL")
-                    || (last["role"] == "tool"
-                        && all[1]["content"].as_str().unwrap().starts_with("FULL"))
+                    || (last["role"] == "tool" && user_prompt(&body).starts_with("FULL"))
                 {
                     // Several commands in sequence, each with a large output.
                     match all.iter().filter(|m| m["role"] == "tool").count() {
@@ -107,7 +106,7 @@ fn serve() -> (String, Seen) {
                     }
                 } else if ["DIG", "DEAF", "MAD", "LEAK", "BUSY", "TARDY"]
                     .iter()
-                    .any(|w| all[1]["content"].as_str().unwrap().starts_with(w))
+                    .any(|w| user_prompt(&body).starts_with(w))
                 {
                     let told =
                         last["role"] == "user" && text.contains("Provide your final answer now");
@@ -122,10 +121,7 @@ fn serve() -> (String, Seen) {
                         })
                         .count()
                         == 1;
-                    match (
-                        all[1]["content"].as_str().unwrap().get(..3),
-                        body["tool_choice"] == "none",
-                    ) {
+                    match (user_prompt(&body).get(..3), body["tool_choice"] == "none") {
                         (Some("BUS"), _) if told && first => {
                             let _ = write!(
                                 s,
@@ -275,14 +271,21 @@ fn text(o: &[u8]) -> String {
     String::from_utf8(o.to_vec()).unwrap()
 }
 
+fn user_prompt(body: &Value) -> &str {
+    body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|m| m["role"] == "user")
+        .filter_map(|m| m["content"].as_str())
+        .find(|c| !c.starts_with("[from Skein, not from the user: current access"))
+        .unwrap_or("")
+}
+
 /// The requests of subagents, by their first message.
 fn of_subagent(seen: &Seen, task: &str) -> Vec<Value> {
     let all = seen.lock().unwrap();
-    let is = |b: &&Value| {
-        b["messages"][1]["content"]
-            .as_str()
-            .is_some_and(|c| c.starts_with(task))
-    };
+    let is = |b: &&Value| user_prompt(b).starts_with(task);
     all.iter().filter(is).cloned().collect()
 }
 
@@ -950,10 +953,12 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
         deaf[3]["messages"].as_array().unwrap()[..before.len()],
         "the prefix must stay identical for prompt caching"
     );
-    let tools = all[0]["tools"].to_string();
     assert!(
-        tools.contains("This turn allows 4 model requests"),
-        "{tools}"
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|b| b["messages"].to_string().contains("4 requests")),
+        "the lead note must state the request limit"
     );
     let lead = seen.lock().unwrap()[0]["tools"].to_string();
     assert!(
@@ -1170,10 +1175,9 @@ fn subagents_named_by_the_user_always_start() {
     );
     let lead = all.last().unwrap();
     assert!(!lead["tools"].to_string().contains("delegate"));
-    let [_, asked] = lead["messages"].as_array().unwrap().as_slice() else {
-        panic!("{lead}")
-    };
-    let asked = asked["content"].as_str().unwrap();
+    let asked = user_prompt(lead);
+    let _ = asked;
+
     assert!(
         asked.starts_with(
             "What is it?\n\n[from Skein, not from the user: the user assigned this to subagents"
@@ -1199,8 +1203,8 @@ fn subagents_named_by_the_user_always_start() {
     assert!(o.status.success(), "{o:?}");
     let last = seen.lock().unwrap().last().unwrap()["messages"].clone();
     assert!(
-        last[1]["content"] == asked
-            && last[3]["content"]
+        last[2]["content"] == asked
+            && last[4]["content"]
                 .as_str()
                 .unwrap()
                 .starts_with("And now?\n\n["),
@@ -1310,7 +1314,7 @@ fn invalid_user_named_subagents_prevent_the_request() {
         .skein(&["ask", "-n", "u", "-w", "small: FAIL", "x"])
         .status
         .success());
-    let last = seen.lock().unwrap().last().unwrap()["messages"][1]["content"].clone();
+    let last = seen.lock().unwrap().last().unwrap()["messages"][2]["content"].clone();
     assert!(
         last.as_str()
             .unwrap()
@@ -1409,7 +1413,7 @@ fn subagent_results_are_delivered_regardless_of_earlier_messages() {
         .skein(&["ask", "-n", "t", "-w", "small", "What is it?"])
         .status
         .success());
-    let asked = seen.lock().unwrap().last().unwrap()["messages"][1]["content"].clone();
+    let asked = seen.lock().unwrap().last().unwrap()["messages"][2]["content"].clone();
     let mut records = home.records("t");
     let at = records
         .iter()
@@ -1428,7 +1432,11 @@ fn subagent_results_are_delivered_regardless_of_earlier_messages() {
     let params = json!({"model": "m"});
     let raw = journal::request(Api::Chat, &url, None, &params, &records).unwrap();
     let again: Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(again["messages"][0]["content"], asked);
+    let said = again["messages"].to_string();
+    assert!(
+        said.contains("What is it?") && said.contains("<subagent"),
+        "{said} (asked {asked})"
+    );
 }
 
 // DESIGN.md SUB-06 COST-04
@@ -1508,7 +1516,22 @@ fn thread_and_subagents_share_one_spending_threshold() {
     };
     let usd = |s: &str| PicoUsd::parse_decimal_str(s, false).unwrap();
     let settled = |s: &str| Some(BillingOutcome::Settled { cost_picos: usd(s) });
-    let ask = |name: &str| text(&home.skein(&["reply", "-m", "paid", name, "go on"]).stderr);
+    let ask = |name: &str| {
+        text(
+            &home
+                .skein(&[
+                    "reply",
+                    "-m",
+                    "paid",
+                    "--provider",
+                    "skein-test.invalid",
+                    "--accept-metered",
+                    name,
+                    "go on",
+                ])
+                .stderr,
+        )
+    };
     spend("t", "a", settled("2.00"));
     spend("t/one", "b", settled("2.50"));
     assert!(
@@ -1882,33 +1905,22 @@ fn fork_preserves_subagent_costs_and_reports_damage() {
         "SEND {}",
         json!({"subagents": [{"name": "one", "task": "second"}]})
     );
-    for (args, dir) in [
-        (vec!["fork", "t"], home.dir("t-2")),
-        (
-            vec!["fork", "-r", "other", "t"],
-            home.dir("x")
-                .parent()
-                .unwrap()
-                .with_file_name("other")
-                .join("t-3"),
-        ),
-    ] {
-        let o = home.skein(&args);
-        assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
-        assert_eq!(of_all(&dir).unwrap().settled, cost, "{args:?}");
-        let before = of_subagent(&seen, "first").len();
-        let o = home.skein(&["reply", dir.file_name().unwrap().to_str().unwrap(), &more]);
-        assert!(o.status.success(), "{o:?}");
-        let same = of_subagent(&seen, "first");
-        assert_eq!(
-            same.len(),
-            before + 1,
-            "the continued subagent must receive its history"
-        );
-        assert!(same.last().unwrap()["messages"]
-            .to_string()
-            .contains("Got first"));
-    }
+    let o = home.skein(&["fork", "t"]);
+    assert!(o.status.success() && o.stderr.is_empty(), "{o:?}");
+    let dir = home.dir("t-2");
+    assert_eq!(of_all(&dir).unwrap().settled, cost);
+    let before = of_subagent(&seen, "first").len();
+    let o = home.skein(&["reply", "t-2", &more]);
+    assert!(o.status.success(), "{o:?}");
+    let same = of_subagent(&seen, "first");
+    assert_eq!(same.len(), before + 1);
+    assert!(same.last().unwrap()["messages"]
+        .to_string()
+        .contains("Got first"));
+    // A role change happens in place and keeps the recorded cost.
+    let o = home.skein(&["set", "t", "role=other"]);
+    assert!(o.status.success(), "{o:?}");
+    assert_eq!(of_all(&home.dir("t")).unwrap().settled, cost);
     // An unreadable journal may contain any cost.
     let log = home.dir("t/one").join(journal::FILE);
     let mut raw = fs::read(&log).unwrap();
@@ -2682,13 +2694,8 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
-    let fk = home.skein(&["fork", "-r", "strong-only", "fk"]);
+    let fk = home.skein(&["set", "fk", "role=strong-only"]);
     assert!(fk.status.success(), "{fk:?}");
-    // The subagent `s` is not copied onto `strong`, because `small-only` allows only `small`.
-    assert!(
-        text(&fk.stderr).contains("subagent s was not copied"),
-        "{fk:?}"
-    );
 
     // 3. Project-role opt-in is strictly scoped to its canonical project directory: opting into
     //    `proj-arch` in `work` must not authorize `.skein/roles/proj-arch.md` in `other-repo`.

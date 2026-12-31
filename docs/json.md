@@ -26,6 +26,8 @@ readers MUST ignore unknown fields.
 | `skein add -j -l WORDS` | `skein_add: 1` |
 | `skein add -j MODEL` | `skein_add: 1` |
 | `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 1` |
+| `skein set -j THREAD` | `skein_set: 1` |
+| `skein set -j THREAD setting=value...` | `skein_set: 1` |
 | `skein role -j` | `skein_role: 1` |
 | `skein role -j NAME` | `skein_role: 3` |
 | `skein role --preview [-j] [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
@@ -295,6 +297,29 @@ Provider form (`skein add -j MODEL`): `skein_add: 1`, `model: string`, `efforts:
 `providers: array<ModelSummary>`.
 
 `ModelSummary`: `name: string`, `about: string`.
+
+## `skein_set` (version 1)
+
+Listing form, `skein set -j THREAD`:
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_set` | integer `1` | required |
+| `thread` | `string` | required |
+| `role` | `string` | required |
+| `fields` | `array<SetField>` | required |
+
+`SetField`: `key: string`, `value: string`, `at: integer|null` (the time the value was last set).
+
+Change form, `skein set -j THREAD setting=value...`:
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_set` | integer `1` | required |
+| `thread` | `string` | required |
+| `changed` | `boolean` | required |
+| `[adds_permissions]` | `array<string>` | optional when changed is true |
+| `[access]` | `Access` | optional when changed is true |
 
 ## `skein_model` (version 1)
 

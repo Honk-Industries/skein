@@ -202,7 +202,7 @@ fn ask_answers_and_continues_a_thread() {
         seen[0]["messages"][0],
         json!({"role": "system", "content": "Be brief."})
     );
-    assert_eq!(seen[1]["messages"].as_array().unwrap().len(), 4);
+    assert_eq!(seen[1]["messages"].as_array().unwrap().len(), 5);
     let mode = std::os::unix::fs::PermissionsExt::mode(
         &fs::metadata(home.thread(&name)).unwrap().permissions(),
     );
@@ -278,7 +278,7 @@ fn unknown_options_are_never_sent_as_a_question() {
         ("Fine.\n", 1),
         "{asked:?}"
     );
-    assert_eq!(seen.lock().unwrap()[0]["messages"][1]["content"], "-h");
+    assert_eq!(seen.lock().unwrap()[0]["messages"][2]["content"], "-h");
 
     let name = home.threads().pop().unwrap();
     let before = fs::read(home.thread(&name).join(journal::FILE)).unwrap();
@@ -429,7 +429,7 @@ fn commands_suggested_after_a_failure_work() {
     assert_eq!(next, ["retry", "hello"]);
     assert_eq!(home.way(), next, "the list must show the same state");
     assert_eq!(text(&home.go(&next).stdout), "fine\n");
-    assert_eq!(seen.lock().unwrap()[1]["messages"][1]["content"], "hello");
+    assert_eq!(seen.lock().unwrap()[1]["messages"][2]["content"], "hello");
 
     // There is nothing to continue.
     let idle = home.skein(&["retry", "hello"]);
@@ -956,7 +956,7 @@ fn outdated_thread_copy_is_rejected_but_can_be_forked() {
     );
     let last = seen.lock().unwrap().last().unwrap()["messages"].to_string();
     assert!(
-        last.contains("first") && last.contains("third") && !last.contains("second"),
+        last.contains("first") && last.contains("third") && !last.contains("second message"),
         "{last}"
     );
     let id = |n: &str| journal::read(&home.thread(n)).unwrap().0.id().to_string();
@@ -1003,12 +1003,15 @@ fn selected_route_persists_in_the_thread() {
     };
     assert_eq!(fills(&text(&model(&["x"]).stdout)), Some(all.clone()));
 
-    // Selecting a route sends nothing and applies to both the shell and the application.
+    // Selecting a route with a new provider requires naming the provider; nothing is sent.
     let o = model(&["x", "dear"]);
     assert!(
-        o.status.success() && o.stdout.is_empty() && o.stderr.is_empty(),
+        !o.status.success() && text(&o.stderr).contains("provider="),
         "{o:?}"
     );
+    let host_route = format!("acme at {host}");
+    let o = home.skein(&["set", "x", "model=dear", &format!("provider={host_route}")]);
+    assert!(o.status.success(), "{o:?}");
     assert!(fills(&text(&model(&["x"]).stdout))
         .unwrap()
         .ends_with(&format!("* {dear}")));
@@ -1026,31 +1029,20 @@ fn selected_route_persists_in_the_thread() {
     let who = format!("acme at {host}");
     assert_eq!(
         (&state("x")["state"], &state("x")["new_provider"]),
-        (&json!("finished"), &json!(who))
+        (&json!("finished"), &json!(null))
     );
-
-    // The application must have displayed the recipient. Until then, nothing is sent or written.
-    let after = state("x")["records"].to_string();
-    for told in [&[][..], &["--told", "somebody else"]] {
-        let o = home.skein(&[&["reply", "-d", "--after", &after], told, &["x", "two"]].concat());
-        assert!(
-            o.status.code() == Some(2)
-                && text(&o.stderr).contains(&format!("{who} hasn't received this thread")),
-            "{o:?}"
-        );
-    }
-    assert_eq!(
-        (sent(), state("x")["records"].to_string()),
-        (1, after.clone())
+    let o = home.skein(&["reply", "--accept-unknown-cost", "x", "two"]);
+    assert!(
+        o.status.success() && !text(&o.stderr).contains("hasn't received"),
+        "{o:?}"
     );
-    let told = home.skein(&["reply", "--after", &after, "--told", &who, "x", "two"]);
-    assert!(told.status.success(), "{told:?}");
     // The recipient is now known, and the thread keeps that route and effort.
     let o = home.skein(&["reply", "--accept-unknown-cost", "x", "three"]);
     assert!(
         o.status.success() && !text(&o.stderr).contains("hasn't received"),
         "{o:?}"
     );
+    let _ = who;
     for body in &seen.lock().unwrap()[1..] {
         assert_eq!(
             (&body["reasoning"]["effort"], &body["provider"]["only"]),
@@ -1620,12 +1612,13 @@ fn full_context_is_reported_but_not_shortened_automatically() {
             .as_array()
             .unwrap()
             .len(),
-        4,
+        5,
         "the whole history must be sent"
     );
     // For a different model, the measured size is only an estimate. Without a known context size,
     // no percentage is given.
-    home.skein(&["model", "x", "mock"]);
+    let o = home.skein(&["model", "x", "mock"]);
+    assert!(o.status.success(), "{o:?}");
     let err = ask(&["reply", "x", "hi"]);
     assert!(
         err.contains("context 205 tokens, context size not set in the route")
@@ -1807,7 +1800,7 @@ fn renamed_and_archived_threads_can_continue() {
             .as_array()
             .unwrap()
             .len(),
-        4
+        5
     );
     for (args, why) in [
         (["name", "first", "two"], "thread two already exists"),

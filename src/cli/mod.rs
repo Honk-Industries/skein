@@ -13,6 +13,7 @@ pub mod paths;
 pub mod prompt;
 pub mod roles;
 pub mod routes;
+pub mod set;
 pub mod setup;
 pub mod stats;
 pub mod threads;

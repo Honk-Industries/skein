@@ -309,36 +309,18 @@ impl View {
         &self.writes
     }
 
-    /// The tool definition. `requests` is the limit for one turn. Models that are not told about it
-    /// tend to use all requests for reading.
-    pub fn tool_schema(&self, requests: u32) -> Value {
-        let location = crate::prompts::tools::exec_local_location(
-            &self.folders[0],
-            &self.folders.join(", "),
-            &self.describe_permissions(),
-        );
-        self.schema(requests, &location)
+    /// The tool definition. Directories, access and the request limit are in the history note.
+    pub fn tool_schema(&self, _requests: u32) -> Value {
+        self.schema()
     }
 
-    /// The tool definition for web subagents. It omits the path of the page directory, which
-    /// changes every time and is irrelevant to the model.
-    pub fn pages_schema(&self, requests: u32, scope: &str) -> Value {
-        let location = crate::prompts::tools::exec_pages_location(scope, &PAGE_PROGRAMS.join(", "));
-        self.schema(requests, &location)
+    /// The tool definition for web subagents.
+    pub fn pages_schema(&self, _requests: u32, _scope: &str) -> Value {
+        self.schema()
     }
 
-    fn describe_permissions(&self) -> String {
-        match self.writes.as_slice() {
-            // Otherwise the model only answers that it cannot change files, without mentioning that
-            // another role can.
-            [] => crate::prompts::tools::exec_read_only_permissions(),
-            writable => crate::prompts::tools::exec_writable_permissions(&writable.join(", ")),
-        }
-    }
-
-    fn schema(&self, requests: u32, location: &str) -> Value {
-        let description =
-            crate::prompts::tools::exec_tool_description(location, self.max_output, requests);
+    fn schema(&self) -> Value {
+        let description = crate::prompts::tools::exec_tool_description_v4(self.max_output);
         json!({
             "type": "function",
             "function": {

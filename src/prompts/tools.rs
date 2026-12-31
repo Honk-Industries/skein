@@ -11,6 +11,7 @@ pub(crate) const METERED_MODEL_OFFER_LABEL: &str = "metered";
 
 /// The location clause of the `exec` description for a role with file access: the primary
 /// directory, the readable directories and the permission summary.
+#[cfg(test)]
 pub(crate) fn exec_local_location(
     primary_dir: &str,
     readable_dirs: &str,
@@ -20,6 +21,7 @@ pub(crate) fn exec_local_location(
 }
 
 /// The permission clause for a role whose commands cannot change files or reach the network.
+#[cfg(test)]
 pub(crate) fn exec_read_only_permissions() -> String {
     "All files are read-only and network access is disabled. If the user asks for file changes, \
      describe the proposed changes and note that they can continue in a writable role (/role lists \
@@ -28,6 +30,7 @@ pub(crate) fn exec_read_only_permissions() -> String {
 }
 
 /// The permission clause for a role whose commands can change files in the named directories.
+#[cfg(test)]
 pub(crate) fn exec_writable_permissions(writable_dirs: &str) -> String {
     format!(
         "Writable directories: {writable_dirs}. You can edit files with standard tools such as \
@@ -48,6 +51,7 @@ pub(crate) fn exec_online_scope(web: bool, has_search: bool) -> &'static str {
 
 /// The location clause of the `exec` description for an online subagent, with the programs that it
 /// may run.
+#[cfg(test)]
 pub(crate) fn exec_pages_location(scope: &str, programs: &str) -> String {
     format!(
         "in the read-only directory containing {scope}. No other files are accessible, no files can \
@@ -56,6 +60,8 @@ pub(crate) fn exec_pages_location(scope: &str, programs: &str) -> String {
 }
 
 /// The `exec` description, including the output limit and the request budget of the turn.
+#[cfg(test)]
+#[allow(dead_code)]
 pub(crate) fn exec_tool_description(
     location: &str,
     max_output_bytes: usize,
@@ -68,6 +74,14 @@ pub(crate) fn exec_tool_description(
          slices before making claims about omitted content. This turn allows {max_requests} model \
          requests, with the last request reserved for your final answer; batch independent commands \
          into a single response. Skein will notify you when to stop calling tools and answer."
+    )
+}
+
+/// The V4 `exec` description: directories, authority and the request limit are in the history
+/// note instead, so changing them keeps the prompt cache.
+pub(crate) fn exec_tool_description_v4(max_output_bytes: usize) -> String {
+    format!(
+        "Run a shell command (sh, with [[ ]] and <( )). $TMPDIR is writable and deleted after the command finishes. If output exceeds {max_output_bytes} bytes, the middle is omitted and omitted_bytes reports how many bytes were dropped; read the file or output in smaller slices before making claims about omitted content. Batch independent commands into a single response. Skein will notify you when to stop calling tools and answer."
     )
 }
 

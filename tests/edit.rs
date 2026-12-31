@@ -1546,33 +1546,23 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
     let role = json!({"routes": ["mock"], "view": {"read": ["."]}}).to_string();
     fs::write(home.0.join(".config/skein/roles/look.json"), role).unwrap();
     assert_eq!(home.skein(&["ask", "-n", "x", "Is 90 enough?"]).0, 0);
-    assert_eq!(home.skein(&["fork", "-r", "none", "x"]).0, 2);
-    let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert_eq!((code, out.as_str()), (0, "x-2\n"), "{err}");
-    let (code, _, err) = home.skein(&["reply", "x-2", "Then do it."]);
-    assert!(
-        code == 0 && err.contains("edit · mock") && err.contains("changed a.txt +1 -1"),
-        "{err}"
-    );
+    assert_eq!(home.skein(&["set", "x", "role=none"]).0, 2);
+    let (code, _, err) = home.skein(&["set", "x", "role=edit"]);
+    assert_eq!(code, 0, "{err}");
+    let (code, _, err) = home.skein(&["reply", "x", "Then do it."]);
+    assert!(code == 0 && err.contains("changed a.txt +1 -1"), "{err}");
     let sent = seen.lock().unwrap()[1].clone();
     assert!(
-        sent.contains("Is 90 enough?") && sent.contains("Writable directories:"),
+        sent.contains("Is 90 enough?") && sent.contains("change "),
         "{sent}"
     );
-    assert_eq!(home.skein(&["undo", "x-2"]).0, 0);
+    assert_eq!(home.skein(&["undo", "x"]).0, 0);
     assert_eq!(home.read("a.txt"), "90\n");
-    // The original thread is unchanged and cannot change any files.
+    // Reducing access in place stops changing files.
+    assert_eq!(home.skein(&["set", "x", "files=read"]).0, 0);
     let (code, _, err) = home.skein(&["reply", "x", "And you?"]);
-    assert!(
-        code == 0 && err.contains("look · mock") && !err.contains("can change"),
-        "{err}"
-    );
-    assert!(seen
-        .lock()
-        .unwrap()
-        .last()
-        .unwrap()
-        .contains("All files are read-only and network access is disabled. If the user asks"));
+    assert!(code == 0 && !err.contains("can change"), "{err}");
+    assert!(seen.lock().unwrap().last().unwrap().contains("Files: read"));
 }
 
 // DESIGN.md PERM-06
@@ -1590,32 +1580,18 @@ fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {
     );
     file("roles/look.json", json!({"routes": ["near"]}));
     assert_eq!(home.skein(&["ask", "-n", "x", "Between us"]).0, 0);
-    let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
+    // A new provider is refused without naming it, and the refusal names the command.
+    let (code, out, err) = home.skein(&["model", "x", "mock"]);
     assert!(
-        code == 2 && out.is_empty() && err.contains("mock, which role look does not"),
+        code == 2 && out.is_empty() && err.contains("provider="),
         "{code} {err}"
     );
-    assert!(
-        !home.skein(&["list"]).1.contains("x-2"),
-        "a failed fork must leave no files"
-    );
-    // If the role allows both, the fork uses its first route and reports this.
-    file("roles/look.json", json!({"routes": ["near", "mock"]}));
-    assert_eq!(home.skein(&["fork", "-r", "edit", "x"]).0, 0);
-    assert!(
-        seen.lock().unwrap().is_empty(),
-        "creating a copy must send no request"
-    );
-    let (code, _, err) = home.skein(&["reply", "--after", "6", "x-2", "go"]);
-    assert!(
-        code != 0 && err.contains("nothing was sent") && seen.lock().unwrap().is_empty(),
-        "{err}"
-    );
-    let (code, _, err) = home.skein(&["reply", "x-2", "go"]);
-    assert!(
-        code == 0 && err.contains("hasn't received this thread"),
-        "{err}"
-    );
+    assert!(seen.lock().unwrap().is_empty(), "no request may be sent");
+    let host = two.split('/').nth(2).unwrap();
+    let who = host.to_string();
+    let (code, _, err) = home.skein(&["set", "x", "model=mock", &format!("provider={who}")]);
+    assert_eq!(code, 0, "{err}");
+    assert!(seen.lock().unwrap().is_empty(), "setting sends nothing");
 }
 
 /// A role that can read the directory, in addition to the role that can change it.
@@ -1631,19 +1607,12 @@ fn fork_is_rejected_where_the_thread_could_not_continue() {
     only_reads(&home, &["mock"]);
     assert_eq!(home.skein(&["ask", "-n", "x", "q"]).0, 0);
     let refused = |why: &str| {
-        let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
-        assert!(
-            code != 0 && out.is_empty() && err.contains(why),
-            "{code} {err}"
-        );
-        assert!(
-            !home.skein(&["list"]).1.contains("x-2"),
-            "a failed fork must leave no files"
-        );
+        let (code, _, err) = home.skein(&["set", "x", "role=edit"]);
+        assert!(code != 0 && err.contains(why), "{code} {err}");
     };
     // The route file now specifies a different recipient.
     home.route("http://127.0.0.1:9/v1");
-    refused("x can't continue at the moment: route \"mock\" has changed");
+    refused("route \"mock\" has changed");
     home.route(&url);
     // The path now leads to a different directory.
     let (work, old, other) = (
@@ -1669,46 +1638,19 @@ fn fork_is_rejected_if_no_command_could_run() {
         .output()
         .unwrap();
     assert!(ask.status.success(), "{ask:?}");
-    let copy = home
-        .command(&["fork", "-r", "edit", "x"])
+    let set = home
+        .command(&["set", "x", "role=edit"])
         .current_dir(&home.0)
         .output()
         .unwrap();
-    let err = String::from_utf8_lossy(&copy.stderr);
+    let err = String::from_utf8_lossy(&set.stderr);
     assert!(
-        !copy.status.success() && err.contains("would expose the entire home directory"),
+        !set.status.success() && err.contains("would expose the entire home directory"),
         "{err}"
     );
-    assert!(!home.skein(&["list"]).1.contains("x-2"));
-    // A thread whose directory is missing can be forked into a different one.
-    assert_eq!(home.skein(&["ask", "-r", "edit", "-n", "f", "q"]).0, 0);
-    let gone = home.0.join("gone");
-    fs::create_dir(&gone).unwrap();
-    let skein = env!("CARGO_BIN_EXE_skein");
-    let copy = Command::new("/bin/sh")
-        .args([
-            "-c",
-            &format!(
-                "cd '{0}' && rmdir '{0}' && exec '{skein}' fork -r edit f",
-                gone.display()
-            ),
-        ])
-        .env("HOME", &home.0)
-        .output()
-        .unwrap();
-    assert!(copy.status.success(), "{copy:?}");
-    // The thread had no file access and thus no directory, so the fork uses the current one.
-    let (code, out, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert!(code == 0 && out == "x-2\n", "{err}");
+    // The thread keeps its recorded access when the change is refused.
     let list: Value = serde_json::from_str(&home.skein(&["list", "-aj"]).1).unwrap();
-    let of = |name: &str| {
-        let all = list["threads"].as_array().unwrap();
-        all.iter().find(|t| t["name"] == name).unwrap()["folder"].clone()
-    };
-    assert_eq!(
-        (of("x"), of("x-2")),
-        (json!(home.0), json!(home.0.join("work")))
-    );
+    assert_eq!(list["threads"][0]["role"], "talk");
 }
 
 #[test]
@@ -1721,10 +1663,10 @@ fn changes_can_be_undone_from_a_read_only_fork() {
         home.skein(&["ask", "-r", "edit", "-n", "x", "make it"]).0,
         0
     );
-    assert_eq!(home.skein(&["fork", "-r", "look", "x"]).1, "x-2\n");
-    let (_, _, err) = home.skein(&["diff", "x-2"]);
+    assert_eq!(home.skein(&["set", "x", "role=look"]).0, 0);
+    let (_, _, err) = home.skein(&["diff", "x"]);
     assert!(err.contains("in place: undo can revert all of it"), "{err}");
-    let (code, out, err) = home.skein(&["undo", "x-2"]);
+    let (code, out, err) = home.skein(&["undo", "x"]);
     assert_eq!(
         (code, home.read("new"), home.read("old")),
         (0, "gone".into(), "1\n".into()),
@@ -1755,8 +1697,8 @@ fn pending_read_only_command_is_not_run_with_write_access() {
     }
     assert_eq!(home.skein(&["stop", "x"]).0, 0);
     work.wait().unwrap();
-    assert_eq!(home.skein(&["fork", "-r", "edit", "x"]).0, 0);
-    let (code, out, err) = home.skein(&["retry", "x-2"]);
+    assert_eq!(home.skein(&["set", "x", "files=edit"]).0, 0);
+    let (code, out, err) = home.skein(&["retry", "x"]);
     assert!(code == 0 && out.contains("I see"), "{out} {err}");
     assert_eq!(home.read("pwned"), "gone");
     assert!(seen
@@ -1774,7 +1716,6 @@ fn fork_with_another_model_keeps_the_pinned_effort() {
     let key = home.0.join("key");
     fs::write(&key, "none\n").unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-    // No request is sent to these.
     let route = |name: &str, efforts: &[&str]| {
         let v = json!({"base_url": "https://openrouter.ai/api/v1", "model": name, "billing": "metered",
             "credential_file": key, "provider_only": ["acme"], "expected_response_provider": "acme", "efforts": efforts});
@@ -1792,19 +1733,25 @@ fn fork_with_another_model_keeps_the_pinned_effort() {
     let edit = json!({"routes": ["far"], "view": {"read": ["."], "write": ["."]}}).to_string();
     fs::write(home.0.join(".config/skein/roles/edit.json"), edit).unwrap();
     assert_eq!(home.skein(&["ask", "-n", "x", "q"]).0, 0);
-    assert_eq!(home.skein(&["model", "-e", "high", "x", "near"]).0, 0);
-    let (code, _, err) = home.skein(&["fork", "-r", "edit", "x"]);
+    let (code, _, err) = home.skein(&[
+        "set",
+        "x",
+        "model=near",
+        "provider=acme at openrouter.ai",
+        "metered=yes",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(home.skein(&["effort", "x", "high"]).0, 0);
+    // Applying a role in place keeps the current model and pinned effort.
+    assert_eq!(home.skein(&["set", "x", "role=edit"]).0, 0);
+    assert!(home.skein(&["effort", "x"]).1.contains("* high  pinned"));
+    assert!(home.skein(&["model", "x"]).1.contains("* near"));
+    // Selecting a model without support for the pin is reported.
+    let (code, _, err) = home.skein(&["model", "x", "far"]);
     assert!(
         code != 0 && err.contains("high"),
         "selecting a model without support for the pin must be reported: {code} {err}"
     );
-    route("far", &["low", "high"]);
-    let (code, _, err) = home.skein(&["fork", "-r", "edit", "x"]);
-    assert!(
-        code == 0 && err.contains("role edit doesn't allow near; the copy uses far"),
-        "{err}"
-    );
-    assert!(home.skein(&["effort", "x-2"]).1.contains("* high  pinned"));
 }
 
 // DESIGN.md CTX-02 CTX-03

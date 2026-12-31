@@ -1330,23 +1330,8 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
             "{told}"
         );
     }
-    // A fork in a project, with a role defined only there, contains the subagent and its cost.
-    fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
+    // Without the user's permission, it has no tools and answers directly.
     home.role(json!({"web": true}));
-    fs::write(
-        home.0.join("work/.skein/roles/proj.json"),
-        "{\"like\": \"look\"}",
-    )
-    .unwrap();
-    let o = home.skein(&["fork", "-r", "proj", "t"]);
-    assert!(
-        o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("were not copied"),
-        "{o:?}"
-    );
-    assert!(home
-        .0
-        .join(".local/state/skein/threads/proj/t-2/helpers/w")
-        .exists());
     // Without the user's permission, it has no tools and answers directly.
     assert!(home
         .skein(&["role", "-s", "web=off", "talk"])

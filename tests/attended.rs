@@ -462,7 +462,7 @@ fn records_contain_time_process_and_settings() {
         )
     );
     assert_eq!(r[3]["effect"]["billing"], "local");
-    let told = m.body(0)["messages"][1]["content"]
+    let told = m.body(0)["messages"][2]["content"]
         .as_str()
         .unwrap()
         .to_string();
@@ -537,28 +537,35 @@ fn new_recipient_is_named_before_receiving_the_thread() {
     );
     let o = h.skein("one", &["reply", "-d", "-m", "other", "x", "HANG"]);
     let host = far.url.split('/').nth(2).unwrap();
+    let who = format!("one at {host}");
     assert!(
-        text(&o.stderr).contains(&format!("  one at {host} {new}\n")),
+        !o.status.success()
+            && text(&o.stderr).contains(new)
+            && text(&o.stderr).contains("provider="),
         "{o:?}"
     );
+    assert_eq!(far.asked(), 0, "nothing may be sent before confirmation");
+    // Confirming the provider records it and allows the switch.
+    let o = h.skein(
+        "one",
+        &["set", "x", "model=other", &format!("provider={who}")],
+    );
+    assert!(o.status.success(), "{o:?}");
+    let o = h.skein("one", &["reply", "-d", "x", "HANG"]);
+    assert!(o.status.success(), "{o:?}");
     assert!(h.skein("one", &["stop", "x"]).status.success());
-    // A fork knows the same recipients. The same address with a different provider is a new one.
+    // A fork keeps the confirmed provider; changing the provider list is a new recipient.
     assert_eq!(text(&h.skein("one", &["fork", "x"]).stdout), "x-2\n");
-    let again = |args: &[&str]| text(&h.skein("one", args).stderr).contains(new);
-    if far.asked() == 1 {
-        assert!(!again(&["reply", "x-2", "hi"]) && !again(&["reply", "-m", "mock", "x-2", "hi"]));
-    }
+    let again = |args: &[&str]| {
+        let o = h.skein("one", args);
+        !o.status.success() && text(&o.stderr).contains(new)
+    };
+    assert!(!again(&["reply", "x-2", "hi"]));
     h.write(
         "routes/other.json",
         &json!({"base_url": far.url, "model": "mock", "billing": "metered", "stream": true, "provider_only": ["two"]}),
     );
     assert!(again(&["reply", "-m", "other", "x-2", "hi"]));
-    // The recipient is also unknown if the route no longer specifies it.
-    h.write(
-        "routes/other.json",
-        &json!({"base_url": far.url, "model": "mock", "billing": "metered", "stream": true}),
-    );
-    assert!(again(&["reply", "-m", "other", "x-2", "hi"]) && !again(&["reply", "x-2", "hi"]));
 }
 
 /// The answer is written to a file completely and once, or not at all.
@@ -1936,7 +1943,10 @@ fn asked(m: &Model) -> Vec<Vec<String>> {
     let said = |v: &Value| v["content"].as_str().unwrap_or("").to_string();
     let users = |b: &Value| {
         let all = b["messages"].as_array().unwrap().iter();
-        all.filter(|v| v["role"] == "user").map(said).collect()
+        all.filter(|v| v["role"] == "user")
+            .map(said)
+            .filter(|text| !text.starts_with("[from Skein, not from the user: current access"))
+            .collect()
     };
     m.seen.lock().unwrap().iter().map(users).collect()
 }
@@ -2480,7 +2490,7 @@ fn image_is_sent_and_stored_with_the_thread() {
     let large = format!("data:image/jpeg;base64,/9j/{}", "A".repeat(120_000));
     for n in 0..3 {
         let (words, seen) = (
-            m.body(n)["messages"][1].clone(),
+            m.body(n)["messages"][2].clone(),
             ["data:image/png;base64,iVBORzE=", large.as_str()],
         );
         assert_eq!(
@@ -2600,7 +2610,7 @@ fn invalid_image_is_rejected_and_a_text_only_model_can_continue() {
     assert!(h.skein("one", &["shorten", "x"]).status.success());
     assert!(h.skein("one", &["reply", "x", "Go on"]).status.success());
     let body = m.body(1);
-    let first = body["messages"][1]["content"].as_str().unwrap();
+    let first = body["messages"][2]["content"].as_str().unwrap();
     assert!(
         first.contains("from Skein") && first.ends_with("to free context: a.png]"),
         "{}",

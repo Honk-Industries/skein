@@ -1345,6 +1345,7 @@ pub(crate) fn turns_for(
     let mut out = Vec::new();
     let (short, by_user) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
     let mut numbers = 0;
+    let mut previous_terms: Option<&Terms> = None;
     for (i, r) in records.iter().enumerate() {
         match r {
             Record::Say {
@@ -1396,6 +1397,20 @@ pub(crate) fn turns_for(
                     ));
                 }
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
+            }
+            Record::Terms(terms) => {
+                let changed = previous_terms
+                    .is_none_or(|prev| prev.folder != terms.folder || prev.access != terms.access);
+                let subagent = terms
+                    .system
+                    .as_deref()
+                    .is_some_and(|s| s.contains("You are a subagent:"));
+                if changed && !subagent {
+                    if let Some(note) = crate::prompts::runtime::access_note(terms, version) {
+                        out.push(Turn::User(Cow::Owned(note), &[]));
+                    }
+                }
+                previous_terms = Some(terms);
             }
             Record::Page { links, .. } | Record::Search { links, .. } => numbers += links.len(),
             // Tell the model that the changes were undone, because it would otherwise assume that

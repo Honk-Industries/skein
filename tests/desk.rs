@@ -124,6 +124,7 @@ fn terms() -> Terms {
         tool_guidance: None,
         access: skein::access::Access::default(),
         prompts: None,
+        confirmed_providers: Vec::new(),
         legacy: false,
         delegation: None,
         delegation_pinned: false,
@@ -1902,7 +1903,10 @@ fn copy_ends_before_everything_sent_with_the_message() {
     let o = h.skein(&["fork", "-b", "3", "t"]);
     let copy = String::from_utf8(o.stdout).unwrap().trim().to_string();
     let copied = journal::read(&h.dir("look", &copy)).unwrap().0;
-    assert!(copied.terms().unwrap().access.reads.is_empty());
+    assert_eq!(
+        copied.terms().unwrap().access.reads,
+        vec!["/usr/share".to_string()]
+    );
     let says = |r: &&Record| matches!(r, Record::Say { .. });
     assert_eq!(copied.records.iter().filter(says).count(), 1);
 }
@@ -1922,7 +1926,6 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
         json!({"base_url": "http://127.0.0.1:1", "model": "mock", "billing": "local"}),
     );
     put("roles/look.json", json!({"routes": ["mock"]}));
-    put("roles/plain.json", json!({"like": "look"}));
     let turn = |text: &str, id: &str| vec![say(text), request(id), paid(id)];
     drop(h.thread("look", "t", turn("One", "a")));
     let mut web = turn("Find it", "w1");
@@ -1936,16 +1939,11 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
             .unwrap()
             .settled
     };
-    let o = h.skein(&["fork", "-r", "plain", "t"]);
-    let error = String::from_utf8_lossy(&o.stderr);
-    assert!(
-        error.contains("w was not copied, but its cost still counts"),
-        "{error}"
-    );
+    let o = h.skein(&["fork", "t"]);
+    assert!(o.status.success(), "{o:?}");
     let copy = String::from_utf8(o.stdout).unwrap().trim().to_string();
-    assert!(!h.dir("plain", &format!("{copy}/helpers/w")).exists());
     assert!(total("look", "t") > PicoUsd::ZERO);
-    assert_eq!(total("plain", &copy), total("look", "t"));
+    assert_eq!(total("look", &copy), total("look", "t"));
 }
 
 /// Interrupted model and tool intents must never claim delivery or execution, must keep the billing

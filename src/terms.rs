@@ -33,6 +33,9 @@ pub struct Terms {
     /// Prompts a lead may choose for subagents. It grants no access, so it stays outside `Access`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prompts: Option<Vec<String>>,
+    /// Providers the user confirmed for this thread before they received any history.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub confirmed_providers: Vec<String>,
     /// Set when this value was read from the flat fields of an older journal.
     #[serde(skip)]
     pub legacy: bool,
@@ -65,6 +68,8 @@ struct TermsRaw {
     access: Option<Access>,
     #[serde(default)]
     prompts: Option<Vec<String>>,
+    #[serde(default)]
+    confirmed_providers: Vec<String>,
     #[serde(default)]
     reads: Vec<String>,
     #[serde(default)]
@@ -118,6 +123,7 @@ impl<'de> Deserialize<'de> for Terms {
             tool_guidance: raw.tool_guidance,
             access,
             prompts: raw.prompts,
+            confirmed_providers: raw.confirmed_providers,
             legacy,
             delegation: raw.delegation,
             delegation_pinned: raw.delegation_pinned,
@@ -485,6 +491,7 @@ impl Terms {
             tool_guidance: cfg.tool_guidance.clone(),
             access: Self::access_of(cfg),
             prompts: None,
+            confirmed_providers: Vec::new(),
             legacy: false,
             delegation: cfg.delegation,
             delegation_pinned: false,
@@ -817,6 +824,7 @@ impl Terms {
             tool_guidance,
             access,
             prompts: old.prompts.clone(),
+            confirmed_providers: old.confirmed_providers.clone(),
             legacy: false,
             delegation,
             delegation_pinned,

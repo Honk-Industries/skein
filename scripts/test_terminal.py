@@ -772,7 +772,7 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.key("Enter")
         self.assertIsNotNone(p.until_flat("changes files"), p.screen())
         p.type("edit")
-        self.assertIsNotNone(p.until_flat("before a copy of clarify-now"), p.screen())
+        self.assertIsNotNone(p.until_flat("before changing the role of clarify-now"), p.screen())
         p.key("Enter")
         self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
         self.assertIn("commands can change this directory", p.flat())
@@ -785,7 +785,7 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.key("BTab")
         self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
         self.assertIn("commands can change this directory", p.flat())
-        self.assertIn("Enter forks", p.flat())
+        self.assertIn("Enter applies", p.flat())
         # Mutate the target role externally while confirmation is open -> Enter must NOT fork.
         self.assertEqual(self.home.run("role", "-s", "requests=9", "edit")[0], 0)
         time.sleep(0.55)  # App's deliberate 500ms confirmation anti-repeat guard.
@@ -802,20 +802,20 @@ class TerminalIntegrationTests(unittest.TestCase):
         time.sleep(0.55)
         p.key("Enter")
         self.assertIsNotNone(
-            p.until_flat("Forked into clarify-now-2 with role edit."),
+            p.until_flat("Changed to role edit in place."),
             p.screen(),
         )
         self.assertIn("Escalated follow-up", p.flat())
-        threads_after_fork = {
+        threads_after_change = {
             t["name"]: t["role"]
             for t in json.loads(self.home.run("list", "-j")[1])["threads"]
         }
-        self.assertEqual(threads_after_fork["clarify-now"], "look")
-        self.assertEqual(threads_after_fork["clarify-now-2"], "edit")
-        MockModel.replies[:] = ["Forked into edit."]
+        self.assertEqual(threads_after_change["clarify-now"], "look")
+        self.assertNotIn("clarify-now-2", threads_after_change)
+        MockModel.replies[:] = ["Changed role."]
         p.key("Enter")
-        self.assertIsNotNone(p.until(r"Forked into edit\."), p.screen())
-        self.assertIsNotNone(p.until(r"Say something to clarify-now-2"), p.screen())
+        self.assertIsNotNone(p.until(r"Changed role\."), p.screen())
+        self.assertIsNotNone(p.until(r"Say something to clarify-now"), p.screen())
 
         # 8. Real filesystem draft-storage error keeps draft intact (WORK-03), and Ctrl-X
         #    background/restore persists draft across full restart.

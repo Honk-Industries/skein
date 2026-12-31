@@ -634,7 +634,7 @@ impl App {
         );
         say(
             S::Bold,
-            "Enter forks into this role · Shift-Tab next role · Esc cancels",
+            "Enter applies this role · Shift-Tab next role · Esc cancels",
         );
         out
     }
