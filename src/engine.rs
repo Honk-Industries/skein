@@ -24,7 +24,7 @@ use crate::provider::{
     dispatch, Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction, NO_ANSWER,
 };
 use crate::run::{RunConfig, ViewSettings};
-use crate::sandbox::{plain_path, End, PrivateFolder, View};
+use crate::sandbox::{plain_path, End, Finished, PrivateFolder, View};
 use crate::search;
 use crate::spend::Spend;
 use crate::subagents;
@@ -550,6 +550,11 @@ fn run_exec(view: &View, call: &ToolCall, wall: Duration) -> (ToolResult, Option
         Err(e) if e.starts_with("sandbox_unavailable:") => return refuse(false, e),
         Err(e) => return refuse(true, format!("exec_failed: {e}")),
     };
+    finished_result(done)
+}
+
+/// Turn the result of a command into the result the model receives.
+fn finished_result(done: Finished) -> (ToolResult, Option<String>) {
     let mut content = json!({"output": done.output.text()});
     if done.output.omitted() > 0 {
         content["omitted_bytes"] = json!(done.output.omitted());
@@ -2352,4 +2357,32 @@ fn execute_rejects_unavailable_confinement_before_sending_any_request() {
         let err = result.error.as_deref().unwrap_or("");
         assert!(err.starts_with("sandbox_unavailable:"), "{err}");
     }
+}
+
+// DESIGN.md CMD-10
+#[test]
+fn incomplete_termination_is_reported_in_tool_result() {
+    let done = |end, left: &str| Finished {
+        end,
+        output: crate::sandbox::Output::default(),
+        left: Some(left.to_string()),
+        used: None,
+        kept: None,
+    };
+    let left = "failed to terminate a process started by the command";
+    let (result, moved) = finished_result(done(End::Exited(0), left));
+    assert!(moved.is_none());
+    assert!(result.ran);
+    let expected = format!("still_running: {left}");
+    assert_eq!(result.error.as_deref(), Some(expected.as_str()));
+    let content: Value = serde_json::from_str(&result.content).unwrap();
+    assert_eq!(content["error"], expected);
+    assert_eq!(content["exit_code"], 0);
+
+    let (result, _) = finished_result(done(End::TimedOut, left));
+    let expected = format!(
+        "{}; still_running: {left}",
+        crate::prompts::errors::EXEC_TIMED_OUT
+    );
+    assert_eq!(result.error.as_deref(), Some(expected.as_str()));
 }
