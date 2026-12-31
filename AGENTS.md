@@ -36,8 +36,9 @@ Ask the owner before you do any of the following.
 - Make a live model request, including a subscription request or a model review.
 - Read or use credentials or account sign-ins.
 - Add a dependency, weaken a guarantee, or raise a default spending limit.
-- Commit an executable file without its source, or a file under a license whose
-  SPDX identifier is not in `ALLOWED_SPDX_TOKENS` in `scripts/check_deps.py`.
+- Commit an executable file without corresponding source, a file with no SPDX
+  license identifier, or a file under a license expression with any term that is
+  not in `ALLOWED_SPDX_TOKENS` in `scripts/check_deps.py`.
 - Start an unrequested goal from DESIGN.md.
 - Delete user data, remove untracked files or branches you did not create, or
   discard another session's work. You can remove obsolete tracked code within
@@ -53,7 +54,8 @@ Approval covers the authorized task. Do not ask again within that scope.
 Research, planning, implementation, committing, pushing, and publication are
 separate activities. Permission for one does not include the others, except that
 a request to change the repository includes the commits and pushes described in
-[Workflow](#workflow), unless the owner limits the request. A request to
+[Workflow](#workflow), unless the owner limits the request. A request that names
+only one activity, such as committing, grants only that activity. A request to
 investigate or plan does not permit changes.
 
 An unrelated message from the owner does not approve a pending proposal.
@@ -266,7 +268,8 @@ explains why the order matters.
 - Add regression tests for fixes and preserve tests of guarantees.
 - Name a test for the behavior it verifies.
 - Cite the relevant `DESIGN.md` ID above each guarantee test, for example
-  `// DESIGN.md WEB-04`. Use `#` in Python.
+  `// DESIGN.md WEB-04`. Use `#` in Python. A guarantee-ID citation is an
+  exception to the complete-sentence comment rule.
 - Give enough context in a failure message to distinguish the expected result
   from the observed result.
 - Use loopback mocks only. Tests must not contact real providers or spend money.
@@ -295,7 +298,9 @@ inputs. Report exact commands and outcomes. If you substitute a check, name the
 original check and give the reason. Fix failures and repeat affected checks. A
 check that inspects the commit or a clean clone of it requires the committed
 result and runs after the commit; the packaging dry run is the only such check
-in the table. Other checks, including `scripts/check.sh`, run before the commit.
+in the table. Other standalone checks, including `scripts/check.sh`, run before
+the commit. A `scripts/check.sh` invocation inside the packaging dry run is part
+of that dry run.
 
 Non-normative prose edits need no code tests. Changes to guarantees require
 their tests, and interface changes require the manual checks.
@@ -344,7 +349,7 @@ python3 scripts/check_language.py
 | `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
 | `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
 | `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Not part of `check.sh`. Required as the baseline when optimizing the behavior it covers. | `0` when it completes, nonzero if it cannot run |
-| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory findings do not fail verification; inability to run the script is a verification failure. | `0` when it completes, nonzero if it cannot run |
+| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory findings do not fail verification; if the script is invoked and cannot complete, that is a verification failure. | `0` when it completes, nonzero if it cannot run |
 
 Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
 `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit statuses.
@@ -367,15 +372,16 @@ comments, and commit messages. Commit-specific conventions take precedence over
 general prose conventions in commit messages.
 
 Preserve qualifications and uncertainty in all text, in particular about
-outcomes and charges. A qualification that states real uncertainty is not a word
-that suggests doubt about a known fact. Preserve intentional humor and the
-voices of Gossamer, Frank, and Wayne in all text. Avoid personification
-elsewhere.
+outcomes and charges. Preserve intentional humor and the voices of Gossamer,
+Frank, and Wayne in all text. Avoid personification elsewhere.
 
-Interface text, such as labels and prompts, can use contractions and humor even
-when it is part of documentation. The Documentation Project avoids both.
-ASD-STE100 principles apply to technical documentation and commit messages, not
-to interface text.
+Interface text, such as labels and prompts, is not technical documentation,
+comments, or commit messages for the general rules in this section. It can use
+contractions, humor, and sentence fragments. The rules against slang, invented
+terminology, and ambiguous references still apply to interface text. The
+Documentation Project avoids contractions and humor. ASD-STE100 principles apply
+to technical documentation, comments, and commit messages, not to interface
+text.
 
 ### Sentences
 
@@ -402,7 +408,8 @@ to interface text.
   reader, such as "basically".
 - Avoid Latin abbreviations.
 - Avoid words that suggest doubt, such as "might" or "should", about known
-  facts. State real uncertainty.
+  facts. Use them to state real uncertainty, and do not remove a qualifier that
+  expresses real uncertainty.
 - Expand an abbreviation at its first use in a document unless it is generally
   known.
 - Use American English spelling and the serial comma.
@@ -449,7 +456,8 @@ the repository, including the guarantees in DESIGN.md and the JSON interface.
 - Use ordinary technical English in explanations, examples, comments, manual
   pages, and historical notes unless quoting a requirement.
 
-BCP 14 takes precedence over other drafting conventions for requirement levels.
+BCP 14 takes precedence over other drafting conventions for requirement
+terminology and levels.
 
 ### Messages, prompts, and structured data
 
