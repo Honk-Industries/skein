@@ -5946,9 +5946,9 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "view": self.view([work], [work], timeout_seconds=5),
             },
         )
-        task = "saving filter " + "x" * 4500
+        task = "saving filter"
         cmd_a = "printf 'a%0300d' 0"
-        cmd_b = "printf 'b%0890d' 0"
+        cmd_b = "printf 'b%03999d' 0"
         Handler.reset(
             {
                 task: [
@@ -5992,6 +5992,55 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(r["tail"], {"kind": "clean"})
         kinds = [record["kind"] for record in r["records"]]
         self.assertNotIn("shortened", kinds)
+        # Snapshot the journal as it stood before the final request.
+        tool_idxs = [
+            i
+            for i, record in enumerate(r["records"])
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tool_idxs), 2)
+        pre_records = [
+            record
+            for record in r["records"][: tool_idxs[1] + 1]
+            if record.get("kind") != "open"
+        ]
+        tmp = Path(tempfile.mkdtemp(prefix="skein-cobol-filter-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        pre_dir = tmp / "journal"
+        pre_dir.mkdir()
+        records_path = tmp / "records.json"
+        records_path.write_text(json.dumps(pre_records))
+        subprocess.run(
+            [str(DIFF), "make-records", str(pre_dir), str(records_path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        usage = json.loads(
+            subprocess.run(
+                [str(DIFF), "context-usage", str(pre_dir)],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+        self.assertTrue(usage["ok"], usage)
+        self.assertGreaterEqual(
+            (usage["measured"] or 0) + usage["estimated"], 1000
+        )
+        newest = json.loads(
+            subprocess.run(
+                [str(DIFF), "journal-newest", str(pre_dir), "250"],
+                capture_output=True,
+                text=True,
+                check=True,
+            ).stdout
+        )
+        self.assertTrue(newest["ok"], newest)
+        self.assertIsNotNone(newest["kept"], newest)
+        self.assertLess(
+            usage["outputs"] - newest["kept"]["tokens"], 100, (usage, newest)
+        )
         checked = self.assert_bodies_match(thread_dir, [task])
         self.assertEqual(len(checked["checks"]), 3)
         requests = Handler.seen_for(task)

@@ -132,6 +132,7 @@ class JsonParserTests(unittest.TestCase):
         self.assertEqual(self.run_probe("{}"), "OBJECT 0")
         self.assertEqual(self.run_probe("[]"), "ARRAY 0")
         self.assertEqual(self.run_probe('{"a":1,"b":2,"c":3}'), "OBJECT 3")
+        self.assertEqual(self.run_probe('{"\\u0061":1}'), "OBJECT 1")
         self.assertEqual(self.run_probe("[1,2,3,4,5]"), "ARRAY 5")
 
     def test_malformed_inputs(self):

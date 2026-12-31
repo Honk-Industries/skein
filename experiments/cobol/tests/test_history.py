@@ -793,7 +793,8 @@ class HistoryTests(unittest.TestCase):
     def test_shortened_duplicate_keys_last_wins(self):
         output = "line\n" + "d" * 320
         content = (
-            '{"metric":1,"metric":2,"nested":{"k":1,"k":2},'
+            '{"metric":1,"\\u006detric":2,'
+            '"nested":{"k":1,"\\u006b":2},'
             '"output":' + json.dumps(output) + ',"exit_code":0}'
         )
         call = tool_call("call_1", "exec", "{}")

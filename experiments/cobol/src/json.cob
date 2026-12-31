@@ -1214,13 +1214,11 @@
                        ADD 1 TO J-U-IN
                     WHEN 117
                        ADD 1 TO J-U-IN
-                       MOVE J-U-IN TO J-POS
-                       PERFORM P-HEX4
+                       PERFORM P-U-HEX4
                        IF J-FAIL = 1
                           EXIT PERFORM
                        END-IF
                        MOVE J-HEX-VAL TO J-UNIT
-                       ADD 4 TO J-U-IN
                        IF J-UNIT >= 55296 AND J-UNIT <= 56319
                           IF J-U-IN + 5 > J-U-END
                              MOVE "invalid_escape" TO J-ERR
@@ -1228,13 +1226,11 @@
                              EXIT PERFORM
                           END-IF
                           ADD 2 TO J-U-IN
-                          MOVE J-U-IN TO J-POS
-                          PERFORM P-HEX4
+                          PERFORM P-U-HEX4
                           IF J-FAIL = 1
-                          EXIT PERFORM
-                       END-IF
+                             EXIT PERFORM
+                          END-IF
                           MOVE J-HEX-VAL TO J-UNIT2
-                          ADD 4 TO J-U-IN
                           COMPUTE J-CODEPOINT =
                              65536 + (J-UNIT - 55296) * 1024
                              + (J-UNIT2 - 56320)
@@ -1248,6 +1244,30 @@
                  END-EVALUATE
               END-IF
            END-PERFORM
+           EXIT.
+
+      * Decode four hex digits at J-U-IN without touching the parser
+      * position J-POS, which still points past the enclosing string.
+       P-U-HEX4.
+           MOVE 0 TO J-HEX-VAL
+           MOVE 1 TO J-HEX-OK
+           PERFORM VARYING J-HEX-POS FROM 1 BY 1 UNTIL J-HEX-POS > 4
+              IF J-U-IN > J-U-END
+                 MOVE 0 TO J-HEX-OK
+                 EXIT PERFORM
+              END-IF
+              MOVE J-SRC(J-U-IN:1) TO J-HEX-CH
+              PERFORM P-HEX-DIGIT
+              IF J-HEX-OK = 0
+                 EXIT PERFORM
+              END-IF
+              COMPUTE J-HEX-VAL = J-HEX-VAL * 16 + J-HEX-D
+              ADD 1 TO J-U-IN
+           END-PERFORM
+           IF J-HEX-OK = 0
+              MOVE "invalid_escape" TO J-ERR
+              PERFORM P-SET-ERR
+           END-IF
            EXIT.
 
        P-U-PUT.
