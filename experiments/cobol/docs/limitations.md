@@ -9,7 +9,8 @@ uses fixed working-storage tables with explicit errors:
   1 MiB; unescaped string output: 1 MiB.
 - Journal raw file: 4 MiB; blob pool: 4 MiB; records: 8,192; effect IDs and
   ask IDs: 256 bytes each.
-- Provider response: 4 MiB; subagent content/output buffers: 1 MiB per result.
+- Provider profile/body: 4 MiB; HTTP request buffer 4,259,840 bytes with
+  explicit bounds errors; subagent content/output buffers: 1 MiB per result.
 - Orchestrator jobs: 8 (matching `MAX_SUBAGENTS`), job JSON pool: 4 MiB.
 - Configuration arrays: 64 provider pins, 64 efforts, 64 conditional prices
   per price; strings in paths are limited to 4 KiB; schema errors use
@@ -25,10 +26,15 @@ uses fixed working-storage tables with explicit errors:
   entries, 64 paths per intersection, 1 MiB canonical view/system output.
 - Worker: role policy paths and names are bounded by the linkage sizes (route
   names over 256 bytes are rejected); fixed working storage makes a worker
-  process use roughly 168 MiB RSS in the benchmark.
+  process use roughly 173 MiB RSS in the benchmark.
 
-Exceeding these limits returns an explicit `resource_limit:` or
-`string_too_long` error rather than truncating silently.
+Most limits return an explicit `resource_limit:` or `string_too_long` error
+rather than truncating silently. Orchestrator stdout and stderr diagnostic
+captures are intentionally bounded to 64 KiB and 4 KiB for memory safety;
+result construction and journal records use explicit limits. The orchestrator
+uses a synthetic job API and does not run production `Lead::prepare`; it does
+not divide a shared request pool or establish a common deadline beyond each
+job's own limits.
 
 ## Journal and result gaps
 
@@ -39,8 +45,10 @@ Exceeding these limits returns an explicit `resource_limit:` or
   type checks rather than complete nested unknown-key validation.
 - `src/journal_write.cob` accepts a caller-supplied JSON object and frames it.
   It does not validate record semantics before writing; callers must provide
-  valid records. It does not implement recovery, fork, export, anchors, or v1
-  migration.
+  valid records. The worker holds a run-level `writer.lock` for its whole turn
+  (journal appends in the same process use the `-2` sentinel and skip
+  re-locking), preventing concurrent worker interleaving. It does not implement
+  recovery, fork, export, anchors, or v1 migration.
 - `src/result.cob` does not populate `sources` for web answers. `searched`
   formatting implements the common query/error shape but not all Unicode
   whitespace and control-character handling of `page::plain`/Rust debug
@@ -68,7 +76,15 @@ Exceeding these limits returns an explicit `resource_limit:` or
   reserve similar to Rust, but does not implement every `answer_now` refusal
   path. Its job JSON extends the Rust `SubagentJob` shape with an object
   `route` plus optional `folder`, `system`, `timeout_ms` and `config_dir`
-  fields for direct mock routing.
+  fields for direct mock routing. On continuation it revalidates recorded
+  role/route/terms and keeps the thread's access/system/folder; request IDs
+  include pid/thread context; provider timeouts are capped by remaining turn
+  time and cancellation is checked in the transport.
+- The synthetic orchestrator job API does not run production `Lead::prepare`:
+  request/time limits are per worker job rather than divided from a shared
+  batch pool, and jobs with one request or one second are unit cases even
+  though production requires minimums. `SUB-02` (a writable subagent must be
+  dispatched alone) is enforced by the orchestrator.
 - `SUB-09` worker-side lead-death watching is not implemented in COBOL. The
   orchestrator does implement the renewal exception check during SIGKILL
   escalation, but that path is not covered by an automated test.
@@ -93,10 +109,17 @@ Exceeding these limits returns an explicit `resource_limit:` or
   `busy` reply with `again_in` parsed from `Retry-After`, leaving retry
   decisions to a caller.
 - Streaming tool call deltas are not accumulated; non-streaming tool calls are
-  passed through as JSON.
+  passed through as JSON. Responses require a matching named model, choices/
+  message, SSE `[DONE]`, nonempty answer, and `stop`/`tool_calls`
+  finish_reason. Cancellation-aware waits poll every 50 ms.
 - Cost parsing handles plain decimal numbers and decimal strings without
-  scientific notation; malformed or negative costs are rejected as unknown
-  rather than treated as zero.
+  scientific notation; sub-pico nonzero precision, overflow, malformed, and
+  negative costs are rejected as unknown rather than treated as zero. Zero
+  costs are classified as verified-zero/unknown according to billing mode and
+  token counts, with reasons emitted. Cached and reasoning token counts are
+  emitted and recorded.
+- Connection/write failures before a response are recorded as `not_sent` with
+  verified-zero billing (`reason: not_sent`) and excluded from request counts.
 - The HTTP reader reads until EOF rather than stopping at Content-Length or
   chunk terminator, so a keep-alive server that ignores `Connection: close`
   would wait for the timeout.
@@ -104,8 +127,9 @@ Exceeding these limits returns an explicit `resource_limit:` or
 ## Configuration and role gaps
 
 - `src/config.cob` parses and validates a complete `SkeinConfig` or
-  `RouteConfig` JSON document and emits canonical JSON. It covers unknown
-  fields, duplicate keys, route destination and request safety, effort
+  `RouteConfig` JSON document and emits canonicalized JSON (constructed field
+  order; nested `price`/`request` values preserve raw input slices). It covers
+  unknown fields, duplicate keys, route destination and request safety, effort
   validation, subscription and Claude Code constraints, view/limits bounds,
   stop thresholds, and price amounts/dates.
 - Role resolution core is ported (`src/role.cob`): user/project/built-in
@@ -118,7 +142,10 @@ Exceeding these limits returns an explicit `resource_limit:` or
   enablement/allow-list checks, project-role opt-in, route authorization,
   canonical view intersection, read-only enforcement, system prompt selection,
   and limit intersection, with differential tests against a Rust harness that
-  uses the real `skein::role` API.
+  uses the real `skein::role` API. The harness mirrors the `run_subagent`
+  policy checks because production preparation (`Lead::prepare`) is private;
+  it is not an independent full-policy oracle. The tool-exec differential
+  helper similarly mirrors `engine::run_exec` around the real `View::run`.
 - Still not ported: `role::settings`/RunConfig assembly, route file loading
   and selection/suggestions, subagent offers/specialists, route readiness and
   credential-key scanning, and UI/editing helpers. See
@@ -134,10 +161,12 @@ Exceeding these limits returns an explicit `resource_limit:` or
 
 ## Sandbox gaps
 
-- The command sandbox implements view validation, Seatbelt confinement,
-  protected/secret rules, private temporary directories, stripped Mach ports,
-  process-group and Mach-mark termination, timeout/cancellation, output
-  head/tail bounding, protected-file retention, and resource usage.
+- The command sandbox implements view validation, Seatbelt confinement with an
+  explicit scrubbed environment (confined children do not inherit parent
+  environment variables), protected/secret rules, private temporary
+  directories, stripped Mach ports, process-group and Mach-mark termination,
+  timeout/cancellation, output head/tail bounding, protected-file retention,
+  and resource usage. Spawn failure return codes are checked before reaping.
 - Resource usage is the leader's `wait4` usage. Rust also adds usage from
   detached processes found through the Mach mark; COBOL reports only the
   leader and therefore undercounts detached CPU time. Peak RSS is marked

@@ -50,8 +50,13 @@ class Handler(BaseHTTPRequestHandler):
         with LOCK:
             index = COUNTS.get(task, 0)
             COUNTS[task] = index + 1
-        if index == 0:
-            command = f"printf '{task}' > out-{task}.txt && printf 'output-{task}'"
+        if index == 0 and not task.startswith("single-"):
+            if task.startswith("ro-"):
+                command = f"printf 'output-{task}'"
+            else:
+                command = (
+                    f"printf '{task}' > out-{task}.txt && printf 'output-{task}'"
+                )
             message = {
                 "role": "assistant",
                 "content": "",
@@ -215,7 +220,7 @@ def make_fixture(port, tasks):
             "given": None,
             "route": route,
             "effort": None,
-            "changes": True,
+            "changes": not task.startswith("ro-"),
             "web": False,
             "offers": [],
             "search": False,
@@ -243,10 +248,15 @@ def main():
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     scenarios = {
+        "worker_direct_single_request": {
+            "tasks": ["single-direct"],
+            "lead": False,
+            "reps": 5,
+        },
         "worker_direct_multi_turn": {"tasks": ["direct"], "lead": False, "reps": 5},
         "lead_one_worker_multi_turn": {"tasks": ["solo"], "lead": True, "reps": 5},
         "lead_two_workers_multi_turn": {
-            "tasks": ["alpha", "beta"],
+            "tasks": ["ro-alpha", "ro-beta"],
             "lead": True,
             "maxc": 2,
             "reps": 5,
@@ -270,7 +280,19 @@ def main():
                         cfg_file = lead / "config.json"
                         cfg_file.write_text(json.dumps(cfg))
                         r = run_timed([str(ORCH), str(cfg_file)])
-                        output = json.loads(r["stdout"])
+                        if not r["stdout"].strip():
+                            raise RuntimeError(
+                                f"{label}: orchestrator failed rc={r['rc']} "
+                                f"stderr={r['stderr'][:600]!r}"
+                            )
+                        try:
+                            output = json.loads(r["stdout"])
+                        except Exception as exc:
+                            raise RuntimeError(
+                                f"{label}: invalid orchestrator stdout "
+                                f"rc={r['rc']} stdout={r['stdout'][:300]!r} "
+                                f"stderr={r['stderr'][:300]!r}"
+                            ) from exc
                         content = json.loads(output["content"])
                         subagents = content["subagents"]
                         requests = output["requests"]
@@ -280,7 +302,7 @@ def main():
                     else:
                         r = run_timed([str(WORKER)], input_text=json.dumps(jobs[0]))
                         journal = subprocess.run(
-                            [str(DIFF), "journal-read", str(lead / "helpers" / "direct")],
+                            [str(DIFF), "journal-read", str(lead / "helpers" / spec["tasks"][0])],
                             capture_output=True,
                             text=True,
                             check=True,

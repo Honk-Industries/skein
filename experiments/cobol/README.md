@@ -54,7 +54,8 @@ Implemented and tested:
 - Configuration validation (`src/config.cob`): strict `SkeinConfig` and
   `RouteConfig` parsing, unknown-field and duplicate-key rejection, route
   destination/request/effort/subscription/Claude Code checks, view and limit
-  bounds, price and stop validation, and canonical JSON output.
+  bounds, price and stop validation, and canonicalized JSON output (nested
+  `price`/`request` objects preserve raw input slices).
 - Role resolution core (`src/role.cob`, `src/role_prompts.c`): user, project,
   and built-in precedence and project discovery, symlink-safe project role
   reads, strict role file parsing, one-level inheritance and merge, prompt
@@ -114,6 +115,7 @@ differential tests use `diff/`, a small harness linked against the real
 ## Benchmarks and reports
 
 - [docs/engineering-report.md](docs/engineering-report.md)
+- [docs/engineering-log.md](docs/engineering-log.md)
 - [docs/parity-matrix.md](docs/parity-matrix.md)
 - [docs/limitations.md](docs/limitations.md)
 - [docs/worker-acceptance.md](docs/worker-acceptance.md)

@@ -11,51 +11,66 @@ The COBOL lead (`src/orchestrator.cob`) launches COBOL workers
 (`src/worker.cob`). Each worker:
 
 1. Resolves its role, delegation policy, effective view, system prompt, and
-   limits (`src/role_policy.cob`, `src/role.cob`).
-2. Opens the role's view in the macOS Seatbelt command sandbox
-   (`src/sandbox.cob`).
-3. Renders the conversation history from its journal in production Rust chat
+   limits (`src/role_policy.cob`, `src/role.cob`), and on continuation
+   revalidates the recorded role, route, and terms before appending.
+2. Acquires a run-level `writer.lock` for the whole worker turn, so a second
+   worker cannot interleave records on the same journal.
+3. Opens the role's view in the macOS Seatbelt command sandbox
+   (`src/sandbox.cob`) with an explicit scrubbed environment.
+4. Renders the conversation history from its journal in production Rust chat
    message order (`src/history.cob`).
-4. Builds the exact Rust-compatible chat request body and records a
-   `request_sha256` before dispatch (`src/provider.cob`, `src/worker.cob`).
-5. Executes authorized `exec` tool calls through the sandbox and records tool
+5. Builds the exact Rust-compatible chat request body and records a
+   `request_sha256` before dispatch (`src/provider.cob`, `src/worker.cob`);
+   provider timeouts are capped by the remaining turn wall time and in-flight
+   transport checks cancellation.
+6. Executes authorized `exec` tool calls through the sandbox and records tool
    `Intent`/`Receipt` pairs with bounded output, exit/signal/timeout/cancel
    status, and resource usage (`src/tool.cob`).
-6. Continues the conversation with the tool result in the next request and
-   finishes with a final answer, or stops cleanly on limits, cancellation, or
-   failure.
-7. Appends all records through the COBOL journal writer
+7. Continues the conversation with the tool result in the next request and
+   finishes with a final answer, or stops cleanly on limits, cancellation,
+   failure, or `not_sent`.
+8. Appends all records through the COBOL journal writer
    (`src/journal_write.cob`) in the production framing and hash chain.
 
-The production Rust `journal::read`, `Thread::check`, `events::ending`,
-`subagents::result`, and `journal::rebuild_request` are the behavioral
-authority. The differential harness (`diff/`) invokes the real `skein` crate for
-journal validation and exact request reconstruction.
+The production Rust `journal::read`, `Thread::check`, `events::ending`, and
+`journal::rebuild_request` are the behavioral authority for the acceptance
+journals. The differential harness (`diff/`) invokes the real `skein` crate for
+journal validation and exact request reconstruction. `result.cob` is
+differentially tested against `skein::subagents::result` separately through the
+Rust harness `simulate-subagent`. The tests use a synthetic job API that
+bypasses production `Lead::prepare`; single-request or one-second jobs are
+worker unit cases, not production-eligible job limits, and per-worker job
+budgets are not a shared batch pool.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 16 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 30 deterministic, loopback-only
 tests:
 
 | Area | Tests |
 | --- | --- |
-| Multi-turn delegation | `test_multi_turn_delegation_builder_and_reviewer` |
+| Multi-turn delegation | `test_multi_turn_delegation_builder_and_reviewer` (writable builder runs alone per `SUB-02`; read-only reviewer runs in a separate batch) |
+| Dispatch policy | `test_orchestrator_rejects_multiple_jobs_with_writable_subagent` |
 | Cancellation | `test_orchestrator_cancellation_stops_worker_and_tool`, `test_direct_worker_cancellation_while_waiting_for_model` |
 | Failed tools | `test_failed_tool_invalid_arguments_and_unsupported_continue`, `test_failed_tool_nonzero_exit_and_resource_usage_continue`, `test_failed_tool_timeout_continues`, `test_failed_tool_call_limit_continues` |
 | Interrupted workers | `test_interrupted_model_worker_and_continuation`, `test_interrupted_tool_worker_and_continuation` |
-| Accounting | `test_accounting_unknown_cost_mixed_and_all_unknown`, `test_accounting_tool_resource_usage_recorded` |
+| Accounting and responses | `test_accounting_unknown_cost_mixed_and_all_unknown`, `test_accounting_tool_resource_usage_recorded`, `test_model_wall_limit_bounds_provider_timeout`, `test_model_not_sent_closed_port_receipt_and_accounting`, `test_model_receipt_billing_reasons_and_token_details` |
 | Role enforcement | `test_role_delegation_policy_and_by_user`, `test_role_route_authorization`, `test_role_view_disjoint_and_nested_intersection`, `test_role_read_only_enforcement_and_write_allowed`, `test_role_limits_intersection_requests_tool_calls_and_wall` |
+| Single writer | `test_run_lock_rejects_second_worker_and_preserves_journal` |
+| Continuation validation | `test_continuation_rejects_wrong_role_before_say`, `test_continuation_rejects_changed_route_before_say`, `test_continuation_writable_thread_keeps_writes`, `test_continuation_read_only_thread_stays_read_only`, `test_continuation_uses_recorded_system_and_folder`, `test_continuation_rejects_recorded_view_no_longer_allowed`, `test_continuation_without_view_keeps_tools_disabled` |
+| Limits and IDs | `test_direct_worker_rejects_oversized_stdin`, `test_concurrent_workers_have_globally_unique_intent_ids` |
 
 `tests/test_cobol_worker.py` adds 10 worker smoke tests for single-turn,
 continuation, provider error/busy, missing route, unicode round-trips,
 multi-turn tool loops, unsupported tools, no-view enforcement, and request
 limits.
 
-The multi-turn delegation test runs two COBOL workers concurrently: a writable
-`builder` creates and runs a script, and a read-only `reviewer` reads it. It
-checks that every model request body is byte-identical to the Rust
-`journal::rebuild_request` output and that every `request_sha256` matches. All
-journals are clean, finish normally, and are accepted by production Rust Skein.
+The multi-turn delegation test runs a writable `builder` worker alone (creates
+and runs a script), then runs a read-only `reviewer` worker in a separate
+batch that reads the produced file. It checks that every model request body is
+byte-identical to the Rust `journal::rebuild_request` output and that every
+`request_sha256` matches. All journals are clean, finish normally, and are
+accepted by production Rust Skein.
 
 ## Limits of this milestone
 
@@ -63,5 +78,6 @@ The milestone is a deterministic mock-provider demonstration, not feature
 parity. Only the `exec` tool is implemented. The worker does not inject the
 Rust `answer_now` final-request instruction, does not retry busy replies, does
 not shorten context, does not intersect the lead's recorded journal terms, and
-does not watch for lead death (`SUB-09`). See
-[limitations.md](limitations.md) and [parity-matrix.md](parity-matrix.md).
+does not watch for lead death (`SUB-09`). Shared batch request/time budgets are
+not modeled. See [limitations.md](limitations.md) and
+[parity-matrix.md](parity-matrix.md).

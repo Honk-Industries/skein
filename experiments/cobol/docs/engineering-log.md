@@ -1,0 +1,157 @@
+# Engineering log and chronology
+
+This log preserves the sequence of verified milestones, measurements, review
+findings, reproductions, fixes, failed approaches, and superseded conclusions
+for the COBOL experiment. Earlier numbers are kept with their date/commit so
+later changes do not erase the record.
+
+## Baseline inherited from earlier sessions (`b142bb1`)
+
+State at the start of the multi-turn worker milestone:
+
+- 80 automated tests passing.
+- Production source: 24,211 COBOL lines plus 1,552 C shim lines.
+- Native SHA-256 benchmark: 131,072 bytes median 5.63 s COBOL vs 0.0048 s
+  OpenSSL (~34,000x slower); native SHA-256 retained as a research artifact.
+- Orchestrator benchmark: basic 2-job 0.044 s Rust vs 0.053 s COBOL;
+  concurrent rendezvous 0.206 s vs 0.225 s; cancel 0.319 s vs 0.335 s; COBOL
+  RSS ~66 MiB vs ~3 MiB Rust release harness.
+- Prior development-session spend recorded by the local OpenCode session
+  database: $2.173135 for the initial COBOL orchestration experiment session
+  (`ses_d397705...`) and $0.438728 for the native worker/role session tree
+  (`ses_d382ab1...`), total $2.611863 before this milestone. These are model
+  API charges from the local session database, not application runtime cost.
+
+Superseded conclusions preserved for context:
+
+- Earlier report text said the COBOL implementation was "smaller in raw lines"
+  than the comparable Rust subset. After the multi-turn worker, history, tool,
+  and role-policy modules, production COBOL+C is 32,131 lines versus about
+  18,400 lines for the comparable Rust subset; the current statement supersedes
+  that earlier size comparison.
+- Earlier worker documentation described a single-turn worker with no tool
+  loop or history rendering; that was true at `b142bb1` and is superseded by
+  the multi-turn worker milestone below.
+
+## Multi-turn worker milestone (2026-12-31)
+
+Verified commits:
+
+| Commit | Component |
+| --- | --- |
+| `e7d7ec4` | Provider Rust-sorted request bodies, dry-run body export, `response_provider` |
+| `a4cc80e` | `exec` tool schema and sandboxed result handling |
+| `1c7cf30` | Journal-to-chat history rendering and Rust `request-check` |
+| `883b661` | Worker role/delegation policy and differential tests |
+| `5b610fa` | Multi-turn worker engine (tool loop, limits, accounting, interruption) |
+| `f32cfe7` | Acceptance suite (16 tests) |
+| `c18ffc9` | Acceptance/benchmark documentation and worker benchmark |
+
+State after `c18ffc9` (superseded by the review-fix state below; preserved for
+chronology):
+
+- 138 automated tests passing (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 52.442 s).
+- Production source: 30,579 COBOL lines + 1,552 C lines = 32,131 lines
+  (C shims 4.8%).
+- Tests/harness: 1,533 COBOL probe lines, 8,130 Python test lines, 940
+  benchmark lines (including `bench/sha_baseline.cob`), 1,260 Rust differential
+  harness lines; total 11,863 lines.
+- Worker benchmark (deterministic loopback mock, 5 repetitions, median):
+  direct two-turn worker 0.078 s / 168.1 MiB RSS; lead + one worker 0.089 s /
+  168.1 MiB; lead + two workers 0.106 s / 168.2 MiB. Mock cost `$0.000001`
+  per request; real paid model cost `$0`.
+- Cumulative development-session spend as of `c18ffc9` (snapshot before the
+  review-fix work): prior sessions $2.611863 + current session tree
+  $1.563800 = $4.175663.
+
+### Independent Mistral 5 Flash review of `b142bb1..c18ffc9`
+
+The review ran in a separate worktree and reproduced findings against the real
+Rust crate. Confirmed findings and dispositions:
+
+| # | Finding | Evidence / reproduction | Disposition |
+| --- | --- | --- | --- |
+| 1 (high) | Acceptance test ran a writable builder concurrently with a reviewer, which production `SUB-02` forbids. | `src/subagents.rs:651-653`; COBOL orchestrator only checked 1..8 jobs. | Fixing test + orchestrator check; docs corrected. |
+| 2 (high) | Continuation did not revalidate existing thread role/route/write terms. | Reproduced: `look`/`mock` thread continued as `other` to `/v1/other` and completed. | Fixing worker continuation validation. |
+| 3 (high) | Journal writer locked per append, not across a worker run. | Reproduced: two workers interleaved records on one journal. | Fixing run-level lock using new `sp_flock_hold`/`sp_flock_release`. |
+| 4 (high) | Request IDs derived from wall-clock milliseconds collided across journals. | Reproduced: two workers both used `m1798709180884`; Rust accounting dedups globally by ID. | Fixing worker operation IDs with pid/thread uniqueness. |
+| 5 (high) | Confined spawn inherited parent environment; sandbox spawn return code overwritten before check. | Reproduced env marker leak vs Rust; control-flow check for overwritten `SB-RC`. | Fixed in `0e296d3`: explicit sandbox env only, spawn rc saved/checked, stdin overflow explicit, run-lock shims. Sandbox + journal tests 18 passed. |
+| 6 (high) | Malformed/missing/truncated/unidentified provider responses could become `completed`. | Missing choices/message, SSE without `[DONE]`, missing model accepted. | Fixed in `7cc4cea`: requires matching named model, choices/message, SSE `[DONE]`, nonempty answer, valid finish_reason; 21 provider tests passed. |
+| 7 (high) | Excess cost precision/zero charges could be recorded as settled zero. | Sub-pico cost truncated; zero cost on paid route classified settled. | Fixed in `7cc4cea`: sub-pico rejected, zero-cost metered/local classification with reasons emitted; provider tests passed. |
+| 8 (high) | Cancellation and wall limits did not bound model calls; timeout not capped by remaining wall time. | Reproduced: worker stayed alive 500 ms after SIGTERM; 1 s turn accepted response after 1.573 s. | Fixed in `7cc4cea` (transport cancellation in 50 ms poll slices) and `d7c9c67` (worker timeout capped by remaining wall time; post-receipt wall check appends `End limit` instead of finishing). Acceptance tests assert prompt cancellation and bounded 1 s turn. |
+| 9 (high) | `PR-REQ` 1 MiB buffer could overflow with 4 MiB body before send/hash. | Unchecked appends in `provider.cob`. | Fixed in `7cc4cea`: 4,259,840-byte request buffer and explicit bounds checks on every append. |
+| 10 (medium) | Shared `SUB-06` budgets, `not_sent` classification, and cached/reasoning tokens incomplete. | Synthetic jobs independent; connection failure mapped `no_reply`; tokens emitted null. | Fixed in `7cc4cea`/`d7c9c67`: `not_sent`/verified_zero with reason, billing reasons, cached/reasoning tokens parsed into receipts; synthetic job per-worker budgets documented as a boundary (shared batch pool not modeled). |
+| 11 (medium) | Silent truncation in stdin read and orchestrator diagnostic captures. | 4 MiB+1 stdin accepted; 64 KiB/4 KiB captures. | Fixed/documented: `sp_read_stdin` returns EMSGSIZE (`0e296d3`), worker reports `resource_limit: standard input too large` (`d7c9c67`), tests cover oversized stdin; orchestrator diagnostic captures remain explicitly bounded 64 KiB/4 KiB and are documented as diagnostics, while result content has explicit 1 MiB check. |
+| 12 (medium) | Differential harness role-policy/tool-exec helpers mirror production policy rather than calling private `Lead::prepare`. | Harness uses real `role`/`View::run` but reimplements wrapper checks. | Documented as oracle scope limitation in limitations/test docs; not claimed as independent full-policy oracle. |
+| 13 (medium/low) | Documentation overclaims: `subagents::result` not invoked by acceptance helpers; "canonical JSON" raw nested fields; parity contradictions; benchmark RSS method; LOC total omitted `sha_baseline.cob`. | Review cited exact lines. | Corrected: authority wording narrowed to `journal::read`/`Thread::check`/`events::ending`/`rebuild_request`; config wording notes raw nested fields; parity contradictions fixed; benchmark adds single-request baseline and states per-process RSS; LOC includes `sha_baseline.cob`. |
+
+### Review-fix integration (`0e296d3`, `7cc4cea`, `d7c9c67`)
+
+Additional verified fixes:
+
+- `0e296d3` — confined spawns use only explicit sandbox environment; sandbox
+  spawn return code saved and checked; `sp_read_stdin` rejects overflow;
+  `sp_flock_hold`/`sp_flock_release` and `-2` sentinel added; sandbox and
+  journal tests 18 passed.
+- `7cc4cea` — provider requires named matching model, choices/message, SSE
+  `[DONE]`, nonempty answer, valid `finish_reason`; rejects sub-pico/overflow
+  costs; classifies zero-cost metered/local with reasons; emits cached/reasoning
+  tokens and `not_sent` on connect/write failure; cancellation-aware HTTP
+  transport; explicit request bounds; 21 provider tests passed.
+- `d7c9c67` — worker holds run-level writer lock, revalidates continuation
+  role/route/terms, uses globally unique pid/thread request IDs, caps provider
+  timeout and checks wall time after receipts, parses new provider fields,
+  reports oversized stdin, and orchestrator enforces `SUB-02` (writable
+  subagent must be alone); acceptance tests updated to 30 tests.
+
+Final verified state after `d7c9c67`:
+
+- **165 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 55.058 s), including 30 acceptance tests.
+- Production source: 32,180 COBOL lines + 1,687 C lines = 33,867 lines
+  (C shims 5.0%).
+- Tests/harness: 1,539 COBOL probe lines, 9,643 Python test lines, 962
+  benchmark lines, 1,260 Rust differential harness lines; total 13,404 lines.
+- Worker benchmark (deterministic loopback mock, 5 repetitions, median,
+  process-only RSS): direct one-request worker 0.044 s / 172.6 MiB; direct
+  two-request tool loop 0.077 s / 172.8 MiB; lead + one worker 0.087 s /
+  172.8 MiB; lead + two read-only workers (four requests) 0.103 s / 172.8 MiB.
+  Mock cost `$0.000001` per request; real paid model cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T10:02:49Z:
+  initial COBOL session $2.173135 + native worker/role session tree $0.438728 +
+  multi-turn session tree $1.898029 = **$4.509892**. These are local
+  OpenCode-recorded model API charges, not runtime cost of the COBOL program.
+- Remaining incomplete parity is explicit in [limitations.md](limitations.md)
+  and [parity-matrix.md](parity-matrix.md): synthetic job API/shared budgets,
+  bounded orchestrator diagnostic captures, no `answer_now` injection, no busy
+  retry, no context shortening, no `SUB-09` lead-death watcher, no lead
+  journal-terms intersection, only the `exec` tool, no MCP/custom/web/search,
+  no full role settings/offers/route loading, and no terminal/CLI parity.
+
+Failed approaches / lessons recorded during this milestone:
+
+- Using per-append `writer.lock` acquisition was insufficient for a worker
+  turn; concurrent workers could interleave. The fix is a run-level held lock
+  with a `-2` sentinel so journal appends in the same process skip re-locking.
+- Deriving operation IDs from wall-clock milliseconds was unique in serial
+  tests but collided across concurrent workers; process identity and thread
+  context must participate.
+- Relying on `journal::read` acceptance alone does not prove authorization on
+  continuation; the worker must compare recorded role/route/terms before
+  appending.
+- Treating missing/empty provider fields as defaults made truncated responses
+  look like valid final answers; validation must fail closed.
+- A differential harness that reimplements a policy is a regression check, not
+  an independent oracle; the log and limitations state this boundary.
+- The first benchmark had no single-request baseline and only measured the
+  invoked process's RSS; the benchmark was extended with a single-request
+  scenario and the methodology is stated explicitly.
+- The first provider fix attempt/state still had worker-side cancellation
+  expectations that waited for a delayed mock answer and recorded a completed
+  receipt before `End/stopped`; after cancellation-aware transport landed, that
+  test failed as expected and is being corrected to assert prompt cancellation
+  rather than codifying the old discrepancy.
+- Provider bounds checks alone cannot be reached through the CLI profile limit
+  in ordinary use, so an explicit probe exercises the final-body-copy overflow
+  path; the bounds remain enforced as defense in depth.
