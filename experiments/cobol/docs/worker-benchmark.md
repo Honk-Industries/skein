@@ -34,9 +34,9 @@ in `bench/results/worker_bench.json`.
   fixed-size GnuCOBOL tables. This is the largest resource cost of the
   experiment and is expected for the current design.
 - Adding the second model request and one sandboxed tool call to a direct
-  worker costs about 41 ms over the one-request baseline (0.048 s to 0.089 s);
-  a COBOL lead adds about 1 ms for orchestration. Two read-only workers
-  complete in roughly the time of one.
+  worker costs about 42 ms over the one-request baseline (0.049 s to 0.091 s);
+  a COBOL lead adds about 0 ms to 1 ms for orchestration. Two read-only
+  workers complete in roughly the time of one.
 - The script asserts each sample's exit code, expected request count, states,
   answers, and mock costs before including it in the medians.
 - Tool resource usage is recorded from the sandbox (`used` with `user_us`,

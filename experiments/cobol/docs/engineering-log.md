@@ -345,6 +345,11 @@ State after redirect fix and coverage follow-up (`f28faab` + follow-up):
 - Sandbox probe covers cancelled-before-spawn `endval=0`; acceptance
   cancellation test accepts either pre-spawn refusal (`ran:false`) or active
   cancellation (`ran:true`) depending on signal timing.
+- Mistral 5 Flash review of the self-hosting delta found the test did not
+  assert sandboxed tool success and the benchmark narrative retained superseded
+  numbers; the test now asserts both tool receipts (`ran:true`, no error,
+  `exit_code:0`, expected sandboxed output) and the benchmark narrative uses
+  the current medians.
 
 State after `534a064`:
 

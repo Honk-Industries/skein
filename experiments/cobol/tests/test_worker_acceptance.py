@@ -5506,6 +5506,10 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(reviewer["state"], "finished", reviewer)
         self.assertEqual(reviewer["requests"], 2, reviewer)
         self.assertEqual(reviewer["cost"], "$0.000007", reviewer)
+        expected_outputs = {
+            "builder": "hello-cobol-developed",
+            "reviewer": "reviewed-cobol-source",
+        }
         for name, task in (
             ("builder", builder_task),
             ("reviewer", reviewer_task),
@@ -5518,6 +5522,19 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 r["ending"],
                 {"state": "finished", "why": None, "by_user": False},
             )
+            tool_receipts = [
+                record["outcome"]
+                for record in r["records"]
+                if record["kind"] == "receipt"
+                and record["outcome"]["outcome"] == "tool"
+            ]
+            self.assertEqual(len(tool_receipts), 1, r["records"])
+            receipt = tool_receipts[0]
+            self.assertTrue(receipt["ran"], receipt)
+            self.assertIsNone(receipt["error"], receipt)
+            content = json.loads(receipt["content"])
+            self.assertEqual(content["exit_code"], 0, content)
+            self.assertIn(expected_outputs[name], content["output"])
             self.assert_bodies_match(thread_dir, [task])
 
     def test_orchestrator_rejects_multiple_jobs_with_writable_subagent(self):
