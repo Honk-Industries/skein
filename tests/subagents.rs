@@ -390,7 +390,7 @@ fn subagents_run_concurrently_and_return_only_answers() {
     assert!(matches!(
         &home.records("t/one")[2],
         Record::Say {
-            by: Some(Speaker::Lead),
+            by: Speaker::Lead,
             ..
         }
     ));
@@ -710,7 +710,7 @@ fn subagents_with_equal_names_in_different_threads_are_distinct() {
             .status
             .success());
     }
-    // Skein does not allow this, but older versions did.
+    // Skein does not create two threads with the same name, but a user can move directories.
     let other = home.dir("t").parent().unwrap().with_file_name("other");
     fs::rename(other.join("u"), other.join("t")).unwrap();
     let o = home.skein(&["show", "t/one"]);
@@ -787,8 +787,9 @@ fn late_subagent_changes_are_recorded_after_a_kill() {
         .enumerate()
     {
         let mut r: Value = serde_json::from_str(l).unwrap();
-        r["at"] = json!(r["at"].as_u64().unwrap() - 7_200_000);
-        let (seq, r) = (i + 1, r.to_string());
+        let at = r["at"].as_u64().unwrap() - 7_200_000;
+        r.as_object_mut().unwrap().remove("at");
+        let (seq, r) = (i + 1, format!("{{\"at\":{at},{}", &r.to_string()[1..]));
         let sha = skein::durability::sha256_hex(format!("HJNL2|{seq}|{prev}|{r}").as_bytes());
         out += &format!("HJNL2 {seq} {} {prev} {sha}\n{r}\nEND {sha}\n", r.len());
         prev = sha;
@@ -1561,9 +1562,9 @@ fn thread_and_subagents_share_one_spending_threshold() {
         let request = ModelRequest {
             api: Api::Chat,
             base_url: "x".into(),
-            billing: None,
+            billing: skein::config::Billing::Metered,
             system: None,
-            params: json!({}),
+            params: json!({"prompt_version": 5}),
             request_sha256: "x".into(),
             price: None,
             reserved: PicoUsd::ZERO,
@@ -2064,7 +2065,7 @@ fn subagent_does_not_start_without_its_lead() {
     assert!(home.skein(&["ask", "-n", "t", "hello"]).status.success());
     // As if the lead had crashed immediately after writing this.
     let job = json!({"lead": home.dir("t"), "pid": 1, "role": "look", "name": "one", "task": "first",
-        "given": null, "route": "small", "effort": null, "changes": false, "web": false, "offers": [], "requests": 5, "seconds": 60,
+        "given": null, "route": "small", "effort": null, "changes": false, "web": false, "offers": [], "search": false, "searches": 0, "requests": 5, "seconds": 60,
         "accept_unknown_cost": false});
     let mut child = home
         .command(&["--subagent"])

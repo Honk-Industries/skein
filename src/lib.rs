@@ -38,7 +38,6 @@ pub mod subagents;
 pub mod terms;
 pub mod time;
 pub mod tools;
-pub mod v1;
 mod wake;
 pub mod web;
 pub mod words;

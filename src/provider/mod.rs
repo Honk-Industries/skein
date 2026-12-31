@@ -231,7 +231,6 @@ pub fn request(
     params: &Value,
     records: &[crate::journal::Record],
 ) -> Result<Vec<u8>, String> {
-    let version = crate::prompts::PromptVersion::from_recorded_params(params)?;
     let mut wire = params.clone();
     if let Some(object) = wire.as_object_mut() {
         object.remove(crate::journal::LAST);
@@ -239,21 +238,21 @@ pub fn request(
     }
     match api {
         Api::Chat => {
-            let messages = chat_api::render_checked(base_url, system, params, records)?;
+            let messages = chat_api::render(base_url, system, params, records);
             request_body_with(&wire, "messages", &messages)
         }
         Api::ClaudeCode => {
             let mut conversation = wire;
             conversation["system"] = json!(system.unwrap_or_default());
-            let turns = crate::journal::sent(records, params)?;
+            let turns = crate::journal::sent(records, params);
             request_body_with(
                 &conversation,
                 "content",
-                &claude_code::content(&turns, params, version),
+                &claude_code::content(&turns, params),
             )
         }
         Api::Responses => {
-            let turns = crate::journal::sent(records, params)?;
+            let turns = crate::journal::sent(records, params);
             let input = responses::input(system, &params["model"], &turns);
             request_body_with(&wire, "input", &input)
         }

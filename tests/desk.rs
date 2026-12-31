@@ -117,7 +117,7 @@ fn terms() -> Terms {
         key_file: None,
         only_from: None,
         only_as: None,
-        settings: None,
+        settings: Default::default(),
     };
     Terms {
         folder: "/".into(),
@@ -127,7 +127,6 @@ fn terms() -> Terms {
         prompts: None,
         confirmed_providers: Vec::new(),
         confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
-        legacy: false,
         delegation: None,
         delegation_pinned: false,
         origin: None,
@@ -143,10 +142,10 @@ fn say(text: &str) -> Record {
 fn request(id: &str) -> Record {
     let effect = Effect::Model(ModelRequest {
         api: Api::Chat,
-        base_url: "http://127.0.0.1:1".into(),
-        billing: None,
+        base_url: "https://openrouter.example/api/v1".into(),
+        billing: Billing::Metered,
         system: None,
-        params: json!({"model": "mock"}),
+        params: json!({"model": "mock", "prompt_version": 5}),
         request_sha256: "0".repeat(64),
         price: None,
         reserved: PicoUsd::ZERO,
@@ -283,10 +282,7 @@ fn thread_state_is_derived_from_the_journal() {
     assert_eq!(state("failed"), ("failed", "HTTP 503"));
     assert_eq!(
         state("lost-request"),
-        (
-            "stopped",
-            "request interrupted; delivery and outcome unknown"
-        )
+        ("stopped", "request interrupted; delivery and cost unknown")
     );
     assert_eq!(
         state("lost-command"),
@@ -395,7 +391,7 @@ fn events_report_cost_losses_and_outcome() {
             id: id.into(),
             effect: Effect::Model(ModelRequest {
                 api: Api::Responses,
-                billing: Some(Billing::Subscription),
+                billing: Billing::Subscription,
                 ..m
             }),
         }
@@ -497,15 +493,7 @@ fn events_report_cost_losses_and_outcome() {
     let payers: Vec<&Value> = of("request").iter().map(|e| &e["payer"]).collect();
     assert_eq!(
         payers,
-        [
-            "not_recorded",
-            "not_recorded",
-            "plan",
-            "plan",
-            "not_recorded",
-            "not_recorded",
-            "not_recorded"
-        ]
+        ["metered", "metered", "plan", "plan", "metered", "metered", "metered"]
     );
     // An unanswered request costs nothing on a subscription but may on other routes. A lost command
     // has no cost.
@@ -561,63 +549,6 @@ fn events_report_cost_losses_and_outcome() {
         (&state["state"], &state["resend"]),
         (&json!("stopped"), &json!(true))
     );
-}
-
-/// From before times, speakers and settings were recorded. Missing data is not invented.
-#[test]
-fn missing_data_in_older_threads_stays_missing() {
-    let h = Home::new();
-    let dir = h.dir("look", "older");
-    fs::create_dir_all(&dir).unwrap();
-    let zeros = "0".repeat(64);
-    let records = [
-        json!({"kind": "open", "thread": "a".repeat(32), "renderer": 1, "unix_ms": 5, "role": "look"}),
-        json!({"kind": "say", "text": "q"}),
-        json!({"kind": "intent", "id": "a", "effect": {"effect": "model", "api": "responses", "base_url": "https://api.openai.com/v1", "system": null, "params": {"model": "m"}, "request_sha256": zeros, "reserved": 0}}),
-    ];
-    let (mut log, mut prev) = (String::new(), zeros.clone());
-    for (i, r) in records.iter().enumerate() {
-        let (seq, body) = (i + 1, r.to_string());
-        let sha = skein::durability::sha256_hex(format!("HJNL2|{seq}|{prev}|{body}").as_bytes());
-        log += &format!(
-            "HJNL2 {seq} {} {prev} {sha}\n{body}\nEND {sha}\n",
-            body.len()
-        );
-        prev = sha;
-    }
-    fs::write(dir.join(journal::FILE), &log).unwrap();
-    let before = h.everything();
-    let (events, state) = h.events(&["show", "-j", "older"]);
-    assert_eq!(
-        kinds(&events),
-        ["began", "said", "model", "request", "lost", "stopped"]
-    );
-    assert!(events.iter().all(|e| e.get("at").is_none()), "{events:?}");
-    assert_eq!(
-        (&events[0]["version"], &events[1]["by"], &state["folder"]),
-        (&Value::Null, &Value::Null, &Value::Null)
-    );
-    assert_eq!(
-        events[3]["payer"], "plan",
-        "the image type must come from the recorded format"
-    );
-    assert_eq!(
-        (&state["needs"], &state["resume_command"]),
-        (&json!("folder"), &Value::Null),
-        "a command record must not contain the directory"
-    );
-    assert_eq!(h.everything(), before);
-
-    // A fork names its origin, and does not invent data for the copied part.
-    let fork = h.skein(&["fork", "older"]);
-    assert_eq!(String::from_utf8(fork.stdout).unwrap(), "older-2\n");
-    let copy = journal::export(&h.dir("look", "older-2")).unwrap();
-    assert_eq!(
-        copy["records"][0]["forked_from"],
-        json!({"thread": "a".repeat(32), "records": 2})
-    );
-    assert_eq!(copy["records"][1], records[1]);
-    assert!(copy["records"][0]["at"].is_u64());
 }
 
 #[test]
@@ -1107,23 +1038,32 @@ fn stats_distinguish_reported_from_unavailable_figures() {
     assert_eq!((&t["tokens_out"], &t["ms"]), (&json!(25), &json!(4500)));
     assert_eq!((&t["settled"], &t["unknown"]), (&Value::Null, &json!(3)));
 
-    // Records kept by an earlier version contain only the cost.
+    // Usage records in the format of another version are reported, not estimated, and kept.
     let spent = h.0.join(".local/state/skein/spent");
     fs::create_dir_all(&spent).unwrap();
-    let unknown = json!({"status": "unknown", "reason": "the service reports no price"});
     let old = json!({
         "d": {"day": "2026-12-01", "model": "m", "through": "p", "billing": null, "on_a_plan": true},
-        // Request b was also recorded by an older version, without its token counts.
-        "b": {"day": "2026-12-01", "model": "m", "through": "p", "billing": unknown, "on_a_plan": false},
-        "s": {"day": "2026-12-01", "model": "web search", "through": "p", "billing": unknown, "on_a_plan": false},
-    });
-    fs::write(spent.join("0.json"), old.to_string()).unwrap();
-    let t = total();
-    assert_eq!((&t["requests"], &t["incomplete"]), (&json!(4), &json!(3)));
-    assert_eq!(
-        (&t["of_unknown_origin"], &t["plan"]),
-        (&json!(1), &json!(1))
+    })
+    .to_string();
+    for file in ["0.json", "1.json"] {
+        fs::write(spent.join(file), &old).unwrap();
+    }
+    let o = h.skein(&["stats", "-j"]);
+    assert_eq!(o.status.code(), Some(1), "{o:?}");
+    let stats: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(stats["periods"][3]["usage"], t);
+    let missing = stats["missing"].as_array().unwrap();
+    assert!(
+        missing.len() == 1
+            && missing[0]
+                .as_str()
+                .unwrap()
+                .contains("wrote the usage records of 2 in an unsupported format"),
+        "{missing:?}"
     );
+    for file in ["0.json", "1.json"] {
+        assert_eq!(fs::read_to_string(spent.join(file)).unwrap(), old);
+    }
 }
 
 /// A copy cannot be made while the thread or one of its subagents is working.
@@ -1964,14 +1904,14 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         t.route.base_url = base_url.into();
         Record::Terms(Box::new(t))
     };
-    let intent = |id: &str, api: Api, billing: Option<Billing>, base_url: &str| Record::Intent {
+    let intent = |id: &str, api: Api, billing: Billing, base_url: &str| Record::Intent {
         id: id.into(),
         effect: Effect::Model(ModelRequest {
             api,
             base_url: base_url.into(),
             billing,
             system: None,
-            params: json!({"model": "mock"}),
+            params: json!({"model": "mock", "prompt_version": 5}),
             request_sha256: "0".repeat(64),
             price: None,
             reserved: PicoUsd::ZERO,
@@ -1984,7 +1924,7 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         vec![
             with_billing(Billing::Metered, host),
             say("q"),
-            intent("m1", Api::Chat, Some(Billing::Metered), host),
+            intent("m1", Api::Chat, Billing::Metered, host),
         ],
     ));
     drop(h.thread(
@@ -1993,7 +1933,7 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         vec![
             with_billing(Billing::Subscription, host),
             say("q"),
-            intent("p1", Api::Responses, Some(Billing::Subscription), host),
+            intent("p1", Api::Responses, Billing::Subscription, host),
         ],
     ));
     drop(h.thread(
@@ -2002,18 +1942,9 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         vec![
             with_billing(Billing::Local, "http://127.0.0.1:1"),
             say("q"),
-            intent("l1", Api::Chat, Some(Billing::Local), "http://127.0.0.1:1"),
+            intent("l1", Api::Chat, Billing::Local, "http://127.0.0.1:1"),
         ],
     ));
-    // Legacy journal with no Record::Terms and no `billing` on the intent (historical
-    // compatibility).
-    let legacy_dir = h.dir("look", "legacy-lost");
-    let mut legacy_j = Journal::open_for(&legacy_dir, Some("look")).unwrap();
-    legacy_j.append(say("q")).unwrap();
-    legacy_j
-        .append(intent("o1", Api::Chat, None, "http://127.0.0.1:1"))
-        .unwrap();
-    drop(legacy_j);
     // Open tool intent.
     drop(h.thread(
         "look",
@@ -2087,12 +2018,6 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         (
             "local-lost",
             "request interrupted; delivery and outcome unknown",
-            json!({"kind": "unknown"}),
-            "",
-        ),
-        (
-            "legacy-lost",
-            "request interrupted; delivery and cost unknown",
             json!({"kind": "unknown"}),
             "",
         ),
@@ -2179,9 +2104,9 @@ fn structured_failures_classify_transport_provider_and_storage_separately() {
         effect: Effect::Model(ModelRequest {
             api: Api::Chat,
             base_url: url.into(),
-            billing: Some(Billing::Metered),
+            billing: Billing::Metered,
             system: None,
-            params: json!({"model": "mock"}),
+            params: json!({"model": "mock", "prompt_version": 5}),
             request_sha256: "0".repeat(64),
             price: None,
             reserved: PicoUsd::ZERO,

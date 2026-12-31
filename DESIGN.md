@@ -192,6 +192,11 @@ Only the provider can enforce a hard spending cap on an API key.
   infer energy use from these figures.
 - **JRN-08** Skein MUST distinguish user messages, piped input, and images
   in the journal. It MUST send an image only when the user names it.
+- **JRN-09** Skein MUST reject a stored thread or usage record in a format
+  that it does not support. It MUST say that the format is unsupported and
+  MUST NOT describe the data as damaged. Reports MUST state how many threads
+  and records they omit for this reason. Skein MUST NOT modify this data. It
+  MUST NOT delete this data unless the user requests the deletion.
 
 #### Context management
 
@@ -438,10 +443,12 @@ its subagents. Skein needs no scheduler.
 Each thread occupies a directory containing a hash-chained journal
 and associated files.
 
-Older versions reject unknown record types. Introduce new record types
-only when necessary. Preserve compatibility with existing data. A
-replaced mechanism is removed in the same change, and existing data
-stays readable.
+Skein reads and writes one stored format. It contains no code that reads or
+converts another format, and JRN-09 applies to data in one. The text that
+Skein adds to a request is part of the format because the journal must be
+sufficient to rebuild each request. Before version 1.0.0, a release can
+replace the format. Existing threads then become unsupported, so replace the
+format only when necessary. Remove a replaced mechanism in the same change.
 
 Prefer filesystem interfaces and structured records. Avoid maintaining
 multiple mechanisms for the same operation.
@@ -452,7 +459,7 @@ Use structured fields and stable error codes for communication between
 programs.
 
 Interpret display text only when an external program provides no
-structured alternative or an older Skein version stored only text.
+structured alternative.
 
 Keep conversations in terminal scrollback. See the
 [interface design](docs/design/interface.md) for details.

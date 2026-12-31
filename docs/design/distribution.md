@@ -93,4 +93,4 @@ The linker signs programs for Apple Silicon without an identity. This is suffici
 
 ## Downgrades
 
-There are no migrations. An older version reads every thread that it recognizes. If a thread contains newer record types, the older version reports it as damaged and does not modify it. The newer version can still read the thread.
+There are no migrations. Skein rejects a thread that another version wrote in an unsupported format and does not modify it. The version that wrote the thread can still read it. Version 0.6.0 and earlier versions report such a thread as damaged.

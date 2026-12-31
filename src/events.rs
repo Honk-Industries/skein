@@ -41,8 +41,6 @@ pub enum Payer {
     Metered,
     /// Not billed, because the model runs on this computer.
     Local,
-    /// An older record that did not store the billing mode.
-    NotRecorded,
 }
 
 /// The reported cost of a request. Never an estimate.
@@ -116,6 +114,7 @@ impl TransportPhase {
 pub enum StorageFailureKind {
     JournalCorrupt,
     JournalTorn,
+    JournalUnsupported,
     JournalWrite,
     LockBusy,
     LockIo,
@@ -126,6 +125,7 @@ impl StorageFailureKind {
         match self {
             Self::JournalCorrupt => "journal corrupt",
             Self::JournalTorn => "journal torn",
+            Self::JournalUnsupported => "journal format unsupported",
             Self::JournalWrite => "journal write",
             Self::LockBusy => "thread locked",
             Self::LockIo => "lock I/O",
@@ -587,7 +587,7 @@ pub enum Event<'a> {
         text: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         granted: Option<&'a str>,
-        /// Typed permission decision, when recorded by this version.
+        /// The answer to a permission request.
         #[serde(skip_serializing_if = "Option::is_none")]
         decision: Option<&'a str>,
     },
@@ -717,9 +717,7 @@ pub fn reworded(error: &str, words: impl FnOnce(&str) -> String) -> String {
 
 /// Whether an error means that the user stopped the work.
 pub fn stopped_by_user(error: &str) -> bool {
-    // Older versions stored most of these errors without a code. All of them began with these
-    // words.
-    code(error) == Some("stopped_by_owner") || error.starts_with("you stopped it")
+    code(error) == Some("stopped_by_owner")
 }
 
 /// Why a response is not a usable answer. A provider can reject a request without a message.
@@ -811,7 +809,7 @@ impl OpenStep {
                 payer: Payer::Plan, ..
             } => "request interrupted; delivery and plan usage unknown",
             Self::Model {
-                payer: Payer::Metered | Payer::NotRecorded,
+                payer: Payer::Metered,
                 ..
             } => "request interrupted; delivery and cost unknown",
             Self::Tool { .. } => "command interrupted; execution and outcome unknown",
@@ -826,9 +824,6 @@ pub struct EventBuilder {
     pub brief: bool,
     /// Steps whose intent was recorded without a matching receipt yet.
     open: Vec<OpenStep>,
-    /// The billing mode of the most recent `Record::Terms`, used as fallback when an older intent
-    /// omits `billing`.
-    terms_payer: Option<Payer>,
     /// The model and base URL of the last request, to detect a change.
     model: Option<(String, String)>,
     /// Whether a question was asked, and whether its turn has ended.
@@ -996,23 +991,10 @@ impl EventBuilder {
                 base_url: &m.base_url,
             });
         }
-        // Only subscription routes use these APIs, so the billing mode is known for older records
-        // that did not store it.
-        let payer = m.billing.map_or(
-            if m.may_cost() {
-                Payer::NotRecorded
-            } else {
-                Payer::Plan
-            },
-            payer,
-        );
-        let effective_payer = match payer {
-            Payer::NotRecorded => self.terms_payer.unwrap_or(Payer::NotRecorded),
-            other => other,
-        };
+        let payer = payer(m.billing);
         self.open.push(OpenStep::Model {
             id: id.to_string(),
-            payer: effective_payer,
+            payer,
             cost: if m.may_cost() {
                 Cost::Unknown
             } else {
@@ -1041,7 +1023,6 @@ impl EventBuilder {
             Record::Terms(t) => {
                 self.effort_used = None;
                 let route_payer = payer(t.route.billing);
-                self.terms_payer = Some(route_payer);
                 out.push(Event::Terms {
                     folder: &t.folder,
                     reads: &t.access.reads,
@@ -1087,7 +1068,7 @@ impl EventBuilder {
                 let (piped, note) = (piped.as_deref(), note.as_deref());
                 out.push(Event::Said {
                     text,
-                    by: *by,
+                    by: Some(*by),
                     piped,
                     pictures,
                     note,
@@ -1261,14 +1242,12 @@ impl EventBuilder {
                 id,
                 choice,
                 text,
-                granted,
                 decision,
             } => {
                 self.open_ask = None;
-                let shown_grant = granted.as_deref().or_else(|| {
+                let shown_grant =
                     matches!(decision, Some(crate::journal::PermissionDecision::Allow))
-                        .then_some(text.as_str())
-                });
+                        .then_some(text.as_str());
                 out.push(Event::Answered {
                     id,
                     // Expose 1-based option number to match CLI `--choice` and model-facing
@@ -1615,9 +1594,9 @@ mod tests {
     }
 
     #[test]
-    fn stops_by_the_user_are_recognized_by_their_code_and_in_older_journals() {
+    fn stops_by_the_user_are_recognized_by_their_code() {
         assert!(stopped_by_user("stopped_by_owner: worded differently"));
-        assert!(stopped_by_user(
+        assert!(!stopped_by_user(
             "you stopped it while the reply was on its way"
         ));
         assert!(!stopped_by_user("its lead is no longer running"));

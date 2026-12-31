@@ -112,7 +112,7 @@ struct Plan {
     moved: Option<(String, String)>,
 }
 
-/// Report a missing role. There may be no settings yet, or they may predate a built-in role.
+/// Report a missing role. There may be no settings yet, or they may lack a built-in role.
 fn missing_role_error(config: &Path, role: &str, here: &Path) -> Result<(), Fail> {
     check_name("role", role)?;
     if role::all(config, here).iter().any(|r| r == role) {
@@ -161,7 +161,6 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         subagent,
         lead: job_lead_terms.as_ref(),
         prompt: job.and_then(|e| e.prompt.as_deref()),
-        lead_bounds: None,
         confirmed_providers: None,
     };
     let config = home()?.join(".config/skein");
@@ -296,7 +295,6 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         subagent,
         lead: lead_terms.as_ref(),
         prompt: None,
-        lead_bounds: None,
         confirmed_providers: Some(&confirmed_providers),
         ..requested
     };
@@ -609,17 +607,14 @@ fn history_providers(thread: &Thread) -> Vec<String> {
     out
 }
 
-/// Providers this thread may trust: confirmations written by the current protocol, plus
-/// providers proven by a model receipt that was not `not_sent`. Entries from older journals are
-/// ignored unless history proves them, because earlier code recorded intent alone.
+/// Providers this thread may trust: recorded confirmations, plus providers proven by a model
+/// receipt that was not `not_sent`.
 pub(crate) fn trusted_providers(thread: &Thread) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(terms) = thread.terms() {
-        if terms.confirmed_providers_version >= skein::terms::CONFIRMED_PROVIDERS_VERSION {
-            for provider in &terms.confirmed_providers {
-                if !out.contains(provider) {
-                    out.push(provider.clone());
-                }
+        for provider in &terms.confirmed_providers {
+            if !out.contains(provider) {
+                out.push(provider.clone());
             }
         }
     }
@@ -1447,8 +1442,7 @@ pub fn resume(
     if too_much && t.next() != Next::Wait && skein::context_usage::can_be_shortened(&context) {
         return Some(Resume::Shorten);
     }
-    // Threads recorded by older versions may have no terms, so no command can resume them; they
-    // need the user's next message.
+    // A thread without terms, whose first turn did not start, needs the user's next message.
     t.terms()?;
     let accept_unknown_cost = spent().is_some_and(|spent| spent.estimate() == Ok(None));
     Some(Resume::Retry {
@@ -1460,6 +1454,10 @@ pub fn resume(
 /// based on the thread and not on the error, which can contain text from a provider.
 pub fn with_hint(location: &ThreadLocation, f: Fail, begun: bool) -> Fail {
     let name = location.command_argument();
+    if events::code(&f.error) == Some(journal::UNSUPPORTED) {
+        // No command can continue or show the thread.
+        return f;
+    }
     if !begun && (f.error == journal::COPY || events::code(&f.error) == Some("live_not_writable")) {
         // Files that are shared with a copy cannot be written, but the thread can be copied.
         return f.hint(format!("skein fork {name}"));
@@ -2033,7 +2031,6 @@ pub fn answer_question(g: &Arguments) -> Result<i32, Fail> {
             id: open.id.clone(),
             choice,
             text: answer_text.clone(),
-            granted: None,
             decision,
         })?;
         if let Some(tool_id) = &open.tool_intent_id {
@@ -2264,7 +2261,7 @@ fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
         else {
             continue;
         };
-        let time = t.times.get(at).copied().flatten();
+        let time = t.times.get(at).copied();
         // Unread messages that were sent together with this one are not in the copy either.
         let together = t.records[t.before_message(at)..at].iter();
         let texts = together.filter_map(|r| match r {
@@ -2275,7 +2272,7 @@ fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
             .chain([text.as_str()])
             .collect::<Vec<_>>()
             .join("\n\n");
-        rows.push(json!({"number": n + 1, "at": time, "text": text, "by_lead": *by == Some(Speaker::Lead),
+        rows.push(json!({"number": n + 1, "at": time, "text": text, "by_lead": *by == Speaker::Lead,
             "attachments": pictures.len() + usize::from(piped.is_some()), "with": with, "files_changed_since": changed(at)}));
     }
     if as_json {
@@ -2332,15 +2329,12 @@ fn part_before(dir: &Path, t: &Thread, number: &str) -> Result<(Part, SubagentPa
             continue;
         }
         still(&sub)?;
-        let until = t.times.get(start).copied().flatten().ok_or(
-            "this thread has subagents but no recorded times, because it was created by an older version of Skein. It \
-             can only be copied as a whole",
-        )?;
+        let until = t.times[start];
         let name = sub.file_name().unwrap_or_default().to_string_lossy();
         let subagent_thread = read_undamaged(&sub)
             .map_err(|error| format!("subagent {name} can't be copied: {error}"))?;
         // Copy only the turns that had ended by then.
-        let later = |at: &Option<u64>| at.is_some_and(|at| at > until);
+        let later = |at: &u64| *at > until;
         let known = subagent_thread
             .times
             .iter()
@@ -2656,7 +2650,7 @@ fn choices(
                 }));
                 out["about"] = json!(single_line(&about.join(" · ")));
                 out["brief"] = json!(single_line(&route.brief()));
-                out["current"] = json!(terms.map_or(is_default, |terms| route.is(&terms.route)));
+                out["current"] = json!(terms.map_or(is_default, |terms| route == terms.route));
                 let changed = recorded.is_some() && out["current"] == false;
                 out["changed"] = json!(terms
                     .filter(|_| changed)

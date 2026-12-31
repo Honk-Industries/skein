@@ -27,7 +27,6 @@ use skein::provider::ReplyStatus;
 use skein::role::{check_name, context_limit, route_file};
 use skein::spend::Spend;
 use skein::subagents;
-use skein::v1;
 use skein_shared::text::{display_width, pad_right, truncate_width};
 use std::collections::HashMap;
 use std::fs;
@@ -35,6 +34,7 @@ use std::io::{BufWriter, IsTerminal, StdoutLock, Write};
 use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -145,6 +145,15 @@ fn row(
             });
             ("unknown", err, failure, events::effort_used(thread))
         }
+        Err(e) if events::code(e) == Some(journal::UNSUPPORTED) => (
+            "unsupported",
+            Some(events::plain(e).to_string()),
+            Some(Failure::Storage {
+                kind: StorageFailureKind::JournalUnsupported,
+                detail: e.clone(),
+            }),
+            None,
+        ),
         Err(e) => (
             "damaged",
             Some(e.clone()),
@@ -425,6 +434,11 @@ fn delete(location: &ThreadLocation) -> Result<(), Fail> {
         };
         let hold = follow::attend_briefly(&location.dir);
         held.push(hold.map_err(|error| {
+            if events::code(&error) == Some(journal::UNSUPPORTED) {
+                return by_hand(
+                    "its cost can't be recorded, because another version of Skein wrote it in an unsupported format",
+                );
+            }
             Fail::from(error).hint(format!("skein stop {}", location.command_argument()))
         })?);
         let (thread, tail) = journal::read(&location.dir)
@@ -618,7 +632,7 @@ pub fn list(g: &Arguments) -> Result<i32, Fail> {
         let state = text(r, "state");
         let asked = text(r, "asked");
         let reason = match state.as_str() {
-            "failed" | "damaged" | "stopped" | "unknown" => r["detail"]
+            "failed" | "damaged" | "unsupported" | "stopped" | "unknown" => r["detail"]
                 .as_str()
                 .filter(|detail| !detail.is_empty())
                 .map(|detail| truncate_width(&single_line(detail), 80)),
@@ -673,6 +687,8 @@ pub fn search(g: &Arguments) -> Result<i32, Fail> {
     let worker_count = std::thread::available_parallelism().map_or(1, usize::from);
     let wanted_ref = wanted.as_str();
     let mut found = false;
+    let unsupported = AtomicUsize::new(0);
+    let unsupported = &unsupported;
     // Process in bounded batches so peak memory stays bounded even for broad queries across large
     // stores.
     const BATCH: usize = 64;
@@ -695,6 +711,12 @@ pub fn search(g: &Arguments) -> Result<i32, Fail> {
                                         ));
                                     }
                                     thread
+                                }
+                                Err(error)
+                                    if events::code(&error) == Some(journal::UNSUPPORTED) =>
+                                {
+                                    unsupported.fetch_add(1, Ordering::Relaxed);
+                                    continue;
                                 }
                                 Err(error) => {
                                     warnings.push(format!("can't search {name}: {error}"));
@@ -746,6 +768,11 @@ pub fn search(g: &Arguments) -> Result<i32, Fail> {
                 write_stdout(&hits)?;
             }
         }
+    }
+    if let Some(warning) =
+        journal::unsupported_threads(unsupported.load(Ordering::Relaxed), "searched")
+    {
+        eprintln!("{}", Fail::from(warning));
     }
     Ok(i32::from(!found))
 }
@@ -894,13 +921,6 @@ fn show_batch_json(names: &[String]) -> Result<i32, Fail> {
                 continue;
             }
         };
-        if v1::exists(&location.dir) {
-            match journal::export(&location.dir) {
-                Ok(exported) => write_stdout(&format!("{exported}\n"))?,
-                Err(e) => write_err_event(requested, &e)?,
-            }
-            continue;
-        }
         let display = if location.path.is_some() {
             location.name.clone()
         } else {
@@ -1033,15 +1053,6 @@ pub fn show(g: &Arguments) -> Result<i32, Fail> {
     }
     if data && g.has_flag("-l") {
         return Err("-j and -l can't be combined".into());
-    }
-    if v1::exists(&location.dir) {
-        if !data {
-            return Err(Fail::from("this thread uses an old format")
-                .hint(format!("skein show -j {}", location.command_argument())));
-        }
-        return write_stdout(&format!("{}\n", journal::export(&location.dir)?))
-            .map(|()| 0)
-            .map_err(Into::into);
     }
     if data {
         return print_events(&location, on);

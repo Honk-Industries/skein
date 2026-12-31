@@ -161,7 +161,7 @@ impl Spend {
                 Record::Intent {
                     effect: Effect::Model(model),
                     ..
-                } => local = model.billing == Some(Billing::Local),
+                } => local = model.billing == Billing::Local,
                 Record::Receipt {
                     outcome: Outcome::Model(reply),
                     ..

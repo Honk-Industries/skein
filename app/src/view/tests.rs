@@ -184,7 +184,7 @@ fn wrapped_address_is_linked_in_its_first_row() {
 #[test]
 fn cost_table_fits_a_narrow_window() {
     let row = |day: &str, model: &str, through: &str, settled: Option<&str>, unknown| CostRow {
-        day: Some(day.into()),
+        day: day.into(),
         model: model.into(),
         through: through.into(),
         sum: Sum {

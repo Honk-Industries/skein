@@ -326,12 +326,11 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     }
     assert_eq!(checked, 3);
 
-    // A pre-guidance historical thread (`tool_guidance: None`) must stay `None` on normal
-    // continuation.
-    let mut legacy_terms = first.terms.clone();
-    legacy_terms.tool_guidance = None;
-    let continued_legacy = Terms::next_with_guidance(
-        Some(&legacy_terms),
+    // A thread that began without tool guidance must stay without it when it continues normally.
+    let mut terms_without_guidance = first.terms.clone();
+    terms_without_guidance.tool_guidance = None;
+    let continued = Terms::next_with_guidance(
+        Some(&terms_without_guidance),
         &config,
         "look",
         TermChanges::default(),
@@ -339,8 +338,8 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
         inv_b,
     )
     .unwrap();
-    assert_eq!(continued_legacy.terms.tool_guidance, None);
-    assert!(!continued_legacy.tool_guidance_changed);
+    assert_eq!(continued.terms.tool_guidance, None);
+    assert!(!continued.tool_guidance_changed);
 
     // Role without a view (`talk`) and role with `tool_guidance: false` receive no local tool
     // guidance.

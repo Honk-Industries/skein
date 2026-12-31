@@ -1081,7 +1081,8 @@ impl World for Skein {
             })
         };
         let row = |r: &Value| {
-            let (day, model, through) = (text(&r["day"]), text(&r["model"])?, text(&r["through"])?);
+            let (day, model, through) =
+                (text(&r["day"])?, text(&r["model"])?, text(&r["through"])?);
             Some(CostRow {
                 day,
                 model,
@@ -1092,7 +1093,7 @@ impl World for Skein {
         let read = || {
             let rows = value["rows"]
                 .as_array()
-                .filter(|_| value["skein_cost"] == 1)?
+                .filter(|_| value["skein_cost"] == 2)?
                 .iter()
                 .map(row)
                 .collect::<Option<_>>()?;

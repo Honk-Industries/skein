@@ -406,6 +406,7 @@ mod tests {
         fs::create_dir_all(&work).unwrap();
         let mut terms: Terms = serde_json::from_value(json!({
             "folder": work.to_str().unwrap(),
+            "confirmed_providers_version": 2,
             "access": {
                 "reads": [work.join("missing").to_str().unwrap()],
                 "writes": [],
@@ -432,7 +433,8 @@ mod tests {
                 "name": "mock",
                 "base_url": "http://127.0.0.1:9/v1",
                 "model": "mock",
-                "billing": "local"
+                "billing": "local",
+                "settings": {}
             }
         }))
         .unwrap();
@@ -467,6 +469,7 @@ mod tests {
         std::os::unix::fs::symlink(&work, &link).unwrap();
         let terms: Terms = serde_json::from_value(json!({
             "folder": work.to_str().unwrap(),
+            "confirmed_providers_version": 2,
             "access": {
                 "reads": [link.to_str().unwrap()],
                 "writes": [],
@@ -493,7 +496,8 @@ mod tests {
                 "name": "mock",
                 "base_url": "http://127.0.0.1:9/v1",
                 "model": "mock",
-                "billing": "local"
+                "billing": "local",
+                "settings": {}
             }
         }))
         .unwrap();

@@ -295,15 +295,19 @@ pub fn requested_address<'a>(arguments: &str, known: &[&'a str]) -> Option<&'a s
 /// or in that of its lead. Only new addresses are returned.
 pub(crate) fn new_user_addresses(
     thread: &Thread,
-    by: Option<Speaker>,
+    by: Speaker,
     text: &str,
     of_lead: &[String],
 ) -> Vec<String> {
     if !thread.terms().is_some_and(|terms| terms.access.web) {
         return Vec::new();
     }
-    let own = by.is_none_or(|b| b == Speaker::Owner);
-    let own = if own { written(text) } else { Vec::new() }.into_iter();
+    let own = if by == Speaker::Owner {
+        written(text)
+    } else {
+        Vec::new()
+    }
+    .into_iter();
     let all = own.chain(of_lead.iter().filter_map(|a| Address::parse(a).ok()));
     let known = known(thread);
     all.map(|a| a.0)
@@ -317,7 +321,7 @@ pub(crate) fn user_addresses(thread: &Thread) -> Vec<String> {
     for record in &thread.records {
         if let Record::Say {
             text,
-            by: None | Some(Speaker::Owner),
+            by: Speaker::Owner,
             ..
         } = record
         {
@@ -333,21 +337,14 @@ pub(crate) fn user_addresses(thread: &Thread) -> Vec<String> {
 
 /// The text that informs a subagent of these addresses. `before`: the number of addresses already
 /// numbered.
-pub(crate) fn describe_addresses(
-    offers: &[String],
-    before: usize,
-    version: crate::prompts::PromptVersion,
-) -> String {
+pub(crate) fn describe_addresses(offers: &[String], before: usize) -> String {
     let [a, b] = page::MARKS;
     let all = offers
         .iter()
         .enumerate()
         .map(|(i, o)| format!("\n{a}{}{b} {o}", before + i + 1))
         .collect::<String>();
-    format!(
-        "{}{all}",
-        crate::prompts::runtime::user_urls_prefix(version)
-    )
+    format!("{}{all}", crate::prompts::runtime::user_urls_prefix())
 }
 
 /// The links of one page, with their existing or new numbers.
@@ -1388,7 +1385,7 @@ pub struct Cited {
 }
 
 /// Parse a line written by `sources`. These lines are read by a model and stored in journals, so
-/// this is the only place that parses them, and it must accept those of all earlier versions.
+/// this is the only place that parses them.
 pub fn cited(line: &str) -> Cited {
     match line.split_once(" is ") {
         Some((file, rest)) if file.ends_with(".txt") => {

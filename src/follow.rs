@@ -11,7 +11,7 @@
 
 use crate::credential::KeyFilter;
 use crate::durability::{held_here, hold_path, holder, own_file, plain_file, PosixLock};
-use crate::events::{Event, EventBuilder, Failure};
+use crate::events::{code, Event, EventBuilder, Failure};
 use crate::frame::Tail;
 use crate::interrupt::is_cancelled;
 use crate::journal::{self, Reader, Thread};
@@ -89,7 +89,16 @@ pub fn attend(dir: &Path) -> Result<Arc<PosixLock>, String> {
 }
 
 /// Like `attend`, for a brief change during which no messages are read. This is noted in the file.
+///
+/// The lock creates or empties the file, so a thread in an unsupported format is rejected first. The
+/// caller reads the journal again under the lock. That is acceptable, because only commands that a
+/// user runs one at a time use this lock.
 pub fn attend_briefly(dir: &Path) -> Result<Arc<PosixLock>, String> {
+    match journal::read(dir) {
+        Err(e) if code(&e) == Some(journal::UNSUPPORTED) => return Err(e),
+        // The caller reports any other error.
+        _ => {}
+    }
     attend_mode(dir, true)
 }
 
@@ -472,7 +481,7 @@ pub fn follow(dir: &Path, after: u64, on: bool, listener: &mut dyn Listener) -> 
                         thread,
                         FollowUpdate::Event {
                             seq: Some(seq),
-                            at: thread.times[index],
+                            at: Some(thread.times[index]),
                             event,
                         },
                     )?;
@@ -671,6 +680,7 @@ struct Waiter {
 impl Waiter {
     /// Prepare the watcher for a thread's journal.
     fn new(dir: &Path) -> Result<Self, String> {
+        journal::reject_first_format(dir)?;
         let mut queue = Queue::new()?;
         let journal = plain_file(&dir.join(journal::FILE), OpenOptions::new().read(true))
             .map_err(|e| format!("follow the thread: {e}"))?;

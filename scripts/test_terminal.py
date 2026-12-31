@@ -900,6 +900,17 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--pets can't be combined with a command", stderr)
 
+    def test_show_rejects_a_thread_in_an_unsupported_format(self) -> None:
+        # DESIGN.md JRN-09
+        folder = Path(self.home.dir, ".local/state/skein/threads/look/old")
+        folder.mkdir(parents=True)
+        (folder / "thread.hlog").write_text("HLOG1 1 a user_message - - 0\n")
+        for option in [(), ("-f",)]:
+            status, shown, error = self.home.run("show", *option, "old")
+            self.assertEqual((status, shown), (2, ""), error)
+            self.assertIn("another version of Skein wrote this thread in an unsupported format", error)
+        self.assertEqual([path.name for path in folder.iterdir()], ["thread.hlog"])
+
     def test_dates_follow_the_system_on_a_terminal_and_are_fixed_in_a_pipe(self) -> None:
         """`list` and `cost` use the system format only on a terminal. JSON never uses it."""
         MockModel.replies[:] = ["Done."]

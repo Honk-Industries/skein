@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn a_day_is_shown_without_a_time_zone_and_other_text_is_unchanged() {
-        assert_eq!(show_day("undated"), "undated");
+        assert_eq!(show_day("someday"), "someday");
         assert_eq!(show_day("2026-02-30"), "2026-02-30");
         let shown = show_day("2026-12-30");
         assert!(shown.contains("30") || !shown.is_ascii(), "{shown}");

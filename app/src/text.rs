@@ -926,7 +926,15 @@ mod tests {
     fn every_thread_state_has_its_own_symbol() {
         use crate::model::State::*;
         let all = [
-            Working, Silent, NeedsYou, Stopped, Failed, Damaged, Unknown, Finished,
+            Working,
+            Silent,
+            NeedsYou,
+            Stopped,
+            Failed,
+            Damaged,
+            Unsupported,
+            Unknown,
+            Finished,
         ];
         for ascii_only in [false, true] {
             let mark = |s: &crate::model::State| {

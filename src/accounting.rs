@@ -1,8 +1,8 @@
 //! Requests recorded for cost and usage reports, including records retained after thread deletion.
 
-use crate::config::is_loopback_base_url;
+use crate::config::{day, is_loopback_base_url};
 use crate::durability::{durable_sync_dir, durable_sync_file};
-use crate::events::plain;
+use crate::events::{code, plain};
 use crate::journal::{self, Effect, ModelRequest, Outcome, Record, Speaker, Thread};
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::paths::state_folder;
@@ -16,31 +16,25 @@ use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-/// The day of requests recorded by older versions, which did not store the time.
-pub const UNDATED: &str = "undated";
-
 /// Shown in place of a model for web searches.
 const SEARCH: &str = "web search";
 
 /// A request that was sent or may have been sent.
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Call {
     pub day: String,
     pub model: String,
-    /// The provider. Not recorded by older versions.
-    #[serde(default)]
+    /// The provider.
     pub through: String,
     /// `None` if no result was recorded.
     pub billing: Option<BillingOutcome>,
     pub on_a_plan: bool,
-    /// `None` if there was no result, or if the thread was deleted by a version that kept only the
-    /// cost.
+    /// `None` if there was no result.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<Usage>,
-    /// Whether a subagent sent it. `None` if the thread was deleted by a version that did not keep
-    /// this.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub by_subagent: Option<bool>,
+    /// Whether a subagent sent it.
+    pub by_subagent: bool,
     /// Whether it is a web search and not a request to a model.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub search: bool,
@@ -133,15 +127,12 @@ pub struct ThreadSite {
 /// Collect the requests of a thread into `all`. A fork contains copies of the original's requests,
 /// which share their IDs, so `count` keeps one copy of each.
 fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
-    let records = &thread.records;
-    let times = &thread.times;
     let mut speaker = None;
     let mut open: HashMap<&str, (&ModelRequest, String, bool)> = HashMap::new();
     let mut searches: HashMap<&str, Call> = HashMap::new();
-    for (index, record) in records.iter().enumerate() {
-        let at = times.get(index).and_then(|time| *time);
+    for (record, &at) in thread.records.iter().zip(&thread.times) {
         match record {
-            Record::Say { by, .. } => speaker = *by,
+            Record::Say { by, .. } => speaker = Some(*by),
             Record::Intent {
                 id,
                 effect: Effect::Model(request),
@@ -167,7 +158,7 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
                 };
                 let call = || Call {
                     usage: Some(usage),
-                    by_subagent: Some(by_subagent),
+                    by_subagent,
                     ..call_of_request(request, day, Some(reply.billing.clone()))
                 };
                 count(all, id.clone(), sent.then(call));
@@ -179,7 +170,7 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
                 let host = search.url.split('/').nth(2).unwrap_or(&search.url);
                 let through = single_line(&format!("{} at {host}", search.by));
                 let day = day_of(at);
-                let by_subagent = Some(is_subagent || speaker == Some(Speaker::Lead));
+                let by_subagent = is_subagent || speaker == Some(Speaker::Lead);
                 searches.insert(
                     id,
                     Call {
@@ -214,7 +205,7 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
     }
     for (id, (request, day, by_subagent)) in open {
         let call = Call {
-            by_subagent: Some(by_subagent),
+            by_subagent,
             ..call_of_request(request, day, None)
         };
         count(all, id.to_string(), Some(call));
@@ -224,12 +215,8 @@ fn calls(thread: &Thread, is_subagent: bool, all: &mut Calls) {
     }
 }
 
-fn day_of(at: Option<u64>) -> String {
-    match at {
-        Some(time) => crate::time::format_time(time)[..10].to_string(),
-        // Older records have no time.
-        None => UNDATED.to_string(),
-    }
+fn day_of(at: u64) -> String {
+    crate::time::format_time(at)[..10].to_string()
 }
 
 fn call_of_request(request: &ModelRequest, day: String, billing: Option<BillingOutcome>) -> Call {
@@ -264,7 +251,7 @@ fn call_of_request(request: &ModelRequest, day: String, billing: Option<BillingO
         billing,
         on_a_plan: !request.may_cost(),
         usage: None,
-        by_subagent: None,
+        by_subagent: false,
         search: false,
     }
 }
@@ -275,33 +262,38 @@ fn spent() -> Result<PathBuf, String> {
     Ok(state_folder()?.join("spent"))
 }
 
-/// Count a request once, even if it exists in several threads, and prefer the most complete copy.
+/// Count a request once, even if it exists in several threads, and prefer a copy with a result.
 /// `None`: the request was never sent.
 fn count(all: &mut Calls, id: String, call: Option<Call>) {
-    // A thread deleted by an older version has a result but no token counts.
-    let known = |call: &Option<Call>| match call {
-        Some(call) if call.billing.is_none() => 0,
-        Some(call) if call.usage.is_none() => 1,
-        _ => 2,
-    };
-    if all.get(&id).is_none_or(|old| known(old) < known(&call)) {
+    let has_result = |call: &Option<Call>| call.as_ref().is_none_or(|call| call.billing.is_some());
+    if all
+        .get(&id)
+        .is_none_or(|old| !has_result(old) && has_result(&call))
+    {
         all.insert(id, call);
     }
 }
 
 fn read_spent(file: &Path) -> Result<Calls, String> {
     let text = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    let mut all: Calls =
+    // Valid JSON with another structure comes from another version of Skein. Guessing the missing
+    // facts would make the usage reports inaccurate.
+    let value: Value =
         serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))?;
-    // Versions before 2026-12-28 identified searches only by this name, which no model has.
-    for entry in all.values_mut() {
-        if let Some(call) = entry.as_mut() {
-            if call.by_subagent.is_none() {
-                call.search |= call.model == SEARCH;
-            }
-        }
-    }
-    Ok(all)
+    serde_json::from_value::<Calls>(value)
+        .ok()
+        .filter(|all| {
+            all.values()
+                .flatten()
+                .all(|call| day(&call.day).is_some())
+        })
+        .ok_or_else(|| {
+            format!(
+                "{}: another version of Skein wrote {} in an unsupported format; the file is unchanged",
+                journal::UNSUPPORTED,
+                file.display()
+            )
+        })
 }
 
 /// Save the usage of a thread before it is deleted. A copy with the same ID may contain other
@@ -397,6 +389,7 @@ fn deleted(all: &mut Calls) -> Vec<String> {
         Err(e) => return vec![e],
     };
     let mut missing = Vec::new();
+    let mut unsupported = 0;
     in_order(
         &files,
         |file| read_spent(file),
@@ -406,9 +399,15 @@ fn deleted(all: &mut Calls) -> Vec<String> {
                     count(all, id, call);
                 }
             }
+            Err(e) if code(&e) == Some(journal::UNSUPPORTED) => unsupported += 1,
             Err(e) => missing.push(e),
         },
     );
+    if unsupported > 0 {
+        missing.push(format!(
+            "another version of Skein wrote the usage records of {unsupported} in an unsupported format; skein stats --delete-records deletes all usage records"
+        ));
+    }
     missing
 }
 
@@ -511,6 +510,7 @@ pub fn all_calls(
 ) -> Result<(Calls, Vec<String>), String> {
     let mut all = Calls::new();
     let mut missing = Vec::new();
+    let mut unsupported = 0;
     in_order(sites, read_site, |site, read| match read {
         SiteRead::Read {
             thread,
@@ -530,12 +530,14 @@ pub fn all_calls(
             }
         }
         SiteRead::Gone => {}
+        SiteRead::Failed(why) if code(&why) == Some(journal::UNSUPPORTED) => unsupported += 1,
         SiteRead::Failed(why) => missing.push(format!(
             "{} is not completely included: {}",
             site.command_name,
             plain(&why)
         )),
     });
+    missing.extend(journal::unsupported_threads(unsupported, "included"));
     for why in deleted(&mut all) {
         missing.push(format!(
             "deleted threads are not completely included: {}",
@@ -558,7 +560,7 @@ mod tests {
             billing,
             on_a_plan: false,
             usage,
-            by_subagent: None,
+            by_subagent: false,
             search: false,
         }
     }
@@ -592,7 +594,7 @@ mod tests {
         count(
             &mut all,
             "x".to_string(),
-            Some(call("complete", unknown.clone(), Some(usage()))),
+            Some(call("complete", unknown, Some(usage()))),
         );
         assert_eq!(all["x"].as_ref().unwrap().model, "complete");
         // An equally complete copy does not replace the earlier one.
@@ -603,7 +605,7 @@ mod tests {
         );
         assert_eq!(all["x"].as_ref().unwrap().model, "complete");
         // A later copy that is more complete replaces an earlier one.
-        count(&mut all, "y".to_string(), Some(call("old", unknown, None)));
+        count(&mut all, "y".to_string(), Some(call("old", None, None)));
         count(
             &mut all,
             "y".to_string(),

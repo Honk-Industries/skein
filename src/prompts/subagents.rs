@@ -1,7 +1,5 @@
 //! Subagent system prompt assembly and user-requested subagent result framing.
 
-use super::{historical, PromptVersion};
-
 /// Base instruction prepended to every subagent's capability-specific instructions.
 pub(crate) const SUBAGENT_BASE: &str =
     "You are a subagent: another model, the lead, assigned you this task and is waiting for the result. \
@@ -102,8 +100,8 @@ pub(crate) struct SubagentWrapper {
     pub tag: &'static str,
 }
 
-/// Current live V2 wrapper for user-requested subagent results.
-pub(crate) const LIVE_SUBAGENT_WRAPPER: SubagentWrapper = SubagentWrapper {
+/// The wrapper for user-requested subagent results.
+pub(crate) const SUBAGENT_WRAPPER: SubagentWrapper = SubagentWrapper {
     introduction: "[from Skein, not from the user: the user assigned this to subagents before asking you. They did \
                    not see this conversation. Their results can be wrong, so verify what matters.]",
     no_results: "They returned no results",
@@ -113,39 +111,15 @@ pub(crate) const LIVE_SUBAGENT_WRAPPER: SubagentWrapper = SubagentWrapper {
     tag: "subagent",
 };
 
-/// Select the wrapper for rendering user-requested subagent results.
-///
-/// Only historical `PromptVersion::V1` reconstruction may emit legacy `"helper"` wording.
-/// V2 and V3 requests always use `LIVE_SUBAGENT_WRAPPER`.
-pub(crate) fn wrapper_for_request(
-    arguments: &str,
-    version: PromptVersion,
-) -> &'static SubagentWrapper {
-    match version {
-        PromptVersion::V1 => historical::subagent_wrapper(arguments),
-        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 | PromptVersion::V5 => {
-            &LIVE_SUBAGENT_WRAPPER
-        }
-    }
-}
-
 /// Tag prefixes escaped when enclosing untrusted or delegated text in XML-like blocks.
-pub(crate) fn tag_escape_prefixes(tag: &str, version: PromptVersion) -> &'static [&'static str] {
-    match version {
-        PromptVersion::V1 => historical::tag_escape_prefixes(tag),
-        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
-            &["</", "<user", "<stdin", "<subagent", "<helper"]
-        }
-        PromptVersion::V5 => &[
-            "</",
-            "<user",
-            "<stdin",
-            "<subagent",
-            "<helper",
-            "<skein-instructions",
-        ],
-    }
-}
+pub(crate) const ESCAPED_TAG_PREFIXES: [&str; 6] = [
+    "</",
+    "<user",
+    "<stdin",
+    "<subagent",
+    "<helper",
+    "<skein-instructions",
+];
 
 #[cfg(test)]
 mod tests {
@@ -197,18 +171,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn tag_escape_prefixes_add_instruction_tags_only_in_v5() {
-        for version in [PromptVersion::V2, PromptVersion::V3, PromptVersion::V4] {
-            let prefixes = tag_escape_prefixes("user", version);
-            assert!(
-                !prefixes.contains(&"<skein-instructions"),
-                "frozen version {version:?} must not change escaping"
-            );
-        }
-        assert!(tag_escape_prefixes("user", PromptVersion::V5).contains(&"<skein-instructions"));
     }
 
     #[test]

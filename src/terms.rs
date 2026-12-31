@@ -10,14 +10,14 @@ use crate::provider::claude_code;
 use crate::role::{keys, settings, From, Origin};
 use crate::run::{RunConfig, ViewSettings};
 use crate::sandbox::plain_path;
-use crate::search::SearchService;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The terms that a thread keeps: where it works, what it may do and who answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Terms {
     /// The canonical path, so that a symlink changed later cannot redirect the thread.
     pub folder: String,
@@ -28,7 +28,7 @@ pub struct Terms {
     /// adopted via `-C`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_guidance: Option<String>,
-    /// Everything that grants authority. New records always write this shape.
+    /// Everything that grants authority.
     pub access: Access,
     /// Prompts a lead may choose for subagents. It grants no access, so it stays outside `Access`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -36,13 +36,10 @@ pub struct Terms {
     /// Providers the user confirmed for this thread before they received any history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmed_providers: Vec<String>,
-    /// Version of `confirmed_providers`. Older journals may contain intent-derived entries that
-    /// never reached the provider; version 2 trusts only confirmations written by this protocol.
-    #[serde(default, skip_serializing_if = "is_zero")]
+    /// Version of `confirmed_providers`. Version 2 contains only confirmations by the user and
+    /// providers that received the thread.
+    #[serde(deserialize_with = "current_version")]
     pub confirmed_providers_version: u8,
-    /// Set when this value was read from the flat fields of an older journal.
-    #[serde(skip)]
-    pub legacy: bool,
     /// The delegation aggressiveness style in effect for this thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<DelegationStyle>,
@@ -62,90 +59,16 @@ pub struct Terms {
 /// The current version of `confirmed_providers` written by this program.
 pub const CONFIRMED_PROVIDERS_VERSION: u8 = 2;
 
-fn is_zero(value: &u8) -> bool {
-    *value == 0
-}
-
-/// The journal shape of a `Terms` record, including the flat fields of older versions.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TermsRaw {
-    folder: String,
-    #[serde(default)]
-    system: Option<String>,
-    #[serde(default)]
-    tool_guidance: Option<String>,
-    #[serde(default)]
-    access: Option<Access>,
-    #[serde(default)]
-    prompts: Option<Vec<String>>,
-    #[serde(default)]
-    confirmed_providers: Vec<String>,
-    #[serde(default)]
-    confirmed_providers_version: u8,
-    #[serde(default)]
-    reads: Vec<String>,
-    #[serde(default)]
-    writes: Vec<String>,
-    #[serde(default)]
-    web: bool,
-    #[serde(default)]
-    search: Option<Box<SearchService>>,
-    #[serde(default)]
-    mcp: Vec<String>,
-    #[serde(default)]
-    tools: Vec<String>,
-    #[serde(default)]
-    delegation: Option<DelegationStyle>,
-    #[serde(default)]
-    delegation_pinned: bool,
-    #[serde(default)]
-    origin: Option<Origin>,
-    #[serde(default)]
-    view_notice: Option<String>,
-    route: Route,
-}
-
-impl<'de> Deserialize<'de> for Terms {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = TermsRaw::deserialize(deserializer)?;
-        let (access, legacy) = match raw.access {
-            Some(access) => (access, false),
-            None => (
-                Access {
-                    reads: raw.reads,
-                    writes: raw.writes,
-                    web: raw.web,
-                    search: raw.search,
-                    subagent_web: false,
-                    subagent_search: None,
-                    mcp: raw.mcp,
-                    tools: raw.tools,
-                    subagent_models: vec![raw.route.name.clone()],
-                    limits: Default::default(),
-                    stop: Default::default(),
-                    command_seconds: 60,
-                    max_output_bytes: 16_384,
-                },
-                true,
-            ),
-        };
-        Ok(Self {
-            folder: raw.folder,
-            system: raw.system,
-            tool_guidance: raw.tool_guidance,
-            access,
-            prompts: raw.prompts,
-            confirmed_providers: raw.confirmed_providers,
-            confirmed_providers_version: raw.confirmed_providers_version,
-            legacy,
-            delegation: raw.delegation,
-            delegation_pinned: raw.delegation_pinned,
-            origin: raw.origin,
-            view_notice: raw.view_notice,
-            route: raw.route,
-        })
+/// Accept only the current version. An earlier version can contain providers that never received the
+/// thread.
+fn current_version<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    let version = u8::deserialize(deserializer)?;
+    if version != CONFIRMED_PROVIDERS_VERSION {
+        return Err(serde::de::Error::custom(format!(
+            "unsupported confirmed_providers_version {version}"
+        )));
     }
+    Ok(version)
 }
 
 /// Everything that determines who receives the thread, which model answers and how it is billed.
@@ -179,10 +102,8 @@ pub struct Route {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only_as: Option<String>,
     /// Other settings that affect requests, such as caching, `max_tokens` and additional request
-    /// fields. Prices and context sizes are excluded because they only describe the model. `None`
-    /// if the thread predates this field.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub settings: Option<Map<String, Value>>,
+    /// fields. Prices and context sizes are excluded because they only describe the model.
+    pub settings: Map<String, Value>,
 }
 
 /// The changes requested for the current run.
@@ -202,8 +123,6 @@ pub struct TermChanges<'a> {
     pub lead: Option<&'a Terms>,
     /// The prompt chosen for a subagent. It supplies text only; access comes from the lead.
     pub prompt: Option<&'a str>,
-    /// Optional lead `(reads, writes)` bounds kept for older callers.
-    pub lead_bounds: Option<(&'a [String], &'a [String])>,
     /// Providers confirmed by receipts or earlier trusted records for this continuation.
     pub confirmed_providers: Option<&'a [String]>,
 }
@@ -373,53 +292,6 @@ fn filter_confirmed_subagents(config: &Path, cfg: &mut RunConfig, terms: &Terms)
     }
 }
 
-/// Apply the conservative defaults of a legacy flat record and cap them by the current role before
-/// the record is compared, continued, or rewritten. Missing limits and command bounds take the
-/// lower of the conservative default and the role's value.
-pub fn migrate_legacy(terms: &mut Terms, config: &Path, role: &str) -> Result<(), String> {
-    if !terms.legacy {
-        return Ok(());
-    }
-    if let Ok(role_cfg) = crate::role::open(config, role, Path::new(&terms.folder)) {
-        clamp_legacy_access(&mut terms.access, &role_cfg);
-    }
-    terms.legacy = false;
-    Ok(())
-}
-
-/// Cap the fields that a legacy flat record lacked by the values of the role that created it.
-fn clamp_legacy_access(access: &mut Access, role: &crate::role::Role) {
-    let (view, role_limits, role_stop, _) = role.parts();
-    access.limits.max_requests = access.limits.max_requests.min(role_limits.max_requests);
-    access.limits.max_tool_calls = access.limits.max_tool_calls.min(role_limits.max_tool_calls);
-    access.limits.max_wall_seconds = access
-        .limits
-        .max_wall_seconds
-        .min(role_limits.max_wall_seconds);
-    access.limits.max_subagent_requests = access
-        .limits
-        .max_subagent_requests
-        .min(role_limits.max_subagent_requests);
-    access.limits.max_searches = access.limits.max_searches.min(role_limits.max_searches);
-    access.limits.max_subagent_concurrency = access
-        .limits
-        .max_subagent_concurrency
-        .min(role_limits.max_subagent_concurrency);
-    access.command_seconds = access
-        .command_seconds
-        .min(view.map_or(60, |v| v.timeout_seconds));
-    access.max_output_bytes = access
-        .max_output_bytes
-        .min(view.map_or(16_384, |v| v.max_output_bytes));
-    let picos = |s: &str| crate::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
-    if picos(&role_stop.warn_usd) < picos(&access.stop.warn_usd) {
-        access.stop.warn_usd = role_stop.warn_usd.clone();
-    }
-    if picos(&role_stop.stop_usd) < picos(&access.stop.stop_usd) {
-        access.stop.stop_usd = role_stop.stop_usd.clone();
-    }
-}
-
 /// Build the settings of a subagent from the recorded access of its lead. A subagent never gets
 /// authority beyond the lead's current access, even if its role file changed or its own thread was
 /// started under wider access.
@@ -480,7 +352,7 @@ fn subagent_settings(
     }
     if requested.route.is_none() && requested.effort.is_none() {
         if let Some(old) = old {
-            if !recorded_route.is(&old.route) {
+            if recorded_route != old.route {
                 return Err(format!(
                     "route {:?} has changed since this thread last used it: {}; to accept this, use -m {}",
                     old.route.name,
@@ -681,7 +553,6 @@ fn subagent_settings(
     cfg.validate()
         .map_err(|e| format!("route {route_name:?}: {e}"))?;
     let mut confirmed_providers: Vec<String> = old
-        .filter(|t| t.confirmed_providers_version >= CONFIRMED_PROVIDERS_VERSION)
         .map(|t| t.confirmed_providers.clone())
         .unwrap_or_default();
     if let Some(extra) = requested.confirmed_providers {
@@ -699,7 +570,6 @@ fn subagent_settings(
         prompts: None,
         confirmed_providers,
         confirmed_providers_version: CONFIRMED_PROVIDERS_VERSION,
-        legacy: false,
         delegation: None,
         delegation_pinned: false,
         origin: old.and_then(|t| t.origin.clone()),
@@ -798,7 +668,6 @@ impl Terms {
             prompts: (!cfg.prompts.is_empty()).then(|| cfg.prompts.clone()),
             confirmed_providers: Vec::new(),
             confirmed_providers_version: CONFIRMED_PROVIDERS_VERSION,
-            legacy: false,
             delegation: cfg.delegation,
             delegation_pinned: false,
             origin: cfg.origin.clone(),
@@ -879,7 +748,7 @@ impl Terms {
             effort_pinned: self.route.effort_pinned,
             ..Route::of(self.route.name.clone(), &file)
         };
-        match now.is(&self.route) {
+        match now == self.route {
             true => Ok(()),
             false => Err(format!(
                 "route {:?} has changed: {}",
@@ -897,7 +766,8 @@ impl Terms {
             .filter(|_| self.route.effort_pinned)
     }
 
-    /// The terms for continuing a thread. `old` is `None` if the thread predates recorded terms.
+    /// The terms for continuing a thread. `old` is `None` if Skein was interrupted before it recorded
+    /// the first ones.
     pub fn next(
         old: Option<&Self>,
         config: &Path,
@@ -927,7 +797,7 @@ impl Terms {
     ) -> Result<RunSettings, String> {
         let Some(old) = old else {
             return Err(
-                "this thread predates recorded directories; specify its directory with -C"
+                "this thread has no recorded settings, because it was interrupted before its first turn began; start a new thread"
                     .to_string(),
             );
         };
@@ -981,11 +851,6 @@ impl Terms {
                 }
             }
         }
-        if old.legacy {
-            if let Some(role_cfg) = &role_file {
-                clamp_legacy_access(&mut access, role_cfg);
-            }
-        }
         let route_name = requested.route.unwrap_or(&old.route.name);
         let mut route_cfg = crate::role::route_file(config, route_name)
             .ok_or_else(|| format!("route {route_name:?} doesn't exist or can't be read"))?;
@@ -1029,11 +894,11 @@ impl Terms {
             } else {
                 old.effort_pinned
             };
-            new.is(&Route {
+            *new == Route {
                 effort,
                 effort_pinned,
                 ..old.clone()
-            })
+            }
         };
         if requested.route.is_none() && !same_route(&route, &old.route) {
             return Err(format!(
@@ -1079,12 +944,7 @@ impl Terms {
         } else {
             old.tool_guidance.clone()
         };
-        let mut confirmed_providers: Vec<String> =
-            if old.confirmed_providers_version >= CONFIRMED_PROVIDERS_VERSION {
-                old.confirmed_providers.clone()
-            } else {
-                Vec::new()
-            };
+        let mut confirmed_providers = old.confirmed_providers.clone();
         if let Some(extra) = requested.confirmed_providers {
             for provider in extra {
                 if !confirmed_providers.contains(provider) {
@@ -1100,7 +960,6 @@ impl Terms {
             prompts: old.prompts.clone(),
             confirmed_providers,
             confirmed_providers_version: CONFIRMED_PROVIDERS_VERSION,
-            legacy: false,
             delegation,
             delegation_pinned,
             origin: old.origin.clone(),
@@ -1306,16 +1165,6 @@ fn other_settings(r: &RouteConfig) -> Map<String, Value> {
 }
 
 impl Route {
-    /// Whether the routes are equivalent, so that the user does not have to accept a change.
-    pub fn is(&self, old: &Self) -> bool {
-        let settings = old.settings.clone().or(self.settings.clone());
-        *self
-            == Self {
-                settings,
-                ..old.clone()
-            }
-    }
-
     /// The terms of a route, recorded under this name.
     pub fn of(name: String, r: &RouteConfig) -> Self {
         Self {
@@ -1330,7 +1179,7 @@ impl Route {
             key_file: r.credential_file.clone(),
             only_from: r.expected_response_provider.clone(),
             only_as: r.expected_response_model.clone(),
-            settings: Some(other_settings(r)),
+            settings: other_settings(r),
         }
     }
 
@@ -1382,7 +1231,7 @@ impl Route {
         if self.effort_pinned {
             (now.effort, now.effort_pinned) = (self.effort.clone(), true);
         }
-        (!now.is(self)).then(|| now.changes(self))
+        (now != *self).then(|| now.changes(self))
     }
 
     /// The differences from `old`, setting by setting.
@@ -1394,11 +1243,8 @@ impl Route {
                 .unwrap_or_default();
             let settings = fields.remove("settings");
             fields.remove("effort_pinned");
-            // Threads that predate this field cannot be compared by it.
-            if old.settings.is_some() {
-                if let Some(Value::Object(extra)) = settings {
-                    fields.extend(extra);
-                }
+            if let Some(Value::Object(extra)) = settings {
+                fields.extend(extra);
             }
             fields
         };

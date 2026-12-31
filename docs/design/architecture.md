@@ -25,7 +25,7 @@ Decisions about the journal:
 - **A thread keeps its terms.** The directory, the prompt, and the route are part of the thread. An edited settings file cannot redirect an existing thread to a different provider without the user's consent.
 - **Threads share no content.** Sharing would save space, but deleting a directory would no longer delete everything the thread contained.
 - **An anchor outside the thread** stores the thread's last known position. The anchor detects an outdated copy, such as one restored from a backup. This prevents both copies of a thread from continuing simultaneously.
-- **Old formats remain readable.** Threads in the first format can be displayed but not continued. There is no migration.
+- **One format is supported.** Skein rejects threads in any other format and leaves their files unchanged. There is no migration. Until 2026-12-31, Skein displayed threads in the first format, continued threads of version 0.5.0, and kept every earlier version of its prompts. The owner decided that compatibility before version 1.0 does not justify this code.
 
 ## The lifecycle of a turn
 

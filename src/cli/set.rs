@@ -100,7 +100,7 @@ fn show(
     t: &skein::journal::Thread,
     as_json: bool,
 ) -> Result<i32, Fail> {
-    let terms = t.terms().ok_or("this thread predates recorded settings")?;
+    let terms = t.terms().ok_or("this thread has no settings")?;
     let keys: Vec<String> = settings_rows(terms).into_iter().map(|(k, _)| k).collect();
     let mut latest: Vec<(String, String, Option<u64>)> = keys
         .iter()
@@ -111,7 +111,7 @@ fn show(
         let Record::Terms(terms) = record else {
             continue;
         };
-        let at = t.times.get(i).copied().flatten();
+        let at = t.times.get(i).copied();
         let now = settings_rows(terms);
         let was = previous.as_ref().map(settings_rows);
         for (slot, (key, value)) in latest.iter_mut().zip(now) {
@@ -268,12 +268,7 @@ fn change(
             ));
         }
     }
-    let recorded = t
-        .terms()
-        .cloned()
-        .ok_or("this thread predates recorded settings")?;
-    let mut old = recorded.clone();
-    skein::terms::migrate_legacy(&mut old, config, &location.role).map_err(Fail::from)?;
+    let old = t.terms().cloned().ok_or("this thread has no settings")?;
     let mut access = old.access.clone();
     let mut route_name = old.route.name.clone();
     let mut route_changed = false;
@@ -578,7 +573,6 @@ fn change(
     new_terms.route = route;
     new_terms.confirmed_providers = confirmed.clone();
     new_terms.confirmed_providers_version = skein::terms::CONFIRMED_PROVIDERS_VERSION;
-    new_terms.legacy = false;
     if let Some(prompt) = role_prompt {
         new_terms.system = prompt;
     }
@@ -701,7 +695,7 @@ fn change(
             new_terms.confirmed_providers.push(who.clone());
         }
     }
-    if new_terms == old && new_terms == recorded {
+    if new_terms == old {
         if as_json {
             write_stdout(&format!(
                 "{}\n",
@@ -711,7 +705,7 @@ fn change(
         return Ok(0);
     }
 
-    let access_changed = new_terms.access != recorded.access;
+    let access_changed = new_terms.access != old.access;
     let reduction = access_changed && increases.is_empty();
     let all_dirs = |location: &threads::ThreadLocation| {
         let mut dirs = vec![location.dir.clone()];
@@ -763,7 +757,7 @@ fn change(
             }
             match crate::cli::ask::lock_thread(location) {
                 Ok((held, mut journal)) => {
-                    if journal.thread().terms() != Some(&recorded)
+                    if journal.thread().terms() != Some(&old)
                         || after.is_some_and(|n| journal.thread().records.len() as u64 != n)
                     {
                         return Err(Fail::from(
@@ -792,7 +786,7 @@ fn change(
         }
     } else {
         let (_held, mut journal) = crate::cli::ask::lock_thread(location)?;
-        if journal.thread().terms() != Some(&recorded)
+        if journal.thread().terms() != Some(&old)
             || after.is_some_and(|n| journal.thread().records.len() as u64 != n)
         {
             return Err(Fail::from(

@@ -6,7 +6,7 @@ use super::error::Fail;
 use super::output::write_stdout;
 use super::threads::thread_sites;
 use serde_json::{json, Value};
-use skein::accounting::{self, Sum, UNDATED};
+use skein::accounting::{self, Sum};
 use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
 use skein_shared::date::show_day;
 use skein_shared::text::{display_width, pad_right};
@@ -24,14 +24,11 @@ pub fn cost(g: &Arguments) -> Result<i32, Fail> {
             .add(call)?;
         total.add(call)?;
     }
-    // Entries without a date are older than all others.
-    let (old, dated): (Vec<_>, Vec<_>) = rows.iter().partition(|((day, ..), _)| *day == UNDATED);
-    let rows = old.into_iter().chain(dated);
     if g.has_flag("-j") {
-        let row = |((day, model, through), sum): (&(&str, &str, &str), &Sum)| json!({"day": Some(day).filter(|d| **d != UNDATED), "model": model, "through": through, "sum": sum.fields()});
-        let rows: Vec<Value> = rows.map(row).collect();
+        let row = |((day, model, through), sum): (&(&str, &str, &str), &Sum)| json!({"day": day, "model": model, "through": through, "sum": sum.fields()});
+        let rows: Vec<Value> = rows.iter().map(row).collect();
         let all =
-            json!({"skein_cost": 1, "rows": rows, "total": total.fields(), "missing": missing});
+            json!({"skein_cost": 2, "rows": rows, "total": total.fields(), "missing": missing});
         write_stdout(&format!("{all}\n"))?;
         return Ok(i32::from(!missing.is_empty()));
     }
@@ -51,8 +48,10 @@ pub fn cost(g: &Arguments) -> Result<i32, Fail> {
             plan,
         ]
     };
-    table
-        .extend(rows.map(|((day, model, through), sum)| line(&show_day(day), model, through, sum)));
+    table.extend(
+        rows.iter()
+            .map(|((day, model, through), sum)| line(&show_day(day), model, through, sum)),
+    );
     table.push(line("total", "", "", &total));
     let wide = |i: usize| {
         table

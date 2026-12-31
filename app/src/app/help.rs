@@ -152,6 +152,7 @@ impl App {
             State::NeedsYou,
             State::Failed,
             State::Damaged,
+            State::Unsupported,
             State::Unknown,
             State::Silent,
             State::Stopped,

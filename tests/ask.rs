@@ -3,7 +3,7 @@
 
 mod support;
 use serde_json::{json, Value};
-use skein::config::{DelegationStyle, StopConfig};
+use skein::config::{Billing, DelegationStyle, StopConfig};
 use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions};
 use skein::journal::{self, Effect, Journal, ModelRequest, Next, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
@@ -1093,37 +1093,6 @@ fn selected_route_persists_in_the_thread() {
     );
 }
 
-// DESIGN.md PERM-07
-#[test]
-fn old_intent_only_provider_confirmation_is_not_trusted() {
-    let (url, _seen) = serve(vec![says("ok")]);
-    let home = Home::new(&url);
-    two_routes(&home, &url, "2020-01-31");
-    let host = url.split('/').nth(2).unwrap();
-    let who = format!("acme at {host}");
-    assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
-    let dir = home.thread("x");
-    let (t, _) = journal::read(&dir).unwrap();
-    let mut terms = t.terms().unwrap().clone();
-    // Simulate an old journal that recorded the provider when an intent was made, before the
-    // request was rejected as not sent. It must not authorize sending the history.
-    terms.confirmed_providers = vec![who.clone()];
-    terms.confirmed_providers_version = 0;
-    let mut j = unlocked(|| Journal::open_existing(&dir, Some("look"))).unwrap();
-    j.append(Record::Terms(Box::new(terms))).unwrap();
-    drop(j);
-    let o = home.skein(&["model", "x", "dear"]);
-    assert!(
-        !o.status.success() && text(&o.stderr).contains("provider="),
-        "an old intent-derived confirmation must require a new confirmation: {o:?}"
-    );
-    let o = home.skein(&["set", "x", "model=dear"]);
-    assert!(
-        !o.status.success() && text(&o.stderr).contains("provider="),
-        "set must not trust an old intent-derived confirmation: {o:?}"
-    );
-}
-
 /// Three routes to one address with different effort levels. `bare` lists no effort levels.
 fn levels(home: &Home, url: &str) {
     let route = |efforts: Value, own: Value| {
@@ -1494,38 +1463,6 @@ fn rotated_key_is_accepted_and_no_key_is_stored() {
 }
 
 #[test]
-fn thread_without_recorded_settings_can_continue() {
-    let (url, _) = serve(vec![says("ok")]);
-    let home = Home::new(&url);
-    let route = json!({"base_url": url, "model": "mock", "billing": "local", "max_tokens": 50});
-    home.write("routes/mock.json", &route);
-    assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
-    // An older version wrote these records without the settings.
-    let mut records = journal::read(&home.thread("x")).unwrap().0.records;
-    for r in &mut records {
-        if let Record::Terms(t) = r {
-            assert!(t.route.settings.take().is_some());
-        }
-    }
-    let raw = serde_json::to_string(&records).unwrap();
-    assert!(!raw.contains("settings"), "{raw}");
-    let old: Vec<Record> = serde_json::from_str(&raw).unwrap();
-    let Some(Record::Terms(t)) = old.iter().find(|r| matches!(r, Record::Terms(_))) else {
-        panic!()
-    };
-    let settle = || {
-        let wish = skein::terms::TermChanges::default();
-        skein::terms::Terms::next(Some(t), &home.config(), "look", wish, Path::new("/"))
-    };
-    let now = settle().unwrap().terms;
-    assert_eq!(
-        now.route.settings.unwrap()["max_tokens"],
-        50,
-        "the provider must be known after the first request"
-    );
-}
-
-#[test]
 fn extra_request_fields_cannot_override_skein_fields() {
     let load = |request: Value| {
         let route = json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "metered",
@@ -1708,22 +1645,26 @@ fn store(home: &Home, name: &str, records: &[Value]) {
 #[test]
 fn cost_report_groups_by_day_and_model_without_mixing_billing_types() {
     let home = Home::new("http://127.0.0.1:9/v1");
-    let open = |n: u32| json!({"kind": "open", "thread": format!("{n:032x}"), "renderer": 1, "unix_ms": 1, "role": "look"});
-    let sent = |at: Option<u64>, id: &str, api: &str, model: &str| {
-        let mut r = json!({"kind": "intent", "id": id, "effect": {"effect": "model", "api": api, "base_url": "x",
-            "params": {"model": model}, "request_sha256": "x", "reserved": 0}});
-        at.into_iter().for_each(|at| r["at"] = json!(at));
-        r
+    let open = |n: u32| json!({"at": 1, "kind": "open", "thread": format!("{n:032x}"), "renderer": 1, "unix_ms": 1, "role": "look"});
+    let sent = |at: u64, id: &str, api: &str, model: &str| {
+        let billing = if api == "chat" {
+            "metered"
+        } else {
+            "subscription"
+        };
+        json!({"at": at, "kind": "intent", "id": id, "effect": {"effect": "model", "api": api, "base_url": "x",
+            "billing": billing, "params": {"model": model, "prompt_version": 5}, "request_sha256": "x", "reserved": 0}})
     };
     let got = |id: &str, status: &str, billing: Value| {
-        json!({"kind": "receipt", "id": id, "duration_ms": 1, "outcome": {"outcome": "model", "status": status,
+        json!({"at": 1, "kind": "receipt", "id": id, "duration_ms": 1, "outcome": {"outcome": "model", "status": status,
             "text": "", "tool_calls": [], "billing": billing, "raw": "", "error": null}})
     };
     let paid = |picos: u64| json!({"status": "settled", "cost_picos": picos});
     let unknown = || json!({"status": "unknown", "reason": "x"});
     // 2026-12-24 at 03:00 UTC is still the 23rd in New York.
-    let night = Some(1_798_081_200_000);
-    let day = Some(1_798_081_200_000 + 12 * 3_600_000);
+    let night = 1_798_081_200_000;
+    let day = night + 12 * 3_600_000;
+    let earlier = day - 2 * 24 * 3_600_000;
     store(
         &home,
         "one",
@@ -1761,9 +1702,9 @@ fn cost_report_groups_by_day_and_model_without_mixing_billing_types() {
         "old",
         &[
             open(3),
-            sent(None, "f", "responses", "plan-model"),
+            sent(earlier, "f", "responses", "plan-model"),
             got("f", "completed", json!({"status": "not_metered"})),
-            sent(None, "g", "responses", "plan-model"),
+            sent(earlier, "g", "responses", "plan-model"),
             sent(day, "h", "chat", "here"),
             got(
                 "h",
@@ -1793,7 +1734,7 @@ fn cost_report_groups_by_day_and_model_without_mixing_billing_types() {
         text(&o.stdout),
         "\
 DAY         MODEL       THROUGH       SETTLED  UNKNOWN   PLAN
-undated     plan-model  ChatGPT plan        -        -      2
+2026-12-22  plan-model  ChatGPT plan        -        -      2
 2026-12-24  big/model   x             $0.0215        2      -
 2026-12-24  here        x               $0.00        1      -
 total                                 $0.0215        3      2
@@ -1909,9 +1850,12 @@ fn call(id: &str, api: Api, billing: Option<BillingOutcome>) -> Vec<Record> {
     let request = ModelRequest {
         api,
         base_url: "x".into(),
-        billing: None,
+        billing: match api {
+            Api::Chat => Billing::Metered,
+            _ => Billing::Subscription,
+        },
         system: None,
-        params: json!({}),
+        params: json!({"prompt_version": 5}),
         request_sha256: "x".into(),
         price: None,
         reserved: PicoUsd::ZERO,

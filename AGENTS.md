@@ -142,7 +142,11 @@ Report remaining limitations.
 
 ## Engineering
 
-- Preserve security, accounting accuracy, and stored data compatibility.
+- Preserve security and accounting accuracy.
+- Before version 1.0.0, you can make incompatible changes, including changes to
+  the format of stored threads. Remove obsolete compatibility and conversion
+  code in the same change. Handle data in an unsupported format as
+  [JRN-09](DESIGN.md#journal-and-persistent-data) requires.
 - Treat the filesystem as a supported interface.
 - Plan for interruption and recovery.
 - Prefer existing dependencies, operating system primitives, and simple control

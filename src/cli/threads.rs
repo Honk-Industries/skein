@@ -5,7 +5,6 @@ use super::paths::state_folder;
 use skein::journal;
 use skein::role::check_name;
 use skein::subagents;
-use skein::v1;
 use std::fs;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
@@ -148,7 +147,7 @@ pub fn thread_locations() -> Result<Vec<ThreadLocation>, String> {
         let role_dir = root.join(&role);
         for name in directory_names(&role_dir)? {
             let dir = role_dir.join(&name);
-            if !dir.join(journal::FILE).is_file() {
+            if !journal::exists(&dir) {
                 continue;
             }
             locations.push(ThreadLocation {
@@ -191,7 +190,7 @@ fn stored_location(dir: &Path, threads_root: &Path) -> Option<ThreadLocation> {
         .components()
         .map(|c| c.as_os_str().to_str())
         .collect::<Option<_>>()?;
-    if !dir.join(journal::FILE).is_file() {
+    if !journal::exists(dir) {
         return None;
     }
     match parts.as_slice() {
@@ -240,7 +239,7 @@ fn find_thread_by_path(name: &str, not_found: &impl Fn() -> Fail) -> Result<Thre
     if let Some(location) = stored_location(&dir, &threads_root) {
         return Ok(location);
     }
-    if !dir.join(journal::FILE).is_file() && !v1::exists(&dir) {
+    if !journal::exists(&dir) {
         return Err(not_found());
     }
     let role = journal::read(&dir)

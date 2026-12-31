@@ -6,7 +6,7 @@ mod support;
 use serde_json::{json, Map, Value};
 use skein::changes::{Change, SavedFile};
 use skein::config::{Billing, DelegationStyle};
-use skein::journal::{self, Effect, Journal, ModelRequest, Record, Speaker};
+use skein::journal::{Effect, Journal, ModelRequest, Record, Speaker};
 use skein::money::PicoUsd;
 use skein::notes::{self, Note};
 use skein::provider::Api;
@@ -90,7 +90,6 @@ fn local_terms() -> Terms {
         prompts: None,
         confirmed_providers: Vec::new(),
         confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
-        legacy: false,
         delegation: Some(DelegationStyle::Selective),
         delegation_pinned: true,
         origin: None,
@@ -107,7 +106,7 @@ fn local_terms() -> Terms {
             key_file: None,
             only_from: None,
             only_as: None,
-            settings: None,
+            settings: Default::default(),
         },
     }
 }
@@ -241,7 +240,6 @@ fn usage_total(value: &Value, what: &str) {
         &[
             ("requests", "integer"),
             ("by_subagents", "integer"),
-            ("of_unknown_origin", "integer"),
             ("tokens_in", "integer|null"),
             ("tokens_cached", "integer|null"),
             ("tokens_out", "integer|null"),
@@ -717,21 +715,6 @@ fn thread_documents_keep_their_versions_and_field_types() {
         );
     }
 
-    let export = journal::export(&home.thread("demo")).unwrap();
-    check_fields(
-        &export,
-        &[
-            ("skein_export", "integer"),
-            ("format", "integer"),
-            ("tail", "string"),
-            ("records", "array"),
-        ],
-        "skein_export",
-    );
-    assert_eq!(export["skein_export"], 1);
-    assert_eq!(export["format"], 3);
-    assert!(export["records"][0].is_object());
-
     // Validate the `lost` event contract on an interrupted intent.
     let interrupted_dir = home.thread("interrupted");
     let mut interrupted = Journal::open_for(&interrupted_dir, Some("look")).unwrap();
@@ -742,9 +725,9 @@ fn thread_documents_keep_their_versions_and_field_types() {
             effect: Effect::Model(ModelRequest {
                 api: Api::Chat,
                 base_url: "https://openrouter.example/api/v1".into(),
-                billing: Some(Billing::Metered),
+                billing: Billing::Metered,
                 system: None,
-                params: json!({"model": "mock"}),
+                params: json!({"model": "mock", "prompt_version": 5}),
                 request_sha256: "0".repeat(64),
                 price: None,
                 reserved: PicoUsd::ZERO,
@@ -791,13 +774,13 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
         ],
         "skein_cost",
     );
-    assert_eq!(cost["skein_cost"], 1);
+    assert_eq!(cost["skein_cost"], 2);
     sum(&cost["total"], "skein_cost.total");
     for (index, row) in cost["rows"].as_array().unwrap().iter().enumerate() {
         check_fields(
             row,
             &[
-                ("day", "string|null"),
+                ("day", "string"),
                 ("model", "string"),
                 ("through", "string"),
                 ("sum", "object"),
@@ -819,7 +802,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
         ],
         "skein_stats",
     );
-    assert_eq!(stats["skein_stats"], 1);
+    assert_eq!(stats["skein_stats"], 2);
     let periods = stats["periods"].as_array().unwrap();
     assert_eq!(periods.len(), 4);
     for (index, period) in periods.iter().enumerate() {

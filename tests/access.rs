@@ -124,7 +124,6 @@ fn terms_with(access: Access) -> skein::terms::Terms {
         prompts: None,
         confirmed_providers: Vec::new(),
         confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
-        legacy: false,
         delegation: None,
         delegation_pinned: false,
         origin: None,
@@ -141,7 +140,7 @@ fn terms_with(access: Access) -> skein::terms::Terms {
             key_file: None,
             only_from: None,
             only_as: None,
-            settings: None,
+            settings: Default::default(),
         },
     }
 }
@@ -220,9 +219,9 @@ fn pending_command_never_runs_after_any_access_increase() {
                 effect: Effect::Model(skein::journal::ModelRequest {
                     api: Default::default(),
                     base_url: "http://127.0.0.1:1".into(),
-                    billing: None,
+                    billing: skein::config::Billing::Metered,
                     system: None,
-                    params: serde_json::json!({"model": "mock"}),
+                    params: serde_json::json!({"model": "mock", "prompt_version": 5}),
                     request_sha256: "0".repeat(64),
                     price: None,
                     reserved: skein::money::PicoUsd::ZERO,

@@ -1,8 +1,5 @@
 //! Converts the events printed by Skein to the data structures used by the interface. The cost of a
 //! response, lost results and the state of a thread are determined by the engine.
-//!
-//! Older threads have no times for individual records. The times displayed for them are the sum of
-//! the durations of each step, without any pauses.
 
 use crate::context::Context;
 use crate::event::{
@@ -55,6 +52,7 @@ fn format_failure(value: &Value) -> Option<(&'static str, String)> {
             let kind = match value.get("kind").and_then(Value::as_str)? {
                 "journal_corrupt" => "journal corrupt",
                 "journal_torn" => "journal torn",
+                "journal_unsupported" => "journal format unsupported",
                 "journal_write" => "journal write",
                 "lock_busy" => "thread locked",
                 "lock_io" => "lock I/O",
@@ -690,8 +688,8 @@ impl ThreadHistory {
             "lost" => {
                 let id = text(value, "id")?.to_string();
                 self.sent.clear();
-                let why = value["why"].as_str();
-                let fallback = if value["cost"].is_null() {
+                let why = text(value, "why")?.to_string();
+                if value["cost"].is_null() {
                     self.put(Ev::ToolEnd {
                         id,
                         end: "outcome unknown".into(),
@@ -701,19 +699,8 @@ impl ThreadHistory {
                         ms: 0,
                         used: None,
                     });
-                    "command interrupted; execution and outcome unknown"
                 } else {
                     let reply_cost = cost(&value["cost"])?;
-                    let default_why = if self.local {
-                        "request interrupted; delivery and outcome unknown"
-                    } else {
-                        match reply_cost {
-                            Cost::NotMetered => {
-                                "request interrupted; delivery and plan usage unknown"
-                            }
-                            _ => "request interrupted; delivery and cost unknown",
-                        }
-                    };
                     self.put(Ev::Reply {
                         id,
                         cost: reply_cost,
@@ -722,13 +709,11 @@ impl ThreadHistory {
                         written: None,
                         tout: None,
                     });
-                    default_why
-                };
-                let message = why.unwrap_or(fallback);
-                let rendered = if message.ends_with('.') {
-                    message.to_string()
+                }
+                let rendered = if why.ends_with('.') {
+                    why
                 } else {
-                    format!("{message}.")
+                    format!("{why}.")
                 };
                 self.put(Ev::Lost(rendered));
             }
@@ -1007,7 +992,7 @@ impl ThreadHistory {
                 blind: self.blind,
                 files: self.files,
                 lead,
-                timed: value["at"].is_u64(),
+                timed: true,
             });
             if let Some(notice) = self.view_notice.clone() {
                 self.put(Ev::Moved {
@@ -1069,7 +1054,7 @@ mod tests {
     }
 
     #[test]
-    fn lost_event_uses_engine_wording_and_preserves_legacy_fallback() {
+    fn lost_event_uses_engine_wording() {
         let mut history = ThreadHistory::new("demo", 0);
         history
             .hear(&json!({
@@ -1085,7 +1070,7 @@ mod tests {
                 "midway": false
             }))
             .unwrap();
-        // Engine-provided `why` is the single source of truth.
+        // The engine determines the wording.
         history
             .hear(&json!({
                 "v": VERSION,
@@ -1096,33 +1081,15 @@ mod tests {
                 "why": "request interrupted; delivery and cost unknown"
             }))
             .unwrap();
-        // Legacy `lost` event omitting `why` still renders accurate fallback wording.
-        history
-            .hear(&json!({
-                "v": VERSION,
-                "thread": "t1",
-                "event": "lost",
-                "id": "r2",
-                "cost": {"kind": "not_metered"}
-            }))
-            .unwrap();
-        history.local = true;
-        history
-            .hear(&json!({
-                "v": VERSION,
-                "thread": "t1",
-                "event": "lost",
-                "id": "r3",
-                "cost": {"kind": "unknown"}
-            }))
-            .unwrap();
+        // A lost command has no cost.
         history
             .hear(&json!({
                 "v": VERSION,
                 "thread": "t1",
                 "event": "lost",
                 "id": "t1",
-                "cost": null
+                "cost": null,
+                "why": "command interrupted; execution and outcome unknown"
             }))
             .unwrap();
 
@@ -1138,8 +1105,6 @@ mod tests {
             lost,
             vec![
                 "request interrupted; delivery and cost unknown.",
-                "request interrupted; delivery and plan usage unknown.",
-                "request interrupted; delivery and outcome unknown.",
                 "command interrupted; execution and outcome unknown.",
             ]
         );

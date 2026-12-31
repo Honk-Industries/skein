@@ -59,4 +59,3 @@ A review is evidence, not an instruction. Some correct findings were not adopted
 - *A follower can exit just as other work begins.* This is equivalent to work that begins a moment later.
 - *Every closing tag in file content should be escaped.* Since 2026-12-27, Skein escapes, in any spelling, the closing tags that separate messages in a request to Claude Code. It leaves other tags unchanged. Escaping does not prevent prompt injection. The protection comes from limits on what commands can do.
 - *Claude Code should be required to report the billing status with every response.* Claude Code reports only changes, so this requirement would interrupt ordinary turns.
-- *A changed renderer should have a new version number.* Older threads would no longer be readable.

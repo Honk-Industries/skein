@@ -22,7 +22,6 @@ readers MUST ignore unknown fields.
 | `SKEIN_ERRORS=json skein ...` (on failure) | `skein_error: 1` |
 | `skein list -j [-a] [NAME]` | `skein_list: 3` |
 | `skein show -j NAME` | stream of `v: 3` lines |
-| `skein show -j NAME` on a version 1 thread | `skein_export: 1` |
 | `skein add -j -l WORDS` | `skein_add: 1` |
 | `skein add -j MODEL` | `skein_add: 1` |
 | `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 2` |
@@ -33,8 +32,8 @@ readers MUST ignore unknown fields.
 | `skein role -j NAME` | `skein_role: 4` |
 | `skein role --preview [-j] [-s ...] NAME` | `skein_role_preview: 2` |
 | `skein role --preview --from OLD [-j] NAME` | `skein_role_preview: 2` |
-| `skein cost -j` | `skein_cost: 1` |
-| `skein stats -j` | `skein_stats: 1` |
+| `skein cost -j` | `skein_cost: 2` |
+| `skein stats -j` | `skein_stats: 2` |
 | `skein delegate -j [-r ROLE] [THREAD]` | `skein_delegate: 1` |
 | `skein diff -j NAME` | `skein_diff: 1` |
 | `skein fork -j [-b N] NAME` | `skein_fork: 1` |
@@ -65,7 +64,6 @@ cost has been recorded), `unknown: integer` (requests whose cost is unknown), `p
 subscription requests).
 
 `UsageTotal`: `requests: integer`, `by_subagents: integer` (requests sent by subagents),
-`of_unknown_origin: integer` (requests recorded without lead/subagent attribution),
 `tokens_in: integer|null`, `tokens_cached: integer|null`, `tokens_out: integer|null`,
 `cache_percent: number|null`, `incomplete: integer` (requests missing token or duration figures),
 `ms: integer|null`, `searches: integer`, `settled: string|null`, `unknown: integer`, `plan: integer`.
@@ -122,7 +120,7 @@ complete suggested command or null.
 | `route` | `string`\|`null` | required |
 | `away` | `boolean` | required |
 | `folder` | `string`\|`null` | required |
-| `state` | `string`: `working`, `needs_you`, `finished`, `failed`, `stopped`, `damaged`, or `unknown` | required |
+| `state` | `string`: `working`, `needs_you`, `finished`, `failed`, `stopped`, `damaged`, `unsupported`, or `unknown` | required |
 | `detail` | `string`\|`null` | required |
 | `asked` | `string`\|`null` | required |
 | `asked_with` | `array<PictureBrief>` | required |
@@ -173,7 +171,7 @@ follow the thread is a `state` event. Common envelope fields:
 | `[seq]` | `integer` | optional; omitted when the event is not derived from a numbered record |
 | `[at]` | `integer` (Unix milliseconds) | optional; omitted when the event is not derived from a record or the time is unknown |
 
-`Payer` is `plan`, `metered`, `local`, or `not_recorded`. `Cost` is
+`Payer` is `plan`, `metered`, or `local`. `Cost` is
 `object{kind: "settled", picos: integer|string}` (non-negative pico-dollars), or
 `object{kind: "zero"}` / `object{kind: "not_metered"}` (subscription usage) / `object{kind: "unknown"}`.
 `Speaker` is `owner`, `piped`, or `lead`. `Reason` is `owner`, `limit`, or `broke_off`.
@@ -181,7 +179,7 @@ follow the thread is a `state` event. Common envelope fields:
 - `{"category": "process", "detail": string, ["signal": integer], ["signal_name": string], ["exit_code": integer], ["stderr": string]}`
 - `{"category": "transport", "phase": "dns"|"connect"|"tls"|"timeout"|"read"|"io", "detail": string, ["host": string]}`
 - `{"category": "provider", "detail": string, ["http_status": integer], ["provider": string], ["model": string], ["request_id": string]}`
-- `{"category": "storage", "kind": "journal_corrupt"|"journal_torn"|"journal_write"|"lock_busy"|"lock_io", "detail": string}`
+- `{"category": "storage", "kind": "journal_corrupt"|"journal_torn"|"journal_unsupported"|"journal_write"|"lock_busy"|"lock_io", "detail": string}`
 
 The event bodies are:
 
@@ -275,28 +273,6 @@ from process launch to observed exit for a started subagent, and is omitted when
 rejected subagent never starts.
 
 Readers MUST reject an event line with an unknown `event` or `v` as a whole.
-
-## `skein_export` (version 1)
-
-Written by `show -j` for a thread in the old journal format, and by `journal::export`.
-
-| Field | Type | Presence |
-|---|---|---|
-| `skein_export` | integer `1` | required |
-| `format` | integer `1`, `2`, or `3` | required |
-| `tail` | `string` | required |
-| `records` | `array<object>` | required |
-
-For `format: 1`, each record is an old event object. For `format: 2` and `format: 3`, each record has an
-optional `at` (`integer`, omitted when unknown) and a flattened journal record with `kind: string` and fields
-defined by that kind. Format `3` is written by this version and adds the `instructions` record kind with an
-`instructions: array<Instruction>` field, using the definition under `show -j`. Format `2` was written by
-older versions. `tail` is `clean`, `torn: …` or `corrupt: …`.
-A `terms` record written by this version contains `access` as defined under `show -j`. A `terms` record
-written by an older version has flat `reads`, `writes`, `web`, `search`, `mcp` and `tools` fields and no
-`access` field; readers MUST accept both and MUST apply the conservative defaults for missing fields.
-An `answer` record written by this version contains `decision` (`"allow"`, `"deny"`, or `"cancel"`) for a
-permission request. The older `granted` string remains readable.
 
 ## `skein_add` (version 1)
 
@@ -457,22 +433,22 @@ for a new thread. `styles` contains `manual`, `selective`, `balanced` and `aggre
 The form with a `STYLE` operand, `skein delegate THREAD STYLE`, records new terms instead and does not emit this
 document.
 
-## `skein_cost` (version 1)
+## `skein_cost` (version 2)
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_cost` | integer `1` | required |
+| `skein_cost` | integer `2` | required |
 | `rows` | `array<CostRow>` | required |
 | `total` | `Sum` | required |
 | `missing` | `array<string>` | required |
 
-`CostRow`: `day: string|null`, `model: string`, `through: string`, `sum: Sum`.
+`CostRow`: `day: string`, `model: string`, `through: string`, `sum: Sum`.
 
-## `skein_stats` (version 1)
+## `skein_stats` (version 2)
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_stats` | integer `1` | required |
+| `skein_stats` | integer `2` | required |
 | `periods` | `array<Period>` | required |
 | `models` | `array<ModelUsage>` | required |
 | `records` | `Records` | required |
@@ -481,7 +457,7 @@ document.
 `Period`: `period: string`, `from: string|null` (date `YYYY-MM-DD`), `usage: UsageTotal`.
 `ModelUsage`: `model: string`, `through: string`, `usage: UsageTotal`.
 `Records`: `busiest_day: {day: string, requests: integer}|null`,
-`longest_response: {tokens: integer, model: string, day: string|null}|null`,
+`longest_response: {tokens: integer, model: string, day: string}|null`,
 `longest_working_thread: {thread: string, ms: integer}|null`,
 `most_expensive_thread: {thread: string, settled: string}|null`.
 
@@ -554,7 +530,7 @@ of a required field.
 For example, adding `readiness`, `readiness_note`, `RouteChoice.context_tokens`,
 `RoleChoice.search`, `terms.delegation`, `RoleChoice.delegation`, and
 `RoleChoice.mcp` left the corresponding document versions unchanged. Version 0.6.0
-raised the versions of `skein_list`, `show -j`, `skein_export` format, `skein_model`,
+raised the versions of `skein_list`, `show -j`, `skein_model`,
 `skein_set`, `skein_set_preview`, `skein_role`, and `skein_role_preview` for the
 recorded-access and prompt-only role changes.
 

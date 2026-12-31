@@ -54,9 +54,9 @@ for test_name in access_diff_does_not_report_lower_limits_as_increases access_di
 		exit 1
 	fi
 done
-old_journal_list=$(cargo test --offline --locked -p skein --test old_journal -- --list)
-if ! printf '%s\n' "$old_journal_list" | grep -qx "v050_thread_opens_verifies_its_hash_chain_and_rebuilds_requests: test"; then
-	printf 'check.sh: required old journal fixture test missing\n' >&2
+unsupported_list=$(cargo test --offline --locked -p skein --test unsupported_formats -- --list)
+if ! printf '%s\n' "$unsupported_list" | grep -qx "commands_reject_a_thread_in_an_unsupported_format_and_leave_its_files_unchanged: test"; then
+	printf 'check.sh: required unsupported format test missing\n' >&2
 	exit 1
 fi
 

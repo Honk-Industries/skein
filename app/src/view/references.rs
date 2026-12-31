@@ -311,9 +311,6 @@ pub(crate) fn refs_with(
                 "The answers contain no references to source lines or web pages.",
             )]],
         );
-    } else if !sound && !agent.timed {
-        gap(&mut page);
-        put(&mut page, prose("The directory of this thread was not recorded. Run this command in that directory, because files are compared by relative path.", S::Dim, 0, width));
     }
     (page, sound)
 }
@@ -550,17 +547,6 @@ pub fn lines_shown_to_model(
         ),
     );
     put(&mut page, cite_rows(&citation, now, width));
-    if !agent.timed && citation.status == CitationStatus::Changed {
-        put(
-            &mut page,
-            prose(
-                "The directory of this thread was not recorded. This may be a different file with the same name.",
-                S::Dim,
-                2,
-                width,
-            ),
-        );
-    }
     gap(&mut page);
     if citation.seen.is_empty() {
         return page;

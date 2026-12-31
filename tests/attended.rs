@@ -438,11 +438,9 @@ fn records_contain_time_process_and_settings() {
     let o = h.piped(&["ask", "What is this?"], b"PIPED \x1b[31mwords\n");
     assert!(o.status.success(), "{o:?}");
     let name = name_in(&o);
-    let v = journal::export(&h.thread(&name)).unwrap();
-    let r = v["records"].as_array().unwrap();
-    assert!(r
-        .iter()
-        .all(|r| r["at"].as_u64().is_some_and(|t| t > 1_700_000_000_000)));
+    let (thread, _) = journal::read(&h.thread(&name)).unwrap();
+    assert!(thread.times.iter().all(|&at| at > 1_700_000_000_000));
+    let r = serde_json::to_value(&thread.records).unwrap();
     assert_eq!(r[0]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(
         (
@@ -923,7 +921,7 @@ fn pipes_and_exit_codes_follow_conventions() {
     assert!(h.records(&name_in(&o)).iter().any(|r| matches!(
         r,
         Record::Say {
-            by: Some(journal::Speaker::Piped),
+            by: journal::Speaker::Piped,
             ..
         }
     )));
@@ -1635,9 +1633,11 @@ fn add(h: &Home, name: &str, record: &Record) {
     let file = h.thread(name).join(journal::FILE);
     let raw = fs::read_to_string(&file).unwrap();
     let last = raw.trim_end().rsplit(' ').next().unwrap();
-    let mut record = serde_json::to_value(record).unwrap();
-    record["at"] = json!(1);
-    let (record, seq) = (record.to_string(), h.records(name).len() + 1);
+    let record = serde_json::to_string(record).unwrap();
+    let (record, seq) = (
+        format!("{{\"at\":1,{}", &record[1..]),
+        h.records(name).len() + 1,
+    );
     let sha = skein::durability::sha256_hex(format!("HJNL2|{seq}|{last}|{record}").as_bytes());
     fs::write(
         &file,
@@ -1687,7 +1687,7 @@ fn record_without_an_event_does_not_block_the_next_question() {
         &name,
         &Record::Say {
             text: "and?".into(),
-            by: Some(journal::Speaker::Owner),
+            by: journal::Speaker::Owner,
             piped: None,
             pictures: Vec::new(),
             note: None,
@@ -1767,7 +1767,7 @@ fn identical_request_id_is_sent_once() {
     let r = h.records("what-this-is");
     assert!(r
         .iter()
-        .all(|r| !matches!(r, Record::Say { by, .. } if *by != Some(journal::Speaker::Owner))));
+        .all(|r| !matches!(r, Record::Say { by, .. } if *by != journal::Speaker::Owner)));
     assert_eq!(
         r.iter().filter(|r| matches!(r, Record::Say { .. })).count(),
         2

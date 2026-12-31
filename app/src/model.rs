@@ -42,6 +42,8 @@ pub enum State {
     Failed,
     /// The journal is damaged and cannot be read completely.
     Damaged,
+    /// Another version of Skein wrote the thread in a format that this version cannot read.
+    Unsupported,
     /// It cannot be determined whether the thread is working.
     Unknown,
     Finished,
@@ -56,6 +58,7 @@ impl State {
             "finished" => State::Finished,
             "failed" | "not sent" => State::Failed,
             "damaged" => State::Damaged,
+            "unsupported" => State::Unsupported,
             "unknown" => State::Unknown,
             _ => State::Stopped,
         }
@@ -70,6 +73,7 @@ impl State {
             State::Stopped => "–",
             State::Failed => "×",
             State::Damaged => "#",
+            State::Unsupported => "=",
             State::Finished => "●",
         }
     }
@@ -82,6 +86,7 @@ impl State {
             State::Stopped => "stopped",
             State::Failed => "failed",
             State::Damaged => "damaged",
+            State::Unsupported => "unsupported",
             State::Unknown => "unknown",
             State::Finished => "finished",
         }
@@ -959,6 +964,8 @@ impl Model {
             && agent.state == State::Finished
             && self.asks_of(&agent.who).is_empty();
         agent.away
+            // No action is possible on such a thread.
+            || agent.state == State::Unsupported
             || (settled
                 && agent.seen >= agent.last
                 && self.now.saturating_sub(agent.last) > FOLD_AFTER)

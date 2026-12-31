@@ -392,8 +392,7 @@ fn entry_rows_numbered(agent: &Agent, idx: usize, width: usize, detail: Option<u
     match entry {
         Entry::You { text, steer, lead } => {
             let mut rows = you_rows(text, *lead, agent.color, width);
-            // The time next to the user's messages, for orientation. Older threads do not
-            // contain it.
+            // The time next to the user's messages, for orientation.
             if agent.timed && !steer {
                 let time = p(S::Dim, clock(agent.entries[idx].0, agent.entries[idx].0));
                 let first = rows.remove(0);
@@ -1153,7 +1152,7 @@ pub(crate) fn summary(model: &Model, agent: &Agent) -> (S, String) {
         return (S::Need, format!("{from}{title}"));
     }
     match &agent.state {
-        State::Failed | State::Damaged | State::Unknown | State::Stopped
+        State::Failed | State::Damaged | State::Unsupported | State::Unknown | State::Stopped
             if !agent.detail.is_empty() =>
         {
             (S::Plain, one_line(&agent.detail))

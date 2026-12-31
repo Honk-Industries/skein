@@ -188,10 +188,10 @@ fn escape_tags(text: &str) -> String {
 
 /// The conversation as text, because Claude Code accepts only user messages. New content is always
 /// appended, so that the prompt cache remains valid.
-pub fn content(turns: &[Turn], params: &Value, version: crate::prompts::PromptVersion) -> Value {
+pub fn content(turns: &[Turn], params: &Value) -> Value {
     let words = |t: String| json!({"type": "text", "text": t});
     let mut blocks = vec![words(
-        crate::prompts::runtime::claude_code_intro(version).to_string(),
+        crate::prompts::runtime::claude_code_intro().to_string(),
     )];
     let mut work = String::new();
     for turn in turns {
@@ -226,7 +226,7 @@ pub fn content(turns: &[Turn], params: &Value, version: crate::prompts::PromptVe
     if !work.is_empty() {
         blocks.push(words(format!("<assistant>\n{work}</assistant>")));
         blocks.push(words(
-            crate::prompts::runtime::claude_code_interrupted(version).to_string(),
+            crate::prompts::runtime::claude_code_interrupted().to_string(),
         ));
     }
     if let Some(last) = blocks.last_mut() {

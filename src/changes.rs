@@ -1118,7 +1118,7 @@ pub fn recover(journal: &mut Journal) -> Result<(), String> {
             .into_iter()
             .map(|h| written(&h.join(FILE)));
         let last = of_subagents.fold(written(&copies.join(LIST)), i64::max);
-        let until = Some(at.map_or(i64::MAX, |ms| last.max((ms / 1000) as i64) + 600));
+        let until = Some(last.max((at / 1000) as i64) + 600);
         match reader(&list.folders) {
             // If the comparison fails, `record` stores that the changes are unknown, and the thread
             // can continue.
@@ -1219,7 +1219,7 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
             Record::Say { note, text, by, .. } if note.is_none() || answered => {
                 turns.push(Turn {
                     asked: text,
-                    for_lead: *by == Some(Speaker::Lead),
+                    for_lead: *by == Speaker::Lead,
                     ..Turn::default()
                 });
             }

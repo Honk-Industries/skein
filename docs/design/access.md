@@ -55,8 +55,6 @@ Every role starts from the built-in `look` settings and overrides individual key
   "system_prompt": "You are a software engineering assistant." }
 ```
 
-The converter maps `max_requests` to `requests`, `max_tool_calls` to `commands`, `max_wall_seconds` to `seconds`, and `view.timeout_seconds` to `command_seconds`. It must not round a limit up.
-
 ### Command line
 
 ```console
@@ -91,7 +89,6 @@ $ skein fork -b 3 parser              # only branch the history
 - `Terms` gains one nested `Access`: reads, writes, the thread's own web and search, web and search **for its subagents**, MCP servers, custom tools, subagent models, limits and spending thresholds.
 - `Access::diff` names every field, so a forgotten field does not compile. Prompt, tool guidance, effort, delegation style and clarification stay outside: they grant nothing.
 - The existing `Terms.web` and `Terms.search` keep their meaning: an online subagent without access to the user's files (WEB-02). The new fields hold only what a lead may give its subagents.
-- Old flat records stay readable. A field they lack takes the conservative default before any comparison: online access off, the thread's own model for subagents, default limits. Skein shows these values when an old thread is first continued, because they can be lower than its role gave.
 - The list of prompts a lead may choose is a separate `prompts` field outside `Access`, because it grants nothing.
 - A pending command never runs under newer, wider access. A fork takes the source's current access. A crash leaves access narrow.
 
@@ -131,9 +128,8 @@ The owner approved moving these rules into [DESIGN.md](../../DESIGN.md#permissio
 
 ## Migration
 
-- Stored threads are neither rewritten nor moved. Their recorded paths, tools, and route stay in force. The role in the directory name becomes a label.
-- A lead's web and search permission was never recorded, so both are off in old threads until the user enables them.
-- `skein config` shows the converted role files as a diff and writes only after confirmation. It lists the effective subagent models explicitly, so that conversion changes nothing silently.
+- Version 0.6.0 continued threads of version 0.5.0 with conservative access, and `skein config` converted role files. Later versions contain neither: they reject old threads and role files and leave them unchanged.
+- The role in the directory name of a thread becomes a label.
 - The release is 0.6.0, with new JSON document versions.
 
 ## Stages
@@ -141,7 +137,7 @@ The owner approved moving these rules into [DESIGN.md](../../DESIGN.md#permissio
 Each stage passes `scripts/check.sh`, updates the manual and `json.md` for what it changes, and receives an independent review before it is pushed. A model reviewer requires the owner's approval. No release before stage 5.
 
 1. **One comparison.** The `Access` type and `src/access.rs`. Regression tests cover two defects: `/role` forks without listing increases, and `Shift-Tab` calls a lower limit an increase. Existing fixes are verified and moved to the shared comparison. The comparison test becomes required in `check.sh`.
-2. **Complete record.** Store `Access`, with a thread made by v0.5.0 against a mock provider, without personal data, as a fixture that must open and verify its hash chain. Test that a pending command never runs under wider access for every `Access` field, not only paths. Permission answers become typed; the old `granted` field stays readable.
+2. **Complete record.** Store `Access`. Test that a pending command never runs under wider access for every `Access` field, not only paths. Permission answers become typed.
 3. **Change in place.** `skein set` with `-j`, stop-then-reduce, the fork and `-C` rules, the history note with a new prompt version. The application switches from `fork -r` to `skein set` here, and only then does `fork -r` go. Tests kill the process at each step.
 4. **Roles without authority.** New format, prompt-only subagent roles, no `like`, no per-role provider lists. `skein config` shows converted files as a diff, including each renamed limit, and writes only after confirmation.
 5. **Application.** The new `Shift-Tab`, the pending display and the shared editor. If the Enter conditions prove hard to guarantee, a separate Enter remains.
@@ -170,11 +166,10 @@ These points were added after approval. The implementation resolves them as foll
 
 - **Directory:** The directory stays in `Terms`. Consent and the pending-command check compare it separately; `Access` does not include it. Moving the directory with `-C` records the new directory and complete access note, so the removed old path is absent from the displayed access.
 - **Increases:** `Access::diff` names every field and compares paths by containment of recorded canonical paths. A noncanonical path never counts as covered. Missing limits or thresholds take conservative defaults and never count as lower than a recorded value.
-- **Time limits:** Roles store seconds. The converter maps `max_wall_seconds` to `seconds` and `view.timeout_seconds` to `command_seconds` without rounding up. The manual example uses seconds.
-- **Old records:** Flat `Terms` fields are accepted only when reading old journals. Every new `Terms` record writes `Access`. `legacy` records clamp the conservative defaults against the role limits when the thread is first continued.
-- **Old threads and limits:** `clamp_legacy_access` takes the lower of the default and the role limit when the role file is still available. If the role is gone, the conservative defaults stay.
+- **Time limits:** Roles store seconds. The manual example uses seconds.
+- **Old records:** A `Terms` record without `Access` makes the thread unsupported (JRN-09).
 - **Increasing during work:** A pending command never runs under newer or wider access or a different directory. The replay check in `journal.rs` compares the terms before and after the pending intent and forces a new model call instead of executing the pending command.
-- **Provider confirmation:** Confirmed providers are recorded in `Terms.confirmed_providers` with a protocol version. The lead's first provider is confirmed on its first send; a fork copies the recorded confirmations. A new provider requires explicit consent (`--provider`, `skein set THREAD provider=...`, or a terminal question) before it receives any part of the thread. Subagent providers must already be confirmed for the thread; model-chosen offers on unconfirmed providers are excluded, and user `-w` names ask or require `--provider`. Entries written by older journals without the current protocol version are trusted only when a non-`not_sent` model receipt proves the provider received the thread.
+- **Provider confirmation:** Confirmed providers are recorded in `Terms.confirmed_providers` with a protocol version. The lead's first provider is confirmed on its first send; a fork copies the recorded confirmations. A new provider requires explicit consent (`--provider`, `skein set THREAD provider=...`, or a terminal question) before it receives any part of the thread. Subagent providers must already be confirmed for the thread; model-chosen offers on unconfirmed providers are excluded, and user `-w` names ask or require `--provider`. A record without the current protocol version makes the thread unsupported.
 - **New thread and provider confirmation:** Choosing the model for a new thread is the user's choice of its lead provider, and the first send records that provider as confirmed. A provider added later asks once for the thread.
 - **Subagent models and providers:** A role's `subagents` list allows models, not providers. A model-chosen subagent on an unconfirmed provider is not offered; naming one with `-w` asks before the turn starts, or requires `--provider` without a terminal.
 - **`-C` display:** Moving the thread's own directory removes the old path from the recorded access and prints the new directory as an addition; the complete access note shows that the old path is gone.
@@ -184,7 +179,7 @@ These points were added after approval. The implementation resolves them as foll
 - **Role previews and default model:** A role's default model is part of its saved preset. Previewing or editing a role lists a default model change that makes new threads spend money or send to another recipient. `--from` compares what applying a role to an existing thread allows; applying a role keeps the thread's model, so it excludes the default model difference. `role -s` changes the saved preset and requires terminal confirmation for additional permissions; `--preview` lists gains without writing, and `--accept-permissions` accepts gains already confirmed by the application.
 - **Role model selection in the application:** Choosing a route for an existing thread confirms each new provider and metered-spending change with a second Enter, then carries that exact confirmation to `skein model`. The application no longer accepts metered spending or infers a provider silently. All configured routes are listed independently of roles.
 - **Project prompts:** Project `.md` files remain inspectable prompt-only roles, but a specialist prompt must use the canonical `project:NAME`; a bare project name is rejected when resolving prompts. Built-in names never fall through to project prompts even when the user's look role is missing.
-- **Default route and conversion:** Role display, previews, and execution share one effective default route: the role's chosen route or the first readable configured route. On systems without sandboxing, roles default to files none. Conversion leaves a legacy role unchanged with a notice unless its view is exactly representable, including reading the thread directory.
+- **Default route:** Role display, previews, and execution share one effective default route: the role's chosen route or the first readable configured route. On systems without sandboxing, roles default to files none.
 - **Instruction reads:** Instruction loading canonicalizes authorized roots, fails closed when repository metadata cannot be read, and opens each file below an authorized root with no-follow directory descriptors.
 
 ### Remaining future work

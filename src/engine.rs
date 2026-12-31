@@ -205,10 +205,15 @@ fn record_next_message(
         notes::recover(dir, journal.thread())?;
         return Err(why);
     }
-    let offers = web::new_user_addresses(journal.thread(), note.by, &note.text, &[]);
+    let offers = web::new_user_addresses(
+        journal.thread(),
+        note.by.unwrap_or(Speaker::Owner),
+        &note.text,
+        &[],
+    );
     journal.append(Record::Say {
         text: note.text,
-        by: note.by,
+        by: note.by.unwrap_or(Speaker::Owner),
         piped: note.piped,
         pictures: note.pictures,
         note: Some(note.id.clone()),
@@ -348,7 +353,7 @@ fn call_model(
     } = *call;
     let api = Api::of(&cfg.route);
     let mut params = api.params(&cfg.route, tools);
-    crate::prompts::PromptVersion::stamp_live(&mut params);
+    crate::prompts::stamp_version(&mut params);
     if last {
         params[journal::LAST] = json!(journal::ANSWER_NOW);
     }
@@ -388,7 +393,7 @@ fn call_model(
     let request = ModelRequest {
         api,
         base_url: cfg.route.base_url.clone(),
-        billing: Some(cfg.route.billing),
+        billing: cfg.route.billing,
         system: effective_system,
         params,
         request_sha256: request_sha256.clone(),
@@ -922,7 +927,7 @@ pub fn execute(
             // before reading it.
             let words = (text, piped.as_deref(), pictures.as_slice());
             if !with.is_empty() || !after.is_some_and(|a| journal.thread().has_said(a, words)) {
-                let by = by.or(Some(Speaker::Owner));
+                let by = by.unwrap_or(Speaker::Owner);
                 let offers = web::new_user_addresses(journal.thread(), by, text, &offers);
                 journal.append(Record::Say {
                     text: text.to_string(),

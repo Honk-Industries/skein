@@ -601,7 +601,10 @@ pub fn subagents(model: &Model, agent: &Agent, width: usize, height: usize, goos
         );
         let reason = summary(model, x).1;
         let failure_reason = !x.busy()
-            && matches!(x.state, State::Failed | State::Damaged | State::Stopped)
+            && matches!(
+                x.state,
+                State::Failed | State::Damaged | State::Unsupported | State::Stopped
+            )
             && !reason.is_empty();
         let activity_text = if x.busy() {
             one_line(&x.current_activity())

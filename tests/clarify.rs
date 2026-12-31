@@ -273,7 +273,6 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
         id: "perm-1".into(),
         choice: None,
         text: "yes please allow it".into(),
-        granted: None,
         decision: None,
     });
     assert!(
@@ -288,7 +287,6 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
         id: "perm-1".into(),
         choice: Some(5),
         text: "bad".into(),
-        granted: None,
         decision: None,
     });
     assert!(bad_choice.is_err());
@@ -299,15 +297,13 @@ fn permission_request_rejects_free_text_and_never_infers_consent() {
             id: "perm-1".into(),
             choice: Some(0),
             text: "Allow once".into(),
-            granted: Some("Allow once".into()),
-            decision: None,
+            decision: Some(journal::PermissionDecision::Allow),
         })
         .unwrap();
     let duplicate = journal.append(Record::Answer {
         id: "perm-1".into(),
         choice: Some(1),
         text: "Deny".into(),
-        granted: None,
         decision: None,
     });
     assert!(duplicate

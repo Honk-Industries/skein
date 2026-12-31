@@ -301,7 +301,6 @@ fn online_subagents_do_not_receive_instructions() {
         prompts: None,
         confirmed_providers: vec![],
         confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
-        legacy: false,
         delegation: None,
         delegation_pinned: false,
         origin: None,
@@ -318,7 +317,7 @@ fn online_subagents_do_not_receive_instructions() {
             key_file: None,
             only_from: None,
             only_as: None,
-            settings: None,
+            settings: Default::default(),
         },
     };
     let home = Home::new("http://127.0.0.1:1", json!({}));
@@ -431,7 +430,6 @@ fn instruction_rendering_is_consistent_across_providers() {
         prompts: None,
         confirmed_providers: vec![],
         confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
-        legacy: false,
         delegation: None,
         delegation_pinned: false,
         origin: None,
@@ -448,7 +446,7 @@ fn instruction_rendering_is_consistent_across_providers() {
             key_file: None,
             only_from: None,
             only_as: None,
-            settings: None,
+            settings: Default::default(),
         },
     };
     let records = vec![
@@ -463,7 +461,7 @@ fn instruction_rendering_is_consistent_across_providers() {
         Record::Terms(Box::new(terms)),
         Record::Say {
             text: "hello".into(),
-            by: None,
+            by: skein::journal::Speaker::Owner,
             piped: None,
             pictures: vec![],
             note: None,

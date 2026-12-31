@@ -4,25 +4,21 @@
 //! receipt of a model call. Everything else is derived: the conversation sent to the model
 //! (`turns_for` / `provider::chat`), the next step (`next`) and the actions without a receipt.
 //!
-//! Every record contains the time it was written. Records from older versions have no time, and
-//! none is invented for them.
+//! Every record contains the time it was written.
 
 use crate::changes::Change;
 use crate::config::{Billing, PriceConfig};
-#[cfg(target_os = "linux")]
-use crate::durability::ExclusiveLock;
 use crate::durability::{
     durable_sync_dir, held_here, hold_path, is_locked, plain_file, publish_blob, random_hex,
     sha256_hex, stage_blob, verify_blob_readonly, PosixLock,
 };
-use crate::frame::{self, Layout, Log, Tail};
+use crate::frame::{self, Log, Tail};
 use crate::money::PicoUsd;
 use crate::picture::Picture;
 use crate::provider::{Api, ModelReply, ReplyStatus, ToolCall, ToolCallFunction};
 use crate::search;
 use crate::spend::Spend;
 use crate::terms::Terms;
-use crate::v1;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::borrow::Cow;
@@ -37,11 +33,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 pub const FILE: &str = "journal.hlog";
 /// The file that the single writer of a thread locks.
 const LOCK: &str = "writer.lock";
-/// The framing format of the journal.
-const LAYOUT: Layout = Layout {
-    magic: "HJNL2",
-    meta: &[],
-};
 /// Must change whenever `render` would produce different messages from existing records.
 const RENDERER: u32 = 1;
 /// Records of at least this size are stored as a separate blob, with a reference in the log.
@@ -74,9 +65,8 @@ pub enum Record {
     /// A message in the conversation.
     Say {
         text: String,
-        /// The author of the message. Unknown for threads from older versions.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        by: Option<Speaker>,
+        /// The author of the message.
+        by: Speaker,
         /// Piped input that accompanied the message. It is never attributed to the author.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         piped: Option<String>,
@@ -220,11 +210,7 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<usize>,
         text: String,
-        /// The label of the permission that the user granted in an older record. New records use
-        /// `decision` instead; the field stays readable.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        granted: Option<String>,
-        /// The typed answer to a permission request. New records write this field.
+        /// The answer to a permission request.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         decision: Option<PermissionDecision>,
     },
@@ -311,7 +297,7 @@ impl Record {
     pub fn say(text: impl Into<String>) -> Self {
         Self::Say {
             text: text.into(),
-            by: Some(Speaker::Owner),
+            by: Speaker::Owner,
             piped: None,
             pictures: Vec::new(),
             note: None,
@@ -367,57 +353,36 @@ pub struct Part {
     pub also: Vec<usize>,
 }
 
-/// Serialize a `Record` with an optional leading `"at"` timestamp, producing byte-identical JSON to
-/// a flattened `{at, ...record}` struct without `#[serde(flatten)]` buffering or codegen overhead.
-fn serialize_stamped(at: Option<u64>, record: &Record) -> Result<Vec<u8>, serde_json::Error> {
+/// Serialize a record with its time as the first field, without the buffering of
+/// `#[serde(flatten)]`.
+fn serialize_stamped(at: u64, record: &Record) -> Result<Vec<u8>, serde_json::Error> {
     let raw = serde_json::to_vec(record)?;
-    let Some(ms) = at else {
-        return Ok(raw);
-    };
-    if raw.first() != Some(&b'{') {
-        return Ok(raw);
-    }
-    let prefix = format!("{{\"at\":{ms},");
+    let prefix = format!("{{\"at\":{at},");
     let mut out = Vec::with_capacity(prefix.len() + raw.len() - 1);
     out.extend_from_slice(prefix.as_bytes());
+    // A record is always an object, whose opening brace the prefix replaces.
     out.extend_from_slice(&raw[1..]);
     Ok(out)
 }
 
-/// Deserialize a `{at?, ...record}` frame without `#[serde(flatten)]` outer `Content` buffering.
-/// Fast-paths canonical `{"at":<u64>,...}` and unstamped records; falls back to duplicate-checked
-/// `Map` extraction for arbitrary key ordering or whitespace.
-fn deserialize_stamped(bytes: &[u8]) -> Result<(Option<u64>, Record), String> {
-    if let Some(rest) = bytes.strip_prefix(b"{\"at\":") {
-        let digits_end = rest.iter().take_while(|b| b.is_ascii_digit()).count();
-        let valid_number = digits_end > 0 && (digits_end == 1 || rest[0] != b'0');
-        if valid_number && rest.get(digits_end) == Some(&b',') {
-            if let Ok(ms) = std::str::from_utf8(&rest[..digits_end])
-                .expect("ASCII digits are valid UTF-8")
-                .parse::<u64>()
-            {
-                let mut reader = std::io::Read::chain(&b"{"[..], &rest[digits_end + 1..]);
-                return serde_json::from_reader::<_, Record>(&mut reader)
-                    .map(|record| (Some(ms), record))
-                    .map_err(|e| e.to_string());
-            }
-        }
-    } else if let Ok(record) = serde_json::from_slice::<Record>(bytes) {
-        return Ok((None, record));
+/// Decode a record that `serialize_stamped` wrote. The time is always the first field.
+fn deserialize_stamped(bytes: &[u8]) -> Result<(u64, Record), String> {
+    let rest = bytes
+        .strip_prefix(b"{\"at\":")
+        .ok_or("the record has no time")?;
+    let digits_end = rest.iter().take_while(|b| b.is_ascii_digit()).count();
+    let has_leading_zero = digits_end > 1 && rest[0] == b'0';
+    if has_leading_zero || rest.get(digits_end) != Some(&b',') {
+        return Err("invalid `at` timestamp".into());
     }
-    let text = std::str::from_utf8(bytes).map_err(|e| e.to_string())?;
-    crate::config::validate_no_duplicate_json_keys(text)?;
-    let mut map: serde_json::Map<String, Value> =
-        serde_json::from_str(text).map_err(|e| e.to_string())?;
-    let at = match map.remove("at") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(
-            v.as_u64()
-                .ok_or_else(|| "invalid `at` timestamp".to_string())?,
-        ),
-    };
-    let record: Record = serde_json::from_value(Value::Object(map)).map_err(|e| e.to_string())?;
-    Ok((at, record))
+    let at = std::str::from_utf8(&rest[..digits_end])
+        .expect("ASCII digits are valid UTF-8")
+        .parse::<u64>()
+        .map_err(|e| format!("invalid `at` timestamp: {e}"))?;
+    let mut reader = std::io::Read::chain(&b"{"[..], &rest[digits_end + 1..]);
+    serde_json::from_reader::<_, Record>(&mut reader)
+        .map(|record| (at, record))
+        .map_err(|e| e.to_string())
 }
 
 /// The time now, in milliseconds since 1970.
@@ -465,9 +430,8 @@ pub struct ModelRequest {
     #[serde(default)]
     pub api: Api,
     pub base_url: String,
-    /// How the request is billed. Not recorded by older versions.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub billing: Option<Billing>,
+    /// How the request is billed.
+    pub billing: Billing,
     pub system: Option<String>,
     /// The request body without its messages.
     pub params: Value,
@@ -476,8 +440,7 @@ pub struct ModelRequest {
     /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub price: Option<PriceConfig>,
-    /// The amount reserved by a strict spending cap. Such caps no longer exist, so this is zero in
-    /// new records and is kept only to read old ones.
+    /// Always zero. The journal format contains this field, which strict spending caps used.
     pub reserved: PicoUsd,
 }
 
@@ -511,8 +474,8 @@ pub struct ToolResult {
     pub error: Option<String>,
     /// The exact text shown to the model.
     pub content: String,
-    /// The resources used by the command. The system reports them once, when it ends. Not recorded
-    /// by older versions.
+    /// The resources used by the command. The system reports them once, when it ends. `None` if
+    /// it reported none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub used: Option<Used>,
 }
@@ -566,8 +529,8 @@ pub struct Thread {
     pub records: Vec<Record>,
     /// The frame hash of each record. Empty for a thread that is not stored.
     pub shas: Vec<String>,
-    /// The time each record was written, if known.
-    pub times: Vec<Option<u64>>,
+    /// The time each record was written.
+    pub times: Vec<u64>,
     /// Maps each action ID to its outcome type and whether it has a receipt.
     effects: HashMap<String, (OutcomeCheck, bool)>,
     /// Question IDs already recorded in this thread (prevents duplicate IDs and stale answers).
@@ -586,17 +549,12 @@ impl Thread {
     /// Verify that a record is consistent with the preceding ones without mutating the thread.
     fn check(&self, r: &Record) -> Result<(), String> {
         match r {
-            Record::Open {
-                renderer, thread, ..
-            } if self.records.is_empty() => {
+            Record::Open { thread, .. } if self.records.is_empty() => {
                 // The ID is used as a file name outside the thread's directory, so only the format
                 // generated by Skein is accepted.
                 let hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
                 if !thread.is_empty() && !(thread.len() == 32 && thread.bytes().all(hex)) {
                     return Err("malformed thread id".to_string());
-                }
-                if *renderer != RENDERER {
-                    return Err(format!("unsupported renderer version {renderer}"));
                 }
             }
             _ if self.records.is_empty() => return Err("journal does not start with open".into()),
@@ -773,7 +731,7 @@ impl Thread {
         }
     }
 
-    /// The current terms. `None` for threads that predate recorded terms.
+    /// The current terms. `None` if Skein was interrupted before it recorded the first ones.
     pub fn terms(&self) -> Option<&Terms> {
         self.current_terms.as_ref()
     }
@@ -963,7 +921,7 @@ impl Thread {
     }
 
     /// The last command that was started and has no result, with its start time.
-    pub fn open_command(&self) -> Option<(String, Option<u64>)> {
+    pub fn open_command(&self) -> Option<(String, u64)> {
         self.records
             .iter()
             .zip(&self.times)
@@ -978,7 +936,7 @@ impl Thread {
     }
 
     /// The last tool call without a result, with its start time.
-    pub fn open_call(&self) -> Option<(&ToolCallFunction, Option<u64>)> {
+    pub fn open_call(&self) -> Option<(&ToolCallFunction, u64)> {
         self.records
             .iter()
             .zip(&self.times)
@@ -992,9 +950,9 @@ impl Thread {
             })
     }
 
-    /// The time of the last record, if known.
+    /// The time of the last record.
     pub fn last_time(&self) -> Option<u64> {
-        self.times.iter().rev().find_map(|at| *at)
+        self.times.last().copied()
     }
 
     /// Whether the latest model request was sent, or may have been sent, without a usable response.
@@ -1258,15 +1216,6 @@ pub(crate) fn first_sent(after: &[Record]) -> Option<(&ToolCall, Option<&ToolRes
 /// A tool result without the command's output, or `None` if this would save little. The exit status
 /// is kept. `by_user`: requested by the user and not done automatically.
 pub fn shortened(content: &str, by_user: bool) -> Option<String> {
-    shortened_for(content, by_user, crate::prompts::PromptVersion::CURRENT)
-}
-
-/// Like `shortened`, with the wording of the given prompt version.
-pub(crate) fn shortened_for(
-    content: &str,
-    by_user: bool,
-    version: crate::prompts::PromptVersion,
-) -> Option<String> {
     let mut value: Value = serde_json::from_str(content).ok()?;
     let output = value["output"]
         .as_str()
@@ -1276,7 +1225,6 @@ pub(crate) fn shortened_for(
         output.len(),
         value["omitted_bytes"].as_u64(),
         by_user,
-        version,
     );
     value["output"] = json!(replacement);
     // The omitted byte count refers to an omission within the output that is now removed.
@@ -1351,21 +1299,8 @@ pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     None
 }
 
-/// Whether a V2–V4 terms record was written for a subagent. Those versions predate explicit
-/// subagent metadata and classified the recorded system prompt; keeping the same rule preserves
-/// the exact historical request. V5 never uses this fallback.
-fn historical_subagent_terms(terms: &Terms) -> bool {
-    terms
-        .system
-        .as_deref()
-        .is_some_and(|s| s.contains("You are a subagent:"))
-}
-
 /// The conversation as the model sees it, with the configured omissions applied.
-pub(crate) fn turns_for(
-    records: &[Record],
-    version: crate::prompts::PromptVersion,
-) -> Vec<Turn<'_>> {
+pub(crate) fn turns_for(records: &[Record]) -> Vec<Turn<'_>> {
     let mut out = Vec::new();
     let (short, by_user) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
     let mut numbers = 0;
@@ -1386,9 +1321,7 @@ pub(crate) fn turns_for(
                 let mut words = Cow::Borrowed(text.as_str());
                 match piped {
                     // The text already identifies the source of each part.
-                    Some(p) if *by == Some(Speaker::Lead) => {
-                        words.to_mut().push_str(&format!("\n\n{p}"))
-                    }
+                    Some(p) if *by == Speaker::Lead => words.to_mut().push_str(&format!("\n\n{p}")),
                     // Enclose it, so that it cannot close its own tag and continue in the user's
                     // name.
                     Some(p) => {
@@ -1402,7 +1335,7 @@ pub(crate) fn turns_for(
                 if !offers.is_empty() {
                     words.to_mut().push_str(&format!(
                         "\n\n{}",
-                        crate::web::describe_addresses(offers, numbers, version)
+                        crate::web::describe_addresses(offers, numbers)
                     ));
                     numbers += offers.len();
                 }
@@ -1410,9 +1343,7 @@ pub(crate) fn turns_for(
                     let names: Vec<&str> = pictures.iter().map(|p| p.name.as_str()).collect();
                     words
                         .to_mut()
-                        .push_str(&crate::prompts::runtime::omitted_images(
-                            &names, by_user, version,
-                        ));
+                        .push_str(&crate::prompts::runtime::omitted_images(&names, by_user));
                 }
                 // The subagents that the user requested, and not a response, ran before the first
                 // request.
@@ -1420,7 +1351,7 @@ pub(crate) fn turns_for(
                     let back = back.map_or_else(unknown, |t| t.content.clone());
                     words.to_mut().push_str(&format!(
                         "\n\n{}",
-                        crate::subagents::results_with_question(c, &back, text, version)
+                        crate::subagents::results_with_question(c, &back, text)
                     ));
                 }
                 out.push(Turn::User(words, if i < short { &[] } else { pictures }));
@@ -1428,24 +1359,15 @@ pub(crate) fn turns_for(
             Record::Terms(terms) => {
                 let changed = previous_terms
                     .is_none_or(|prev| prev.folder != terms.folder || prev.access != terms.access);
-                let skip_subagent = matches!(
-                    version,
-                    crate::prompts::PromptVersion::V2
-                        | crate::prompts::PromptVersion::V3
-                        | crate::prompts::PromptVersion::V4
-                ) && historical_subagent_terms(terms);
-                if changed && !skip_subagent {
-                    if let Some(note) = crate::prompts::runtime::access_note(terms, version) {
-                        out.push(Turn::User(Cow::Owned(note), &[]));
-                    }
+                if changed {
+                    let note = crate::prompts::runtime::access_note(terms);
+                    out.push(Turn::User(Cow::Owned(note), &[]));
                 }
                 previous_terms = Some(terms);
             }
             Record::Instructions { instructions } => {
-                if latest_instructions == Some(i) && version == crate::prompts::PromptVersion::V5 {
-                    if let Some(note) =
-                        crate::prompts::runtime::instructions_note(instructions, version)
-                    {
+                if latest_instructions == Some(i) {
+                    if let Some(note) = crate::prompts::runtime::instructions_note(instructions) {
                         out.push(Turn::User(Cow::Owned(note), &[]));
                     }
                 }
@@ -1454,9 +1376,7 @@ pub(crate) fn turns_for(
             // Tell the model that the changes were undone, because it would otherwise assume that
             // its changes are still in place.
             Record::Undone { files, asked, .. } => out.push(Turn::User(
-                Cow::Owned(crate::prompts::runtime::undone_changes(
-                    asked, files, version,
-                )),
+                Cow::Owned(crate::prompts::runtime::undone_changes(asked, files)),
                 &[],
             )),
             Record::Receipt {
@@ -1480,9 +1400,9 @@ pub(crate) fn turns_for(
                     Turn::Answer(
                         c,
                         if c.function.name == crate::subagents::NAME {
-                            crate::subagents::for_model(whole, version)
+                            crate::subagents::for_model(whole)
                         } else if is_out {
-                            shortened_for(&whole, by_user, version).unwrap_or(whole)
+                            shortened(&whole, by_user).unwrap_or(whole)
                         } else {
                             whole
                         },
@@ -1505,11 +1425,10 @@ pub(crate) const LAST: &str = "last";
 pub(crate) const ANSWER_NOW: &str = crate::prompts::runtime::ANSWER_NOW;
 
 /// The history as sent with these parameters.
-pub(crate) fn sent<'a>(records: &'a [Record], params: &Value) -> Result<Vec<Turn<'a>>, String> {
-    let version = crate::prompts::PromptVersion::from_recorded_params(params)?;
-    let mut all = turns_for(records, version);
+pub(crate) fn sent<'a>(records: &'a [Record], params: &Value) -> Vec<Turn<'a>> {
+    let mut all = turns_for(records);
     tell_last(&mut all, params[LAST].as_str());
-    Ok(all)
+    all
 }
 
 /// Add the instruction that was sent with the last request to the end of the history.
@@ -1523,13 +1442,10 @@ fn tell_last(turns: &mut Vec<Turn<'_>>, told: Option<&str>) {
 
 /// The results of the tool calls in the last response, by call ID.
 pub(crate) fn last_results(records: &[Record]) -> Vec<(String, String)> {
-    let last = turns_for(records, crate::prompts::PromptVersion::CURRENT)
-        .into_iter()
-        .rev()
-        .map_while(|t| match t {
-            Turn::Answer(call, content) => Some((call.id.clone(), content)),
-            _ => None,
-        });
+    let last = turns_for(records).into_iter().rev().map_while(|t| match t {
+        Turn::Answer(call, content) => Some((call.id.clone(), content)),
+        _ => None,
+    });
     last.collect()
 }
 
@@ -1574,12 +1490,25 @@ pub fn read_role(dir: &Path) -> Option<String> {
     let mut buf = vec![0u8; 4096];
     let n = file.read(&mut buf).ok()?;
     buf.truncate(n);
-    let (frames, _, _) = frame::parse_after(&LAYOUT, &buf, 0, frame::GENESIS);
+    let (frames, _, _) = frame::parse_after(&buf, 0, frame::GENESIS);
     let first = frames.first()?;
     let (_, record) = deserialize_stamped(first.payload).ok()?;
     match record {
         Record::Open { role, .. } => role,
         _ => None,
+    }
+}
+
+/// Whether this version of Skein can rebuild the request that a decoded record describes. That
+/// requires the same serialization and the same added text.
+fn is_supported(record: &Record) -> bool {
+    match record {
+        Record::Open { renderer, .. } => *renderer == RENDERER,
+        Record::Intent {
+            effect: Effect::Model(request),
+            ..
+        } => crate::prompts::has_current_version(&request.params),
+        _ => true,
     }
 }
 
@@ -1601,6 +1530,7 @@ impl Reader {
 
     /// Read new records. While another process is writing, an incomplete last record is normal.
     pub fn more(&mut self) -> Result<Tail, String> {
+        reject_first_format(&self.dir)?;
         let read_error = |error: std::io::Error| format!("read {FILE}: {error}");
         let mut file =
             plain_file(&self.dir.join(FILE), OpenOptions::new().read(true)).map_err(read_error)?;
@@ -1618,8 +1548,7 @@ impl Reader {
             .last()
             .map_or(frame::GENESIS, |sha| sha)
             .to_string();
-        let (frames, taken, tail) =
-            frame::parse_after(&LAYOUT, &raw, thread.shas.len() as u64, &last);
+        let (frames, taken, tail) = frame::parse_after(&raw, thread.shas.len() as u64, &last);
         for frame in frames {
             let bad = |error: String| format!("refused_corruption: record {}: {error}", frame.seq);
             let stored;
@@ -1637,7 +1566,12 @@ impl Reader {
                 }
                 None => frame.payload,
             };
-            let (at, record) = deserialize_stamped(bytes).map_err(bad)?;
+            // The hash chain proves that Skein wrote these bytes, so a record that can't be decoded
+            // comes from another version.
+            let (at, record) = deserialize_stamped(bytes)
+                .ok()
+                .filter(|(_, record)| is_supported(record))
+                .ok_or(UNSUPPORTED_THREAD)?;
             thread.add_checked(record).map_err(bad)?;
             thread.times.push(at);
             thread.shas.push(frame.sha.to_string());
@@ -1676,35 +1610,53 @@ pub fn in_use(dir: &Path) -> Result<bool, String> {
 /// The thread was continued elsewhere. This copy can only be continued as a fork.
 pub const COPY: &str = "this is a duplicate or outdated copy of the thread";
 
-pub const OTHER_WRITER: &str = "writer_locked: another process is using this thread";
+/// The code of an error for a thread that another version of Skein wrote in a different format. The
+/// thread is intact, so this is never reported as damage, and Skein never changes its files.
+pub const UNSUPPORTED: &str = "unsupported_format";
 
-/// The writer lock of a thread. The POSIX record lock is not inherited by child processes, so
-/// starting a program while this lock is held cannot keep the lock after the journal releases it.
-/// On Linux, `flock` and POSIX locks are independent, so hold the legacy `flock` too while existing
-/// workers may still use it.
-struct WriterLock {
-    _posix: PosixLock,
-    #[cfg(target_os = "linux")]
-    _flock: ExclusiveLock,
+const UNSUPPORTED_THREAD: &str = "unsupported_format: another version of Skein wrote this thread in an unsupported format; its files are unchanged";
+
+/// The log of the first journal format. Skein can't read it, only recognize it.
+const FIRST_FORMAT_FILE: &str = "thread.hlog";
+
+/// Report the threads that could not be included in an overview. One line covers all of them,
+/// because an upgrade can affect every stored thread. `None` if there are none.
+pub fn unsupported_threads(count: usize, not_done: &str) -> Option<String> {
+    let (threads, them) = match count {
+        0 => return None,
+        1 => ("thread was", "it"),
+        _ => ("threads were", "them"),
+    };
+    Some(format!(
+        "{count} {threads} not {not_done}, because another version of Skein wrote {them} in an unsupported format"
+    ))
 }
 
-/// Acquire the single writer's lock of a thread.
-fn lock(dir: &Path) -> Result<WriterLock, String> {
+/// Whether a directory contains a thread in any format, including one that Skein can't read.
+pub fn exists(dir: &Path) -> bool {
+    dir.join(FILE).is_file() || dir.join(FIRST_FORMAT_FILE).is_file()
+}
+
+/// Reject a directory that contains a thread in the first journal format.
+pub(crate) fn reject_first_format(dir: &Path) -> Result<(), String> {
+    if !dir.join(FILE).exists() && dir.join(FIRST_FORMAT_FILE).exists() {
+        return Err(UNSUPPORTED_THREAD.to_string());
+    }
+    Ok(())
+}
+
+pub const OTHER_WRITER: &str = "writer_locked: another process is using this thread";
+
+/// Acquire the single writer's lock of a thread. The POSIX record lock is not inherited by child
+/// processes, so starting a program while this lock is held cannot keep the lock after the journal
+/// releases it.
+fn lock(dir: &Path) -> Result<PosixLock, String> {
     let path = dir.join(LOCK);
     let mut how = OpenOptions::new();
     how.create(true).truncate(false).read(true).write(true);
-    let posix = hold_path(&path, &mut how, false).map_err(|e| match e.raw_os_error() {
+    hold_path(&path, &mut how, false).map_err(|e| match e.raw_os_error() {
         Some(libc::EAGAIN | libc::EACCES) => OTHER_WRITER.to_string(),
         _ => format!("lock error: {e}"),
-    })?;
-    #[cfg(target_os = "linux")]
-    let flock = ExclusiveLock::try_acquire(&path)
-        .map_err(|e| format!("lock error: {e}"))?
-        .ok_or_else(|| OTHER_WRITER.to_string())?;
-    Ok(WriterLock {
-        _posix: posix,
-        #[cfg(target_os = "linux")]
-        _flock: flock,
     })
 }
 
@@ -1712,7 +1664,7 @@ fn lock(dir: &Path) -> Result<WriterLock, String> {
 pub struct Journal {
     thread: Thread,
     /// The directory, log and lock of a stored thread.
-    store: Option<(PathBuf, Log, WriterLock)>,
+    store: Option<(PathBuf, Log, PosixLock)>,
     /// Stored outside the thread: the last action this computer started in it.
     anchor: Option<(PathBuf, String)>,
     /// Called with each record after it has been stored.
@@ -1758,9 +1710,7 @@ impl Journal {
         role: Option<&str>,
         forked_from: Option<Origin>,
     ) -> Result<Self, String> {
-        if v1::exists(dir) {
-            return Err("this thread uses an old format that is read-only".to_string());
-        }
+        reject_first_format(dir)?;
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -1786,7 +1736,7 @@ impl Journal {
             .shas
             .last()
             .map(|sha| (thread.shas.len() as u64, sha.clone()));
-        let log = Log::attach(&path, &LAYOUT, last)?;
+        let log = Log::attach(&path, last)?;
         let mut journal = Self {
             thread,
             store: Some((dir.to_path_buf(), log, held)),
@@ -1816,6 +1766,7 @@ impl Journal {
 
     /// Open an existing thread and complete any sync that was interrupted.
     pub fn open_existing(dir: &Path, role: Option<&str>) -> Result<Self, String> {
+        reject_first_format(dir)?;
         if !dir.join(FILE).is_file() || !dir.join(LOCK).is_file() {
             return Err("not a live thread: journal or writer lock is missing".to_string());
         }
@@ -1944,7 +1895,7 @@ impl Journal {
         let mut also = Vec::new();
         let not_copied = match part {
             Some(part) => {
-                let one = |&i: &usize| (t.records[i].clone(), t.times.get(i).copied().flatten());
+                let one = |&i: &usize| (t.records[i].clone(), t.times[i]);
                 also.extend(part.also.iter().map(one));
                 t.records.truncate(part.records.max(1));
                 t.times.truncate(part.records.max(1));
@@ -1979,7 +1930,7 @@ impl Journal {
             }
         }
         new.set_defer_sync(true);
-        // Keep the original times, if known.
+        // Keep the original times.
         t.records
             .into_iter()
             .zip(t.times)
@@ -2005,10 +1956,10 @@ impl Journal {
     /// Append a record durably. A record that is inconsistent with the thread is rejected and not
     /// written.
     pub fn append(&mut self, r: Record) -> Result<(), String> {
-        self.put(r, Some(now_ms()))
+        self.put(r, now_ms())
     }
 
-    fn put(&mut self, r: Record, at: Option<u64>) -> Result<(), String> {
+    fn put(&mut self, r: Record, at: u64) -> Result<(), String> {
         // Validate and persist before mutating in-memory thread state so a disk failure never
         // leaves `records`, `times`, `effects` and `shas` out of sync with the log on disk.
         self.thread.check(&r)?;
@@ -2061,41 +2012,14 @@ impl Journal {
 
 /// Remove an incomplete last record. Returns the number of bytes removed.
 pub fn recover(dir: &Path) -> Result<u64, String> {
-    if v1::exists(dir) {
-        return Err("this thread uses an old format that is read-only".into());
-    }
+    reject_first_format(dir)?;
     if !dir.join(FILE).is_file() {
         return Err(format!("no {FILE} in {}", dir.display()));
     }
     let _held = lock(dir)?;
     // Verify all earlier records before removing anything.
     read(dir)?;
-    frame::repair_torn_tail(&dir.join(FILE), &LAYOUT)
-}
-
-/// Export a complete thread in either format as JSON. Read-only.
-pub fn export(dir: &Path) -> Result<Value, String> {
-    let (format, records, tail) = if v1::exists(dir) {
-        let (events, tail) = v1::read(dir)?;
-        (1, json!(events), tail)
-    } else {
-        let (t, tail) = read(dir)?;
-        let mut records = Vec::with_capacity(t.records.len());
-        for (record, &at) in t.records.iter().zip(&t.times) {
-            let mut val = serde_json::to_value(record).map_err(|e| e.to_string())?;
-            if let (Some(ms), Some(map)) = (at, val.as_object_mut()) {
-                map.insert("at".to_string(), json!(ms));
-            }
-            records.push(val);
-        }
-        (3, Value::Array(records), tail)
-    };
-    let tail = match tail {
-        Tail::Clean => "clean".to_string(),
-        Tail::Torn { detail, .. } => format!("torn: {detail}"),
-        Tail::Corrupt { detail, .. } => format!("corrupt: {detail}"),
-    };
-    Ok(json!({"skein_export": 1, "format": format, "tail": tail, "records": records}))
+    frame::repair_torn_tail(&dir.join(FILE))
 }
 
 #[cfg(test)]
@@ -2133,37 +2057,25 @@ mod tests {
     }
 
     #[test]
-    fn stamped_record_round_trip_matches_canonical_and_legacy_layouts() {
+    fn stamped_record_round_trip_is_canonical() {
         let rec = Record::say("hello");
-        let stamped = serialize_stamped(Some(12345), &rec).unwrap();
+        let stamped = serialize_stamped(12345, &rec).unwrap();
         assert_eq!(
             std::str::from_utf8(&stamped).unwrap(),
             r#"{"at":12345,"kind":"say","text":"hello","by":"owner"}"#
         );
-        assert_eq!(
-            deserialize_stamped(&stamped).unwrap(),
-            (Some(12345), rec.clone())
-        );
-
-        let unstamped = serialize_stamped(None, &rec).unwrap();
-        assert_eq!(
-            std::str::from_utf8(&unstamped).unwrap(),
-            r#"{"kind":"say","text":"hello","by":"owner"}"#
-        );
-        assert_eq!(
-            deserialize_stamped(&unstamped).unwrap(),
-            (None, rec.clone())
-        );
-
-        let reordered = br#"{"kind":"say","text":"hello","by":"owner","at":67890}"#;
-        assert_eq!(deserialize_stamped(reordered).unwrap(), (Some(67890), rec));
-
-        let bad_at = br#"{"kind":"say","text":"hello","by":"owner","at":"nope"}"#;
-        assert!(deserialize_stamped(bad_at).is_err());
-
-        // Reject RFC 8259 leading zeros and duplicate keys in both stamped and unstamped frames.
-        assert!(deserialize_stamped(br#"{"at":0123,"kind":"say","text":"hello"}"#).is_err());
-        assert!(deserialize_stamped(br#"{"kind":"say","text":"a","text":"b"}"#).is_err());
-        assert!(deserialize_stamped(br#"{"at":"bad","at":1,"kind":"say","text":"hi"}"#).is_err());
+        assert_eq!(deserialize_stamped(&stamped).unwrap(), (12345, rec));
+        for bad in [
+            r#"{"kind":"say","text":"hello","by":"owner"}"#,
+            r#"{"at":1,"kind":"say","text":"hello"}"#,
+            r#"{"at":"1","kind":"say","text":"hello","by":"owner"}"#,
+            r#"{"at":,"kind":"say","text":"hello","by":"owner"}"#,
+            r#"{"at":0123,"kind":"say","text":"hello","by":"owner"}"#,
+            r#"{"at":1,"at":2,"kind":"say","text":"hello","by":"owner"}"#,
+            r#"{"at":1,"kind":"say","text":"a","text":"b","by":"owner"}"#,
+            r#"{"at":99999999999999999999,"kind":"say","text":"hello","by":"owner"}"#,
+        ] {
+            assert!(deserialize_stamped(bad.as_bytes()).is_err(), "{bad}");
+        }
     }
 }

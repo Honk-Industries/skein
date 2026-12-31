@@ -303,9 +303,6 @@ number of results.
 Print the usage of all threads by day, model, and provider:
 the amount the providers charged, the number of requests whose cost is unknown,
 and the number of requests covered by a subscription.
-Requests recorded by older versions are listed as
-.Sq undated ,
-or without a provider.
 A request copied by
 .Cm fork
 is counted once.
@@ -399,6 +396,12 @@ A thread that was moved or restored from a backup can be continued only as a
 copy.
 .It Cm list
 List the threads, one per line, with name, state, time, and question.
+The state is
+.Sq unsupported
+if another version of
+.Nm
+wrote the thread in a format that this version cannot read; see
+.Sx Other limitations .
 Subagents are listed below their thread while they are working.
 With a
 .Ar thread ,
@@ -708,6 +711,9 @@ still include them.
 A request without a recorded result is counted as unknown.
 Forks of the thread have their own copy of its text and are not deleted.
 Subagents cannot be deleted individually.
+The costs of an unsupported thread cannot be recorded, so
+.Cm rm
+refuses to delete it and prints the directory to remove manually.
 .It Cm search
 Print the lines of all threads that contain
 .Ar string ,
@@ -2330,6 +2336,18 @@ using
 Disk reads and energy are not recorded, because macOS does not report them
 reliably for the processes of a command.
 .Ss Other limitations
+Before version 1.0, a new version can change the format of stored threads and
+usage records.
+.Nm
+does not convert data in an unsupported format, and leaves its files unchanged.
+Commands refuse to continue or display an unsupported thread.
+.Cm cost ,
+.Cm search
+and
+.Cm stats
+omit such data and print how much they omitted.
+The version that wrote a thread can still read it.
+.Pp
 Outdated and duplicate copies of a thread are detected only within one home
 directory.
 .Pp

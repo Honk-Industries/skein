@@ -136,7 +136,7 @@ pub fn state_style(state: &State) -> S {
         State::Failed | State::Damaged | State::Unknown => S::Bad,
         // A silent thread may still be working, so it is not shown as an error.
         State::Silent | State::Finished => S::Plain,
-        State::Stopped => S::Dim,
+        State::Stopped | State::Unsupported => S::Dim,
         State::Working => S::Plain,
     }
 }

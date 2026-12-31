@@ -41,6 +41,10 @@ fn main() {
 fn thread(name: &str, on: bool) -> Result<i32, String> {
     use skein_app::event::World;
     let (mut world, name) = Skein::one(name, on)?;
+    // Nothing is known about the thread, so a page with an answer or a cost would mislead.
+    if let Some(fact) = world.fact(&name).filter(|f| f.state == "unsupported") {
+        return Err(fact.detail.clone());
+    }
     code::set_base_folder(world.fact(&name).and_then(|fact| fact.folder.as_deref()));
     let width = columns();
     // `told` counts printed entries and `written` counts rows of the response being received.

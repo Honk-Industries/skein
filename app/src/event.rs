@@ -117,7 +117,7 @@ pub enum ReasoningKind {
 #[derive(Clone, Debug)]
 pub enum Ev {
     /// `lead`: the message was written by the model of the lead, not by the user. `timed`: whether
-    /// the times of the following events are actual times.
+    /// the times of the following events are actual times. False until the conversation is read.
     Open {
         title: String,
         role: String,
@@ -610,8 +610,7 @@ pub struct Costs {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct CostRow {
-    /// Not recorded by older versions.
-    pub day: Option<String>,
+    pub day: String,
     pub model: String,
     pub through: String,
     pub sum: Sum,
@@ -632,8 +631,6 @@ pub struct Sum {
 pub struct Usage {
     pub requests: u64,
     pub by_subagents: u64,
-    /// Requests for which it is unknown whether a subagent sent them.
-    pub of_unknown_origin: u64,
     pub tokens_in: Option<u64>,
     pub tokens_cached: Option<u64>,
     pub tokens_out: Option<u64>,

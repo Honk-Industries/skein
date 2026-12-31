@@ -553,7 +553,7 @@ pub fn diff(agent: &Agent, diff: &Diff, undone: bool, width: usize) -> Page {
 /// The usage of all threads, by day, model and provider.
 pub fn costs(all: &Costs, width: usize) -> Page {
     let mut page = Page::new();
-    let day = |r: &CostRow| r.day.as_deref().map_or("undated".into(), date::show_day);
+    let day = |r: &CostRow| date::show_day(&r.day);
     let some = |n: u64| {
         if n == 0 {
             "-".to_string()
@@ -828,13 +828,7 @@ pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
     }
     if let Some((_, u)) = all.periods.last() {
         if u.incomplete > 0 {
-            notes.push("Incomplete requests are missing from at least one sum of tokens or time: the provider didn't report the figure, no result was recorded, or the thread was deleted before Skein kept them.".into());
-        }
-        if u.of_unknown_origin > 0 {
-            notes.push(format!(
-                "For {} requests of deleted threads, it was not kept whether a subagent sent them.",
-                count(u.of_unknown_origin)
-            ));
+            notes.push("Incomplete requests are missing from at least one sum of tokens or time: the provider didn't report the figure, or no result was recorded.".into());
         }
     }
     notes.push("/cost shows the cost by day. skein stats --delete-records, in a shell, deletes the usage records of deleted threads.".into());

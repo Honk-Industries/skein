@@ -299,7 +299,6 @@ fn read_stats(value: &Value) -> Option<Stats> {
         Some(Usage {
             requests: field("requests")?,
             by_subagents: field("by_subagents")?,
-            of_unknown_origin: field("of_unknown_origin")?,
             tokens_in: field("tokens_in"),
             tokens_cached: field("tokens_cached"),
             tokens_out: field("tokens_out"),
@@ -317,7 +316,7 @@ fn read_stats(value: &Value) -> Option<Stats> {
     let list = |key: &str| {
         value[key]
             .as_array()
-            .filter(|_| value["skein_stats"] == 1)
+            .filter(|_| value["skein_stats"] == 2)
             .map(|a| a.iter())
     };
     let is = &value["records"];
@@ -1121,7 +1120,7 @@ fn read(program: &Path, name: &str) -> Result<Assignment, String> {
 }
 
 /// Read multiple conversations in a single `skein show -j --batch <names...>` process, invoking
-/// `on_each` as each thread's final `state`, `error`, or legacy `skein_export` line arrives.
+/// `on_each` as each thread's final `state` or `error` line arrives.
 fn stream_batch(
     program: &Path,
     names: &[String],
@@ -1170,10 +1169,7 @@ fn stream_batch(
         }
         let value: Value = serde_json::from_slice(&raw)
             .map_err(|e| format!("`skein show -j --batch` returned invalid output: {e}"))?;
-        let completed = if value.get("skein_export").is_some() {
-            current.clear();
-            Some((None, Err(OTHER_VERSION.to_string())))
-        } else if value["event"] == "error" {
+        let completed = if value["event"] == "error" {
             current.clear();
             let fallback = value["name"].as_str().map(str::to_string);
             let msg = value["error"]
@@ -1245,6 +1241,10 @@ fn add_state_notice(story: &mut ThreadHistory, fact: &Fact) {
             format!("The thread is damaged: {}", fact.detail),
             "The part shown above is still readable.",
         ),
+        "unsupported" => (
+            format!("This thread can't be displayed: {}", fact.detail),
+            "",
+        ),
         // The thread may still be working, so do not report that it ended.
         "unknown" => (
             format!("Unknown: {}", fact.detail),
@@ -1259,7 +1259,13 @@ fn add_state_notice(story: &mut ThreadHistory, fact: &Fact) {
 }
 
 const STATES: &[&str] = &[
-    "working", "finished", "failed", "stopped", "damaged", "unknown",
+    "working",
+    "finished",
+    "failed",
+    "stopped",
+    "damaged",
+    "unsupported",
+    "unknown",
 ];
 
 /// All fields are required. If a missing one were ignored, the display would be misleading.

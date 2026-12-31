@@ -102,7 +102,7 @@ pub(crate) fn private_source(thread: &Thread) -> Option<&'static str> {
     for record in &thread.records[..last_reply_index] {
         match record {
             Record::Say {
-                by: Some(Speaker::Owner),
+                by: Speaker::Owner,
                 piped: None,
                 pictures,
                 ..
@@ -143,7 +143,7 @@ pub(crate) fn is_quoted_from_user(t: &Thread, task: &str) -> bool {
     let task = plain(task);
     t.records
         .iter()
-        .any(|r| matches!(r, Record::Say { text, by: Some(Speaker::Owner), .. } if plain(text).contains(&task)))
+        .any(|r| matches!(r, Record::Say { text, by: Speaker::Owner, .. } if plain(text).contains(&task)))
 }
 
 /// The words of a task that occur only in private material, as written by the lead.
@@ -165,7 +165,7 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                 text, by, piped, ..
             } => {
                 match by {
-                    None | Some(Speaker::Owner) => {
+                    Speaker::Owner => {
                         own.extend(words(text));
                         said.push_str(&format!("{text}\n"));
                     }
@@ -353,9 +353,9 @@ mod tests {
     use serde_json::json;
 
     /// A thread whose only tool result is that of one subagent.
-    fn thread(key: &str, outside: bool) -> Thread {
+    fn thread(outside: bool) -> Thread {
         let mut thread = Thread::default();
-        let content = json!({key: [{"name": "a", "state": "finished", "answer": "Quaggafinch.",
+        let content = json!({"subagents": [{"name": "a", "state": "finished", "answer": "Quaggafinch.",
             "requests": 1, "outside": outside}]});
         thread.records.push(Record::Receipt {
             id: "c".into(),
@@ -370,18 +370,12 @@ mod tests {
         thread
     }
 
-    /// Threads recorded before 2026-12-28 use the key "helpers".
     // DESIGN.md WEB-06
     #[test]
-    fn answer_from_files_is_private_with_either_key() {
-        for key in ["helpers", "subagents"] {
-            assert!(private_source(&thread(key, false)).is_some(), "{key}");
-            assert!(private_source(&thread(key, true)).is_none(), "{key}");
-            assert!(
-                !private(&thread(key, false), "Find quaggafinch").is_empty(),
-                "{key}"
-            );
-        }
+    fn answer_from_files_is_private() {
+        assert!(private_source(&thread(false)).is_some());
+        assert!(private_source(&thread(true)).is_none());
+        assert!(!private(&thread(false), "Find quaggafinch").is_empty());
     }
 
     // DESIGN.md WEB-06

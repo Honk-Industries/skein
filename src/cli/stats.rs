@@ -7,7 +7,7 @@ use super::output::{single_line, write_stderr, write_stdout};
 use super::prompt;
 use super::threads::{date_days_before, is_interactive, thread_sites};
 use serde_json::{json, Value};
-use skein::accounting::{self, Call, Sum, UNDATED};
+use skein::accounting::{self, Call, Sum};
 use skein::journal::{Outcome, Record, Thread};
 use skein::money::{BillingOutcome, PicoUsd};
 use skein_shared::colors::{paint_model_text, resolve_model_accent, Background, ColorMode};
@@ -23,8 +23,6 @@ use std::time::{SystemTime, UNIX_EPOCH};
 struct Total {
     requests: u64,
     by_subagents: u64,
-    /// Requests for which Skein does not know whether a subagent sent them.
-    of_unknown_origin: u64,
     tokens_in: Option<u64>,
     tokens_cached: Option<u64>,
     tokens_out: Option<u64>,
@@ -46,10 +44,7 @@ impl Total {
             return Ok(());
         }
         self.requests += 1;
-        match c.by_subagent {
-            Some(is) => self.by_subagents += u64::from(is),
-            None => self.of_unknown_origin += 1,
-        }
+        self.by_subagents += u64::from(c.by_subagent);
         let add = |sum: &mut Option<u64>, n: Option<u64>| {
             if let Some(n) = n {
                 *sum = Some(sum.unwrap_or(0).saturating_add(n));
@@ -80,7 +75,7 @@ impl Total {
     /// The totals as the fields of `skein stats -j`.
     fn fields(&self) -> Value {
         json!({
-            "requests": self.requests, "by_subagents": self.by_subagents, "of_unknown_origin": self.of_unknown_origin,
+            "requests": self.requests, "by_subagents": self.by_subagents,
             "tokens_in": self.tokens_in, "tokens_cached": self.tokens_cached, "tokens_out": self.tokens_out,
             "cache_percent": self.cache_percent(), "incomplete": self.incomplete, "ms": self.ms,
             "searches": self.searches, "settled": self.cost.settled.map(|s| s.to_string()),
@@ -210,11 +205,7 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
     let mut days: BTreeMap<&str, u64> = BTreeMap::new();
     for call in all.values().flatten() {
         for ((_, from), sum) in periods.iter().zip(&mut sums) {
-            // Requests without a date are older than all periods.
-            if from
-                .as_ref()
-                .is_none_or(|from| call.day != UNDATED && call.day >= *from)
-            {
+            if from.as_ref().is_none_or(|from| call.day >= *from) {
                 sum.add(call)?;
             }
         }
@@ -222,7 +213,7 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
             .entry((&call.model, &call.through))
             .or_default()
             .add(call)?;
-        if !call.search && call.day != UNDATED {
+        if !call.search {
             *days.entry(&call.day).or_default() += 1;
         }
     }
@@ -257,7 +248,7 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
         });
     let records = json!({
         "busiest_day": busiest.map(|(day, n)| json!({"day": day, "requests": n})),
-        "longest_response": longest.map(|(n, c)| json!({"tokens": n, "model": c.model, "day": Some(&c.day).filter(|d| **d != UNDATED)})),
+        "longest_response": longest.map(|(n, c)| json!({"tokens": n, "model": c.model, "day": c.day})),
         "longest_working_thread": most_time.as_ref().map(|(name, w)| json!({"thread": name, "ms": w.ms})),
         "most_expensive_thread": costliest.as_ref().map(|(s, name)| json!({"thread": name, "settled": s.to_string()})),
     });
@@ -272,7 +263,7 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
             .iter()
             .map(|((model, through), t)| json!({"model": model, "through": through, "usage": t.fields()}))
             .collect();
-        let page = json!({"skein_stats": 1, "periods": periods, "models": models, "records": records, "missing": missing});
+        let page = json!({"skein_stats": 2, "periods": periods, "models": models, "records": records, "missing": missing});
         write_stdout(&format!("{page}\n"))?;
         return Ok(i32::from(!missing.is_empty()));
     }
@@ -379,13 +370,7 @@ pub fn stats(g: &Arguments) -> Result<i32, Fail> {
     let total = &sums[sums.len() - 1];
     if total.incomplete > 0 {
         text += "\nIncomplete requests are missing from at least one sum of tokens or time: the provider didn't report \
-                 the figure, no result was recorded, or the thread was deleted before Skein kept them.\n";
-    }
-    if total.of_unknown_origin > 0 {
-        text += &format!(
-            "For {} requests of deleted threads, it was not kept whether a subagent sent them.\n",
-            grouped(total.of_unknown_origin)
-        );
+                 the figure, or no result was recorded.\n";
     }
     write_stdout(&text)?;
     Ok(i32::from(!missing.is_empty()))
