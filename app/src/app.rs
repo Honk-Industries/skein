@@ -813,6 +813,28 @@ impl App {
             self.term.title(&title);
             self.title = title;
         }
+        let ready: Vec<(String, String)> = self
+            .pending_files
+            .iter()
+            .filter(|(who, _)| {
+                self.m
+                    .get(who)
+                    .is_some_and(|a| !a.busy() && a.ask.is_none())
+            })
+            .map(|(who, target)| (who.clone(), target.clone()))
+            .collect();
+        for (who, target) in ready {
+            self.pending_files.remove(&who);
+            let after = self.world.fact(&who).map(|f| f.records);
+            let act = Act::SetThread {
+                who: who.clone(),
+                changes: vec![format!("files={target}")],
+                after,
+            };
+            if self.act(act).is_some() {
+                self.note = Some(format!("files: {target}"));
+            }
+        }
     }
 
     /// Perform an action. Returns `None` and displays a note if it failed. In that case, the typed
@@ -865,7 +887,8 @@ impl App {
             Ok(did) => {
                 if let Act::Tell { who, .. } = &did.act {
                     if let Some(target) = self.pending_files.get(who).cloned() {
-                        self.note = Some(format!("queued; files stay {target}"));
+                        let stays = if target == "edit" { "read" } else { "edit" };
+                        self.note = Some(format!("queued; files stay {stays}"));
                     }
                 }
                 Some(did.act)

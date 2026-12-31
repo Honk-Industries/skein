@@ -552,7 +552,7 @@ pub fn new_provider(thread: &Thread, new_route: &Route) -> Option<String> {
     // If a route names no provider, only earlier routes to the same host that named none count as
     // the same recipient.
     let known = match new_route.providers.as_slice() {
-        [] => !knows.is_empty(),
+        [] => knows.iter().any(|k| k.is_empty()),
         named => named.iter().all(|p| knows.iter().any(|k| k.contains(p))),
     };
     (sent && !known).then(|| new_route.provider())

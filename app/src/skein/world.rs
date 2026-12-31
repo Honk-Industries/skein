@@ -220,7 +220,9 @@ impl World for Skein {
                 if let Some(role) = role {
                     // Applying a role changes the thread in place and keeps its model.
                     let change = format!("role={role}");
-                    return match self.run_with_input(&["set", who, &change], "") {
+                    let after = seen(self, who);
+                    let args = ["set", "--after", &after, who, &change];
+                    return match self.run_with_input(&args, "") {
                         Ok(_) => {
                             let _ = self.refresh_threads();
                             let _ = self.need(who, true);

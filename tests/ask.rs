@@ -1617,7 +1617,8 @@ fn full_context_is_reported_but_not_shortened_automatically() {
     );
     // For a different model, the measured size is only an estimate. Without a known context size,
     // no percentage is given.
-    let o = home.skein(&["model", "x", "mock"]);
+    let host = url.split('/').nth(2).unwrap();
+    let o = home.skein(&["set", "x", "model=mock", &format!("provider={host}")]);
     assert!(o.status.success(), "{o:?}");
     let err = ask(&["reply", "x", "hi"]);
     assert!(
@@ -3058,4 +3059,36 @@ fn delegate_command_and_flag_persist_and_unpin_delegation_style() {
     assert_eq!(now.delegation, Some(DelegationStyle::Aggressive));
     assert!(!now.delegation_pinned);
     assert!(delegate_description(4).contains("Delegation style: aggressive."));
+}
+
+#[test]
+fn pinned_gateway_does_not_confirm_unpinned_route() {
+    let (url, _) = serve(vec![says("ok")]);
+    let home = Home::new(&url);
+    home.write(
+        "routes/pinned.json",
+        &json!({"base_url": url, "model": "mock", "billing": "local", "provider_only": ["acme"]}),
+    );
+    home.write(
+        "routes/plain.json",
+        &json!({"base_url": url, "model": "mock", "billing": "local"}),
+    );
+    home.write(
+        "roles/look.json",
+        &json!({"routes": ["pinned", "plain"], "system_prompt": "Be brief."}),
+    );
+    assert!(home
+        .skein(&["ask", "-n", "x", "-m", "pinned", "hi"])
+        .status
+        .success());
+    let o = home.skein(&["model", "x", "plain"]);
+    assert!(
+        o.status.code() == Some(2)
+            && text(&o.stderr).contains("hasn't received this thread")
+            && text(&o.stderr).contains("provider="),
+        "{o:?}"
+    );
+    let host = url.split('/').nth(2).unwrap();
+    let o = home.skein(&["set", "x", "model=plain", &format!("provider={host}")]);
+    assert!(o.status.success(), "{o:?}");
 }

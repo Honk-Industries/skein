@@ -1399,7 +1399,7 @@ impl App {
                 let current = if to_edit { "read" } else { "edit" };
                 let target = if to_edit { "edit" } else { "read" };
                 if agent.busy() {
-                    self.pending_files.insert(who.clone(), current.to_string());
+                    self.pending_files.insert(who.clone(), target.to_string());
                     self.note = Some(format!("files: {current} ({target} after this turn)"));
                     return;
                 }
