@@ -1265,7 +1265,7 @@ fn script_can_stop_work_but_not_lose_it() {
         h.until(name, "working");
     };
     // SIGTERM, for example from a timeout.
-    let o = sh("timeout 1 \"$SKEIN\" ask -n late HANG; echo $?");
+    let o = sh("perl -e 'my $pid = fork; die unless defined $pid; if (!$pid) { exec @ARGV } sleep 1; kill \"TERM\", $pid; waitpid($pid, 0); exit 124' \"$SKEIN\" ask -n late HANG; echo $?");
     assert_eq!(text(&o.stdout), "124\n", "{o:?}");
     assert!(
         text(&o.stderr).ends_with("skein: stopped; try: skein retry late\n"),

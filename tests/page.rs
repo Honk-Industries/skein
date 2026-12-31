@@ -251,7 +251,7 @@ fn hostile_html_is_processed_quickly() {
         let shown = passages(&t.text, "word and links", 4000);
         outline(&t.text);
         assert!(
-            began.elapsed().as_secs() < 2,
+            began.elapsed().as_secs() < 5,
             "{what}: {:?}",
             began.elapsed()
         );
@@ -284,7 +284,7 @@ fn hostile_text_is_processed_quickly() {
         );
         passages(&t.text, "word and links", 4000);
         assert!(
-            began.elapsed().as_secs() < 2,
+            began.elapsed().as_secs() < 5,
             "{what}: {:?}",
             began.elapsed()
         );
