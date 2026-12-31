@@ -523,8 +523,7 @@ pub fn refresh(g: &Arguments) -> Result<i32, Fail> {
     Ok(code)
 }
 
-/// Update the price and context size of one route, and describe what changed. A legacy price is
-/// always rewritten in the current form.
+/// Update the price and context size of one route, and describe what changed.
 fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
     let file = routes.join(format!("{name}.json"));
     let text = fs::read_to_string(&file).map_err(|e| e.to_string())?;
@@ -547,12 +546,7 @@ fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
         return Err(format!("{} no longer supports effort {e}", old.model).into());
     }
     let (mut new, tokens) = (price(served, &today_date())?, context_size(served));
-    let is_legacy = old.price.as_ref().is_some_and(PriceConfig::is_legacy);
-    new.also = old
-        .price
-        .as_ref()
-        .filter(|_| !is_legacy)
-        .and_then(|p| p.also.clone());
+    new.also = old.price.as_ref().and_then(|p| p.also.clone());
     let mut said = Vec::new();
     match &old.price {
         Some(p) if p.costs_the_same(&new) => {}
@@ -571,7 +565,7 @@ fn refresh_price(routes: &Path, name: &str) -> Result<String, Fail> {
         .price
         .as_ref()
         .is_some_and(|p| day(&p.checked_on).is_some() && p.checked_on == new.checked_on);
-    if !(said.is_empty() && checked) || is_legacy {
+    if !(said.is_empty() && checked) {
         let now: Value =
             serde_json::from_str(after.as_deref().unwrap_or(&text)).map_err(|e| e.to_string())?;
         SkeinConfig::parse_strict_json(&json!({"route": now}).to_string())?;

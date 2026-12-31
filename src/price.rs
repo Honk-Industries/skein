@@ -26,8 +26,7 @@ pub struct PriceConfig {
     /// Prices that replace the ones above under certain conditions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub conditional: Vec<ConditionalPrice>,
-    /// A note about other charges. It is displayed but not compared. Older versions of Skein stored
-    /// `request_usd` and `conditional` here as text (`legacy`).
+    /// A note about other charges. It is displayed but not compared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub also: Option<String>,
     /// The date the price was checked (`YYYY-MM-DD`).
@@ -186,25 +185,13 @@ impl PriceConfig {
             && equal(&self.cached_input_usd, &other.cached_input_usd)
             && equal(&self.cache_write_usd, &other.cache_write_usd);
         amounts
-            && match (legacy::note(self), legacy::note(other)) {
-                (None, None) => {
-                    equal(&self.request_usd, &other.request_usd)
-                        && self.conditional.len() == other.conditional.len()
-                        && self
-                            .conditional
-                            .iter()
-                            .zip(&other.conditional)
-                            .all(|(a, b)| a.costs_the_same(b))
-                }
-                (Some(note), None) => legacy::write(other) == Some(note),
-                (None, Some(note)) => legacy::write(self) == Some(note),
-                (Some(one), Some(two)) => one == two,
-            }
-    }
-
-    /// Whether `also` contains charges that belong in the other fields.
-    pub fn is_legacy(&self) -> bool {
-        legacy::note(self).is_some()
+            && equal(&self.request_usd, &other.request_usd)
+            && self.conditional.len() == other.conditional.len()
+            && self
+                .conditional
+                .iter()
+                .zip(&other.conditional)
+                .all(|(a, b)| a.costs_the_same(b))
     }
 
     /// Check that every amount and the date can be read.
@@ -293,150 +280,6 @@ impl PriceConfig {
     }
 }
 
-/// The text in which older versions of Skein stored request charges and conditional prices. It
-/// exists in route files and journals, so this format must never change. It is used to recognize
-/// and compare such data.
-mod legacy {
-    use super::{amount, per_request, weekdays, PriceConfig, WEEK};
-
-    /// The text written by an older version, if there is one, in the wording of `write`.
-    pub fn note(p: &PriceConfig) -> Option<String> {
-        if p.request_usd.is_some() || !p.conditional.is_empty() {
-            return None;
-        }
-        p.also
-            .as_deref()?
-            .split("; ")
-            .map(charge)
-            .collect::<Option<Vec<_>>>()
-            .map(|all| all.join("; "))
-    }
-
-    /// One charge in the wording of `write`. `None` if any part of it is something else, because it
-    /// is then a note by the user.
-    fn charge(text: &str) -> Option<String> {
-        let is_amount = |usd: &str| {
-            usd.strip_prefix('$')
-                .is_some_and(|usd| amount(usd).is_some())
-        };
-        if let Some(usd) = text
-            .strip_suffix(" for each request")
-            .and_then(|usd| usd.strip_prefix('$'))
-        {
-            // The listed amount can have more decimal places than `request_usd` can hold.
-            let usd = if amount(usd).is_some() {
-                usd.to_string()
-            } else {
-                per_request(usd)?
-            };
-            return Some(format!("${usd} for each request"));
-        }
-        // The first versions wrote no colon, and `another price`.
-        let (when, costs) = text
-            .split_once(": ")
-            .or_else(|| text.find(" $").map(|i| (&text[..i], &text[i + 1..])))
-            .or_else(|| {
-                text.strip_suffix(" another price")
-                    .map(|when| (when, "another price"))
-            })?;
-        let is_cost = |cost: &str| {
-            cost.split_once(' ').is_some_and(|(usd, what)| {
-                is_amount(usd) && ["in", "in for the cache", "cached", "out"].contains(&what)
-            })
-        };
-        let costs = match costs {
-            "a different price" | "another price" => "a different price",
-            _ if costs.split(", ").all(is_cost) => costs,
-            _ => return None,
-        };
-        let when: Option<Vec<String>> = when.split(", ").map(condition).collect();
-        Some(format!("{}: {costs}", when?.join(", ")))
-    }
-
-    /// Whether a text is a time as `HH:MM`.
-    fn is_clock(text: &str) -> bool {
-        matches!(text.as_bytes(), [a, b, b':', c, d] if [a, b, c, d].iter().all(|n| n.is_ascii_digit()))
-    }
-
-    /// A condition in the wording of `write`, if the text is one.
-    fn condition(text: &str) -> Option<String> {
-        let tokens = |n: &str| {
-            (!n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then(|| n.to_string())
-        };
-        let above = text
-            .strip_prefix("above ")
-            .and_then(|t| t.strip_suffix(" tokens"));
-        let above = above.or_else(|| {
-            text.strip_prefix("from ")
-                .and_then(|t| t.strip_suffix(" tokens on"))
-        });
-        if let Some(n) = above {
-            return tokens(n).map(|n| format!("above {n} tokens"));
-        }
-        let is_period = |p: &str| {
-            p.split_once(" to ")
-                .is_some_and(|(from, to)| is_clock(from) && is_clock(to))
-        };
-        let hours = text
-            .strip_prefix("from ")
-            .and_then(|t| t.strip_suffix(" UTC"));
-        let are_days = text
-            .split(" to ")
-            .flat_map(|t| t.split(" and "))
-            .all(|day| WEEK.contains(&day));
-        let known = text == "at times"
-            || are_days
-            || hours.is_some_and(|h| h.split(" and ").all(is_period));
-        known.then(|| text.to_string())
-    }
-
-    /// The text that an older version would have written for these charges.
-    pub fn write(p: &PriceConfig) -> Option<String> {
-        let request = p
-            .request_usd
-            .as_ref()
-            .map(|usd| format!("${usd} for each request"));
-        let conditional = p.conditional.iter().map(|c| {
-            let costs = [
-                (&c.input_usd, "in"),
-                (&c.cache_write_usd, "in for the cache"),
-                (&c.cached_input_usd, "cached"),
-                (&c.output_usd, "out"),
-            ];
-            let costs: Vec<String> = costs
-                .iter()
-                .filter_map(|(usd, what)| usd.as_ref().map(|usd| format!("${usd} {what}")))
-                .collect();
-            let costs = if costs.is_empty() {
-                "a different price".into()
-            } else {
-                costs.join(", ")
-            };
-            let hours: Vec<String> = c
-                .hours
-                .iter()
-                .map(|[from, to]| format!("{from} to {to}"))
-                .collect();
-            let when = [
-                (!hours.is_empty()).then(|| format!("from {} UTC", hours.join(" and "))),
-                c.above_tokens.map(|n| format!("above {n} tokens")),
-                weekdays(&c.days),
-            ];
-            let when: Vec<String> = when.into_iter().flatten().collect();
-            format!(
-                "{}: {costs}",
-                if when.is_empty() {
-                    "at times".into()
-                } else {
-                    when.join(", ")
-                }
-            )
-        });
-        let all: Vec<String> = request.into_iter().chain(conditional).collect();
-        (!all.is_empty()).then(|| all.join("; "))
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -470,99 +313,9 @@ mod tests {
         }
     }
 
-    /// Exactly what the last version without separate fields wrote.
-    const WRITTEN: &str =
-        "$0.005 for each request; above 272000 tokens: $4.00 in, $15.00 out; from 01:00 to 04:00 \
-        and 06:00 to 10:00 UTC, Monday to Wednesday: $1.00 in for the cache";
-
-    fn old(also: &str) -> PriceConfig {
-        PriceConfig {
-            request_usd: None,
-            conditional: Vec::new(),
-            also: Some(also.into()),
-            ..charged()
-        }
-    }
-
-    #[test]
-    fn charges_stored_as_text_by_older_versions_equal_the_same_charges_in_fields() {
-        assert!(old(WRITTEN).is_legacy());
-        assert!(old(WRITTEN).costs_the_same(&charged()) && charged().costs_the_same(&old(WRITTEN)));
-        let higher = old(&WRITTEN.replace("$15.00", "$16.00"));
-        assert!(!higher.costs_the_same(&charged()) && !higher.costs_the_same(&old(WRITTEN)));
-        assert!(!PriceConfig {
-            also: None,
-            ..old("")
-        }
-        .costs_the_same(&old(WRITTEN)));
-    }
-
-    #[test]
-    fn fee_with_more_decimal_places_than_a_field_can_have_is_recognized() {
-        let stored = old("$0.0166666666666667 for each request");
-        let field = |usd: &str| PriceConfig {
-            request_usd: Some(usd.into()),
-            ..old("")
-        };
-        let field = |usd: &str| PriceConfig {
-            also: None,
-            ..field(usd)
-        };
-        assert!(stored.is_legacy());
-        assert!(
-            stored.costs_the_same(&field("0.016666666667"))
-                && field("0.016666666667").costs_the_same(&stored)
-        );
-        assert!(!stored.costs_the_same(&field("0.016666666666")));
-        // Models still receive the text as it was stored.
-        assert!(stored
-            .for_models()
-            .contains("$0.0166666666666667 for each request"));
-        assert!(!old("$0.01666666666666x7 for each request").is_legacy());
-    }
-
-    #[test]
-    fn text_of_the_first_versions_is_recognized() {
-        let first =
-            "$0.005 for each request; from 272000 tokens on $4.00 in, $15.00 out; from 01:00 to 04:00 UTC $1.00 in; \
-            at times another price";
-        let mut same = charged();
-        same.conditional[1] = ConditionalPrice {
-            hours: vec![["01:00".into(), "04:00".into()]],
-            input_usd: Some("1.00".into()),
-            ..Default::default()
-        };
-        same.conditional.push(ConditionalPrice::default());
-        for text in [
-            first,
-            &first.replace("from 272000 tokens on", "above 272000 tokens:"),
-        ] {
-            assert!(
-                old(text).is_legacy() && old(text).costs_the_same(&same),
-                "{text}"
-            );
-        }
-    }
-
-    #[test]
-    fn notes_by_the_user_are_not_taken_for_text_of_older_versions() {
-        for note in [
-            "off-peak: $0.40 in (see invoice)",
-            "off-peak: $0.40 in",
-            "above 272000 tokens: $4.00 in, ask first",
-            "about $5 for each request",
-            "Monday: a different price than on Tuesday",
-            "costs $4.00 in",
-            "",
-        ] {
-            assert!(!old(note).is_legacy(), "{note}");
-        }
-    }
-
     #[test]
     fn description_for_models_uses_standard_price_wording() {
         assert_eq!(charged().for_models(), charged().amounts());
-        assert_eq!(old(WRITTEN).for_models(), old(WRITTEN).amounts());
         assert!(charged().for_models().contains("$0.005 per request"));
         assert!(charged().for_models().contains("$1.00 cache write"));
     }
@@ -575,8 +328,10 @@ mod tests {
         };
         assert!(noted("cheaper for students").costs_the_same(&noted("reworded")));
         assert!(noted("cheaper for students").costs_the_same(&charged()));
-        assert!(!old("cheaper for students").is_legacy());
-        assert!(!old("cheaper for students").costs_the_same(&charged()));
+        let mut without_charges = noted("cheaper for students");
+        without_charges.request_usd = None;
+        without_charges.conditional.clear();
+        assert!(!without_charges.costs_the_same(&charged()));
     }
 
     #[test]

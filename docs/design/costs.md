@@ -15,7 +15,7 @@ Skein does not calculate a cost from tokens and a price list. The price in a rou
 
 Some providers charge a fee for each request, a higher price for long conversations, or different prices at certain hours. Until 2026-12-26, Skein stored the fees and conditions as a sentence in the setting `also`. `skein refresh` compared the sentences, so improved wording would have been reported as a price change. Skein rejected a workaround that ignored wording differences because it could also hide a price change.
 
-Skein now stores the fee and conditions in separate fields (`request_usd` and `conditional`) and compares only those fields. `also` remains a user note. Skein displays it but does not compare it. Skein recognizes sentences written by older versions with a copy of the code that wrote them, and `skein refresh` replaces them with fields.
+Skein now stores the fee and conditions in separate fields (`request_usd` and `conditional`) and compares only those fields. `also` remains a user note. Skein displays it but does not compare it. Skein treats a sentence that an older version wrote as a user note.
 
 ## Incomplete reports
 
