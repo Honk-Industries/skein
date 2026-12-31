@@ -570,9 +570,10 @@ Human-readable display text and the separate document version fields in
    `Cargo.lock`. All three packages inherit `[workspace.package].version`. The
    tag is `vX.Y.Z`.
 2. Push the commit to `main` and start the workflow `release` with its full
-   hash and the release notes. The commit must be on `main`. Later commits on
-   `main` do not affect the release. The workflow verifies the commit, builds
-   it twice, tests the archive, and stores it.
+   hash, the release notes, and `publish=true` for publication. Omit
+   `publish=true` to verify and build without publishing. The commit must be on
+   `main`. Later commits on `main` do not affect the release. The workflow
+   verifies the commit, builds it twice, tests the archive, and stores it.
 3. **Publication requires owner approval.** The owner inspects the commit, the
    checksum, and the formula, and approves the environment `release`. The
    workflow publishes the stored archive, updates the public tap, and tests an

@@ -40,15 +40,18 @@ does not move `main`.
 
 With `--dry-run`, `scripts/publish.sh` performs verification and the two builds,
 runs `scripts/test_archive.py`, and prints the generated formula without
-modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]`
-requires `--notes`, verifies that the tap is public, verifies or creates the
-`vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and
-`SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an
-interrupted release, it verifies existing assets and SHA-256 checksums before
-reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with
-`HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests
-`honk-industries/tap/skein`. If `SKEIN_TAP_TOKEN` is set, it is used only for
-commands that contact the tap repository.
+modifying GitHub. In legacy publication mode (no `--dry-run`, `--build`, or
+`--publish`), `scripts/publish.sh [--upgrade]` requires `--notes`, verifies
+that the tap is public, verifies or creates the `vX.Y.Z` tag on `HEAD`,
+publishes the GitHub release archive and `SHA256SUMS`, updates
+`Formula/skein.rb`, and pushes the tap. With `--publish DIR`, the same remote
+mutations publish the stored archive without verifying or building again. The
+script refuses to replace a newer tap version with an older candidate. When
+resuming an interrupted release, it verifies existing assets and SHA-256
+checksums before reusing them. With `--upgrade`, it refreshes only
+`honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and
+tests `honk-industries/tap/skein`. If `SKEIN_TAP_TOKEN` is set, it is used only
+for commands that contact the tap repository.
 
 The `release` workflow runs `--build` in a read-only job with no secrets, then
 waits for the owner to approve the `release` environment before a separate
