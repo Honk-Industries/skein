@@ -163,6 +163,7 @@
        01 PR-FINISH-REASON PIC X(256).
        01 PR-FINISH-REASONLEN PIC S9(9) COMP-5.
        01 PR-DATA-START PIC S9(9) COMP-5.
+       01 PR-VSTART PIC S9(9) COMP-5.
        01 PR-DATA-LEN PIC S9(9) COMP-5.
        01 PR-USE-BODY PIC S9(4) COMP-5.
        01 PR-CHUNK-SIZE PIC S9(18) COMP-5.
@@ -315,7 +316,7 @@
            MOVE 0 TO PR-MESSAGES-NODE PR-TOOLS-NODE PR-ROUTE-NODE
            MOVE 0 TO PR-MSG-COUNT PR-MSG-IDX PR-MSG-NODE
            MOVE 0 TO PR-TOOL-COUNT PR-TOOL-IDX PR-TOOL-NODE
-           MOVE 0 TO PR-SSE-DONE PR-DATA-START PR-DATA-LEN
+           MOVE 0 TO PR-SSE-DONE PR-DATA-START PR-DATA-LEN PR-VSTART
            MOVE 0 TO PR-USAGE-SEEN
            MOVE 0 TO PR-USE-BODY PR-CHUNK-SIZE PR-CHUNK-OFF
            MOVE 0 TO PR-HEX-OK PR-HEX-VAL PR-HEX-ORD
@@ -1326,15 +1327,33 @@
               EXIT PARAGRAPH
            END-IF
            MOVE SPACES TO PR-STR
-           MOVE 0 TO PR-STRLEN
+           MOVE 0 TO PR-STRLEN PR-VSTART
            COMPUTE PR-N = PR-K + 1
            PERFORM VARYING PR-J FROM PR-N BY 1
               UNTIL PR-J > PR-LINELEN
-              IF PR-LINE(PR-J:1) NOT = SPACE
-                 ADD 1 TO PR-STRLEN
-                 MOVE PR-LINE(PR-J:1) TO PR-STR(PR-STRLEN:1)
+              IF PR-LINE(PR-J:1) NOT = SPACE AND
+                 PR-LINE(PR-J:1) NOT = X"09"
+                 MOVE PR-J TO PR-VSTART
+                 EXIT PERFORM
               END-IF
            END-PERFORM
+           IF PR-VSTART > 0
+              PERFORM VARYING PR-J FROM PR-VSTART BY 1
+                 UNTIL PR-J > PR-LINELEN
+                 IF PR-STRLEN < 65536
+                    ADD 1 TO PR-STRLEN
+                    MOVE PR-LINE(PR-J:1) TO PR-STR(PR-STRLEN:1)
+                 END-IF
+              END-PERFORM
+              PERFORM UNTIL PR-STRLEN = 0
+                 IF PR-STR(PR-STRLEN:1) = SPACE OR
+                    PR-STR(PR-STRLEN:1) = X"09"
+                    SUBTRACT 1 FROM PR-STRLEN
+                 ELSE
+                    EXIT PERFORM
+                 END-IF
+              END-PERFORM
+           END-IF
            MOVE SPACES TO PR-TMP
            COMPUTE PR-N = PR-K - 1
            IF PR-N > 0 AND PR-N <= 64

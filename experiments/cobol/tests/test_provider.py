@@ -318,6 +318,30 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(reply)
             self.wfile.flush()
+        elif mode == "internal_space_content_length":
+            reply = json.dumps(
+                {
+                    "model": "mock",
+                    "provider": "Mock",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "hello from mock",
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 7},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            n = str(len(reply))
+            self.send_header("Content-Length", f"{n[:1]} {n[1:]}")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(reply)
+            self.wfile.flush()
         elif mode == "slow_drip":
             reply = json.dumps(
                 {
@@ -899,9 +923,11 @@ class ProviderTests(unittest.TestCase):
                 )
 
     def test_malformed_content_length_rejected(self):
-        r = self.run_provider("bad_content_length")
-        self.assertEqual(r["status"], "no_reply")
-        self.assertIn("malformed Content-Length", r["error"])
+        for mode in ("bad_content_length", "internal_space_content_length"):
+            with self.subTest(mode=mode):
+                r = self.run_provider(mode)
+                self.assertEqual(r["status"], "no_reply")
+                self.assertIn("malformed Content-Length", r["error"])
 
     def test_empty_answer_and_truncated_finish_reason(self):
         r = self.run_provider("json", text="  \n\t ")

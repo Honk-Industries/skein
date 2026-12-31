@@ -57,18 +57,18 @@ artifacts):
 | `src/history.cob` | 1,133 | Journal-to-chat message history rendering |
 | `src/tool.cob` | 1,163 | `exec` tool schema and sandboxed result construction |
 | `src/role_policy.cob` | 2,276 | Worker delegation, route, view and limit policy |
-| `src/provider.cob` | 2,631 | HTTP/1.1 chat and SSE/chunked protocol, strict validation, bounds |
+| `src/provider.cob` | 2,650 | HTTP/1.1 chat and SSE/chunked protocol, strict validation, bounds |
 | `src/config.cob` | 4,494 | Strict config/route parsing, validation, canonicalized JSON |
 | `src/role.cob` | 4,236 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,507 | Seatbelt profiles, view validation, confined command runner |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **32,568** | |
+| **COBOL production total** | **32,587** | |
 | `src/osshim.c` | 1,157 | POSIX syscall/spawn/poll/signal/file/role/sandbox/lock/CommonCrypto shim |
 | `src/netshim.c` | 295 | TCP and SecureTransport TLS shim with absolute deadline/cancellation polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
 | **C shim total** | **1,723** | 5.0% of production source lines |
-| **Production total** | **34,291** | COBOL + C shim |
+| **Production total** | **34,310** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
@@ -76,10 +76,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 1,539 |
 | `tests/osshim_probe.c` | 83 |
-| `tests/test_*.py` | 10,337 |
+| `tests/test_*.py` | 10,363 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 991 |
 | `diff/src/main.rs` differential harness | 1,260 |
-| **Test/harness total** | **14,210** |
+| **Test/harness total** | **14,236** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.

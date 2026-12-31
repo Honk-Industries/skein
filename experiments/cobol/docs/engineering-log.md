@@ -162,23 +162,29 @@ scope corrections:
 | --- | --- | --- | --- |
 | 1 (high) | Absolute deadline bypassable: successful reads/writes did not recheck clock; connect/TLS had a separate fresh timeout window. | Loopback flood with timeout 5 ms completed 900 KB in ~0.110 s. | Fixed in `6f5dff8`: one absolute deadline from connect start shared across connect/TLS/I/O; checks before and after each operation; flood regression test added. DNS remains documented limitation. |
 | 2 (high) | SSE chunks could overwrite earlier model/provider identity (laundering). | `evil`/`Evil` then `mock`/`Mock` accepted despite `only_from: Mock`. | Fixed in `6f5dff8`: keep-first identity with conflict rejection and type checks in chunks and JSON; test added. |
-| 3 (high) | Repeated SSE usage objects could launder invalid cost/token state. | Invalid cost then zero cost accepted as verified_zero. | Fixed in `6f5dff8`: repeated/non-object usage rejected as `ambiguous usage`; usage state reset before parse; tests added. |
+| 3 (high) | Repeated SSE usage objects could launder invalid cost/token state. | Invalid cost then zero cost accepted as verified_zero. | Fixed in `6f5dff8`: repeated non-null usage objects and non-object/non-null usage values rejected as `ambiguous usage`; `usage:null` treated as absent like Rust; usage state reset before parse; tests added. |
 | 4 (high) | Malformed cost `"."` accepted as zero. | Local route returned verified_zero. | Fixed in `6f5dff8`: digit-required parse rejects `.`/empty/`+`, preserves `0`, `0.0`, `.5`, `1.`; test added. |
-| 5 (medium) | Malformed `Content-Length` fell back to EOF framing. | `Content-Length: nope` accepted. | Fixed in `6f5dff8`: malformed/empty/overflowing Content-Length fails explicitly; test added. |
+| 5 (medium) | Malformed `Content-Length` fell back to EOF framing. | `Content-Length: nope` accepted. | Fixed in `6f5dff8` and follow-up: malformed/empty/overflowing Content-Length including internal whitespace fails explicitly (only surrounding OWS trimmed); tests added. |
 | 6 (medium) | Benchmark RSS mislabeled as invoked-process only. | macOS `/usr/bin/time -l` includes waited children; lead RSS ~181 MB matches worker. | Docs corrected to state process+waited-children max RSS; orchestrator-only remains ~66 MiB. |
-| 7 (low) | Probe LOC scope omitted `tests/osshim_probe.c` (83 lines). | Report said 1,539 probes included it; corrected to 1,539 COBOL + 83 C = 1,622. | Docs corrected; test/harness total now 14,210 after latest tests. |
+| 7 (low) | Probe LOC scope omitted `tests/osshim_probe.c` (83 lines). | Report said 1,539 probes included it; corrected to 1,539 COBOL + 83 C = 1,622. | Docs corrected; test/harness total now 14,236 after final header test. |
 | 8 (low) | Test name still said `globally_unique`; worker-acceptance finish-reason wording unqualified. | Review noted. | Test renamed `test_concurrent_workers_have_distinct_intent_ids`; docs qualify "when present". |
+
+A final focused Mistral check of the `6f5dff8` delta found two last edge cases,
+fixed in the follow-up commit: Content-Length internal whitespace was stripped
+before validation (now only surrounding OWS is trimmed; internal whitespace is
+malformed and tested), and `usage:null` followed by a usage object matches
+Rust's treatment of null as absent (documented rather than changed).
 
 Final verified state after `6f5dff8`:
 
 - **177 automated tests passing** (`python3 -B -m unittest discover -s tests -p
   'test_*.py' -q`, 55.497 s), including 34 acceptance tests and 29 provider
   tests.
-- Production source: 32,568 COBOL lines + 1,723 C lines = 34,291 lines
+- Production source: 32,587 COBOL lines + 1,723 C lines = 34,310 lines
   (C shims 5.0%).
-- Tests/harness: 1,539 COBOL probe lines + 83 C shim probe lines, 10,337
+- Tests/harness: 1,539 COBOL probe lines + 83 C shim probe lines, 10,363
   Python test lines, 991 benchmark lines, 1,260 Rust differential harness
-  lines; total 14,210 lines.
+  lines; total 14,236 lines.
 - Worker benchmark (deterministic loopback mock, 5 repetitions, median,
   macOS `/usr/bin/time -l` max RSS across process and waited-for children,
   assertions on rc/requests/states/answers/costs): direct one-request worker
