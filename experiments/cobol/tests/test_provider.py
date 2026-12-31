@@ -47,6 +47,8 @@ def expected_body(profile):
         body["reasoning_effort"] = route["effort"]
     if stream:
         body["stream_options"] = {"include_usage": True}
+    if route.get("tool_choice") is not None:
+        body["tool_choice"] = route["tool_choice"]
     if "tools" in profile:
         body["tools"] = profile["tools"]
     return canonical_json(body).encode()
@@ -235,8 +237,11 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
         elif mode == "busy":
-            self.send_response(429)
-            self.send_header("Retry-After", "2")
+            self.send_response(Handler.busy_status)
+            if Handler.busy_retry_after is not None:
+                self.send_header("Retry-After", str(Handler.busy_retry_after))
+            for key, value in Handler.busy_headers.items():
+                self.send_header(key, value)
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
             self.end_headers()
@@ -447,6 +452,9 @@ class Handler(BaseHTTPRequestHandler):
     prompt_tokens = 5
     completion_tokens = 7
     usage_present = True
+    busy_status = 429
+    busy_retry_after = "2"
+    busy_headers = {}
 
 
 class ProviderTests(unittest.TestCase):
@@ -477,6 +485,9 @@ class ProviderTests(unittest.TestCase):
         Handler.prompt_tokens = kw.get("prompt_tokens", 5)
         Handler.completion_tokens = kw.get("completion_tokens", 7)
         Handler.usage_present = kw.get("usage_present", True)
+        Handler.busy_status = kw.get("busy_status", 429)
+        Handler.busy_retry_after = kw.get("busy_retry_after", "2")
+        Handler.busy_headers = kw.get("busy_headers", {})
         route = {
             "base_url": f"http://127.0.0.1:{self.port}/v1",
             "model": "mock",
@@ -602,6 +613,10 @@ class ProviderTests(unittest.TestCase):
     def test_busy_error_timeout_invalid(self):
         r = self.run_provider("busy")
         self.assertEqual((r["status"], r["http_status"], r["again_in"]), ("busy", 429, 2))
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_error_429"},
+        )
         r = self.run_provider("error")
         self.assertEqual((r["status"], r["http_status"]), ("failed", 500))
         r = self.run_provider("invalid")
@@ -610,6 +625,86 @@ class ProviderTests(unittest.TestCase):
         r = self.run_provider("slow", timeout_ms=200)
         self.assertLess(time.monotonic() - began, 2.0)
         self.assertEqual(r["status"], "no_reply")
+
+    def test_busy_billing_refused_cost_by_route_and_status(self):
+        for billing in ("local", "metered"):
+            for status in (429, 503):
+                with self.subTest(billing=billing, status=status):
+                    r = self.run_provider(
+                        "busy",
+                        busy_status=status,
+                        busy_retry_after="2",
+                        route_extra={"billing": billing},
+                    )
+                    self.assertEqual(r["status"], "busy")
+                    self.assertEqual(r["http_status"], status)
+                    self.assertEqual(r["again_in"], 2)
+                    self.assertEqual(
+                        r["billing"],
+                        {"status": "unknown", "reason": f"http_error_{status}"},
+                    )
+        env = {"SP_TEST_LOOPBACK_HOST": "openrouter.ai"}
+        route_extra = {
+            "base_url": f"http://openrouter.ai:{self.port}/v1",
+            "billing": "metered",
+        }
+        r = self.run_provider(
+            "busy",
+            busy_status=503,
+            busy_retry_after="2",
+            route_extra=route_extra,
+            env=env,
+        )
+        self.assertEqual(
+            r["billing"],
+            {
+                "status": "verified_zero",
+                "reason": "openrouter_charges_no_refusal: HTTP 503",
+            },
+        )
+        r = self.run_provider(
+            "busy",
+            busy_status=429,
+            busy_retry_after="2",
+            route_extra=route_extra,
+            env=env,
+        )
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_error_429"},
+        )
+
+    def test_busy_retry_header_policy(self):
+        for retry_after, expected in (
+            ("1", 1),
+            ("2", 2),
+            ("61", 61),
+            ("1.2", 2),
+            ("0.2", 1),
+            ("0", 1),
+            (None, 0),
+        ):
+            with self.subTest(retry_after=retry_after):
+                r = self.run_provider(
+                    "busy", busy_retry_after=retry_after
+                )
+                self.assertEqual(r["status"], "busy")
+                self.assertEqual(r["again_in"], expected)
+        for kwargs in (
+            {"busy_headers": {"X-Should-Retry": "false"}},
+            {"busy_headers": {"x-should-retry": "FALSE"}},
+            {"busy_headers": {"X-Should-Retry": " false "}},
+            {"busy_retry_after": "soon"},
+            {"busy_retry_after": "-1"},
+            {"busy_retry_after": "Wed, 21 Oct 2015 07:28:00 GMT"},
+            {"busy_retry_after": ""},
+            {"busy_retry_after": "1e2"},
+            {"busy_retry_after": "."},
+        ):
+            with self.subTest(kwargs=kwargs):
+                r = self.run_provider("busy", **kwargs)
+                self.assertEqual(r["status"], "busy")
+                self.assertNotIn("again_in", r)
 
     def test_tool_calls_and_authorization_and_proxy_env(self):
         r = self.run_provider("tool", api_key="sk-test")
@@ -711,9 +806,21 @@ class ProviderTests(unittest.TestCase):
                 "tools": tools,
                 "timeout_ms": 3000,
             },
+            {
+                "route": {
+                    "base_url": f"http://127.0.0.1:{self.port}/v1",
+                    "model": "mock",
+                    "billing": "local",
+                    "stream": True,
+                    "tool_choice": "none",
+                },
+                "messages": rich_messages,
+                "tools": tools,
+                "timeout_ms": 3000,
+            },
         ]
-        for profile in profiles:
-            with self.subTest(stream=profile["route"]["stream"]):
+        for index, profile in enumerate(profiles):
+            with self.subTest(index=index, stream=profile["route"]["stream"]):
                 Handler.mode = "sse_len" if profile["route"]["stream"] else "json"
                 Handler.seen = []
                 Handler.model = "mock"

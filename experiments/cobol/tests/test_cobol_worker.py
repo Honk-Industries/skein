@@ -34,6 +34,7 @@ class Handler(BaseHTTPRequestHandler):
     provider = "Mock"
     cost = "0.000001"
     mode = "json"
+    busy_status = 429
     tool_command = "true"
     tool_name = "exec"
     tool_args = None
@@ -75,7 +76,7 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             return
         if Handler.mode == "busy":
-            self.send_response(429)
+            self.send_response(Handler.busy_status)
             self.send_header("Retry-After", "2")
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
@@ -143,6 +144,8 @@ def build():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
+    # SP_TEST_CONNECT is test-only: it maps SP_TEST_LOOPBACK_HOST to the
+    # loopback mock. The production build (build.sh) does not define it.
     subprocess.run(
         [
             "cobc",
@@ -150,7 +153,7 @@ def build():
             "-fixed",
             "-Wcolumn-overflow",
             "-A",
-            "-Wno-deprecated-declarations",
+            "-Wno-deprecated-declarations -DSP_TEST_CONNECT",
             "-Q",
             "-framework Security -framework CoreFoundation",
             "-o",
@@ -236,6 +239,7 @@ class CobolWorkerTests(unittest.TestCase):
         Handler.provider = "Mock"
         Handler.cost = "0.000001"
         Handler.mode = "json"
+        Handler.busy_status = 429
         Handler.tool_command = "true"
         Handler.tool_name = "exec"
         Handler.tool_args = None
@@ -423,9 +427,15 @@ class CobolWorkerTests(unittest.TestCase):
             self.assertIn(thread_id, intent_id)
 
     def test_provider_error_and_busy_become_failed_receipts(self):
-        for mode in ("error", "busy"):
-            with self.subTest(mode=mode):
+        for mode, status in (
+            ("error", 500),
+            ("busy", 429),
+            ("busy", 503),
+        ):
+            with self.subTest(mode=mode, status=status):
                 Handler.mode = mode
+                Handler.busy_status = status
+                Handler.seen = []
                 lead = self.temp_dir()
                 config, _ = self.role_config(lead)
                 route = self.route()
@@ -435,21 +445,25 @@ class CobolWorkerTests(unittest.TestCase):
                          config_dir=config, seconds=2)],
                 )
                 sub = json.loads(result["content"])["subagents"][0]
-                # A busy reply has again_in and is not an ending event, so Rust
-                # reports the thread as stopped without an answer; HTTP 500 is
-                # a failed ending.
-                expected_state = "failed" if mode == "error" else "stopped"
-                self.assertEqual(sub["state"], expected_state, sub)
+                # Local/metered busy replies are not verified-zero, so the
+                # worker clears again_in before the receipt and the thread
+                # ends failed rather than retrying.
+                self.assertEqual(sub["state"], "failed", sub)
                 self.assertEqual(sub["requests"], 1, sub)
+                self.assertEqual(len(Handler.seen), 1)
                 r = self.rust_read(lead / "helpers" / "one")
                 self.assertTrue(r["ok"], r)
                 self.assertEqual(r["tail"], {"kind": "clean"})
-                self.assertEqual(r["ending"]["state"], expected_state)
+                self.assertEqual(r["ending"]["state"], "failed")
                 receipt = r["records"][4]["outcome"]
                 self.assertEqual(receipt["status"], "failed")
-                self.assertEqual(receipt["http_status"], 500 if mode == "error" else 429)
+                self.assertEqual(receipt["http_status"], status)
+                self.assertEqual(
+                    receipt["billing"],
+                    {"status": "unknown", "reason": f"http_error_{status}"},
+                )
                 if mode == "busy":
-                    self.assertEqual(receipt["again_in"], 2)
+                    self.assertNotIn("again_in", receipt)
                     self.assertIsNone(receipt["error"])
                 else:
                     self.assertIsInstance(receipt["error"], str)

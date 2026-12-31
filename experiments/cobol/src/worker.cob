@@ -90,6 +90,7 @@
        01 WK-LOCK-ERR PIC S9(9) COMP-5.
        01 WK-LOCK-RC PIC S9(9) COMP-5.
        01 WK-PID PIC S9(9) COMP-5.
+       01 WK-PPID PIC S9(9) COMP-5.
        01 WK-EFF-TIMEOUT PIC S9(18) COMP-5.
        01 WK-CACHED-PRESENT PIC S9(4) COMP-5.
        01 WK-CACHED-VAL PIC S9(18) COMP-5.
@@ -330,6 +331,10 @@
        01 WK-JI PIC S9(9) COMP-5.
        01 WK-JC PIC X.
        01 WK-ANSWER-NOW PIC S9(4) COMP-5 VALUE 0.
+       01 WK-AN-REQUEST PIC S9(4) COMP-5 VALUE 0.
+       01 WK-AN-TIME PIC S9(4) COMP-5 VALUE 0.
+       01 WK-AN-LATE PIC S9(4) COMP-5 VALUE 0.
+       01 WK-IGNORED-INST PIC S9(4) COMP-5 VALUE 0.
        01 WK-ANSWER-NOW-TEXT PIC X(512).
        01 WK-ANSWER-NOW-LEN PIC S9(9) COMP-5.
        01 WK-ANSWER-PTR PIC S9(9) COMP-5.
@@ -344,6 +349,8 @@
        01 WK-BUSY-COUNT PIC S9(9) COMP-5 VALUE 0.
        01 WK-BUSY-REPLY PIC S9(4) COMP-5 VALUE 0.
        01 WK-BUSY-RETRY PIC S9(4) COMP-5 VALUE 0.
+       01 WK-BUSY-ALLOWED PIC S9(4) COMP-5 VALUE 0.
+       01 WK-BUSY-ASKED PIC S9(18) COMP-5.
        01 WK-BUSY-DELAY-S PIC S9(18) COMP-5.
        01 WK-BUSY-END-MS PIC S9(18) COMP-5.
        01 WK-BUSY-TIMEOUT-S PIC S9(18) COMP-5.
@@ -368,6 +375,8 @@
            MOVE 0 TO WK-JOB-TOOLCALLS WK-JOB-TOOLCALLS-PRESENT
            MOVE 1 TO WK-JOB-PID
            MOVE 0 TO WK-BUSY-COUNT WK-ANSWER-NOW
+           MOVE 0 TO WK-IGNORED-INST WK-AN-REQUEST WK-AN-TIME
+           MOVE 0 TO WK-BUSY-RETRY WK-BUSY-ALLOWED WK-BUSY-ASKED
            MOVE 0 TO WK-CHANGES WK-BY-USER WK-ROUTE-EXPLICIT
            MOVE 0 TO WK-CONFIGLEN WK-LEAD-ROLELEN
            MOVE 0 TO WK-WITH-TOOLS WK-VIEWLEN WK-SCHEMALEN
@@ -2520,14 +2529,15 @@
            IF WK-JOB-PID <= 1
               EXIT PARAGRAPH
            END-IF
-           MOVE 0 TO WK-KQ-EXISTED
-           CALL "sp_kq_new" USING WK-KQ RETURNING WK-RC
-           IF WK-RC NOT = 0 OR WK-KQ < 0
+           CALL "sp_getppid" USING WK-PPID RETURNING WK-RC
+           IF WK-PPID NOT = WK-JOB-PID
               MOVE 1 TO WK-FAIL
-              MOVE "cannot watch the lead process" TO WK-ERRMSG
+              MOVE "the lead of this subagent is no longer running"
+                TO WK-ERRMSG
               EXIT PARAGRAPH
            END-IF
-           CALL "sp_kq_watch_pid" USING WK-KQ WK-JOB-PID
+           MOVE 0 TO WK-KQ-EXISTED
+           CALL "sp_lead_watch_start" USING WK-JOB-PID
              WK-KQ-EXISTED RETURNING WK-RC
            IF WK-RC NOT = 0
               MOVE 1 TO WK-FAIL
@@ -2543,13 +2553,11 @@
            EXIT.
 
        WK-CHECK-LEAD.
-           IF WK-KQ < 0 OR WK-LOOP-DONE = 1 OR WK-FAIL = 1
+           IF WK-JOB-PID <= 1 OR WK-LOOP-DONE = 1 OR WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO WK-KQ-GOT
-           MOVE 0 TO WK-KQ-TIMEOUT
-           CALL "sp_kq_wait" USING WK-KQ WK-KQ-TIMEOUT WK-KQ-GOT
-             RETURNING WK-RC
+           CALL "sp_lead_lost" USING WK-KQ-GOT RETURNING WK-RC
            IF WK-KQ-GOT = 1
               MOVE "stopped" TO WK-END-WHY
               MOVE SPACES TO WK-END-DETAIL
@@ -2563,6 +2571,7 @@
        WK-RUN-LOOP.
            MOVE 0 TO WK-REQUESTS-USED WK-TOOLCALLS-USED
            MOVE 0 TO WK-LOOP-DONE WK-BUSY-COUNT
+           MOVE 0 TO WK-IGNORED-INST
            CALL "sp_now_ms" USING WK-START-MS RETURNING WK-RC
            COMPUTE WK-WALL-LIMIT-MS = WK-MAX-WALL-S * 1000
            PERFORM UNTIL WK-LOOP-DONE = 1 OR WK-FAIL = 1
@@ -2574,11 +2583,11 @@
               IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
                  EXIT PERFORM
               END-IF
-              PERFORM WK-CHECK-WALL
+              PERFORM WK-CHECK-REQUEST-LIMIT
               IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
                  EXIT PERFORM
               END-IF
-              PERFORM WK-CHECK-REQUEST-LIMIT
+              PERFORM WK-CHECK-WALL
               IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
                  EXIT PERFORM
               END-IF
@@ -2602,24 +2611,14 @@
               IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
                  EXIT PERFORM
               END-IF
-              MOVE 0 TO WK-BUSY-REPLY WK-BUSY-RETRY
-              IF WK-STATUS-NAMELEN = 6 AND
-                 WK-STATUS-NAME(1:6) = "failed" AND
-                 WK-AGAIN-PRESENT = 1 AND
-                 WK-BILL-STATUSLEN = 13 AND
-                 WK-BILL-STATUS(1:13) = "verified_zero"
-                 MOVE 1 TO WK-BUSY-REPLY
-                 PERFORM WK-HANDLE-BUSY
-              END-IF
-              IF WK-BUSY-REPLY = 0
-                 MOVE 0 TO WK-BUSY-COUNT
-              END-IF
-              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
-                 EXIT PERFORM
-              END-IF
               IF WK-BUSY-RETRY = 1
-                 CONTINUE
+                 PERFORM WK-SLEEP-RETRY
+                 IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                    EXIT PERFORM
+                 END-IF
+                 ADD 1 TO WK-BUSY-COUNT
               ELSE
+                 MOVE 0 TO WK-BUSY-COUNT
                  IF WK-STATUS-NAMELEN NOT = 9
                     MOVE 1 TO WK-LOOP-DONE
                     EXIT PERFORM
@@ -2636,65 +2635,129 @@
                  IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
                     EXIT PERFORM
                  END-IF
-                 IF WK-ANSWER-NOW = 1
-                    PERFORM WK-APPEND-ANSWER-NOW-LIMIT
+                 PERFORM WK-AFTER-ANSWER-NOW
+                 IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                    EXIT PERFORM
                  END-IF
               END-IF
            END-PERFORM
            EXIT.
 
-       WK-HANDLE-BUSY.
-           MOVE 0 TO WK-BUSY-DELAY-S
-           IF WK-BUSY-COUNT >= 3
-              MOVE 1 TO WK-LOOP-DONE
+       WK-AUTHORIZE-BUSY.
+           MOVE 0 TO WK-BUSY-RETRY WK-BUSY-DELAY-S
+           MOVE 0 TO WK-BUSY-ALLOWED WK-BUSY-ASKED
+           IF WK-AGAIN-PRESENT NOT = 1
               EXIT PARAGRAPH
            END-IF
-           EVALUATE WK-BUSY-COUNT
-              WHEN 0
-                 MOVE 2 TO WK-BUSY-DELAY-S
-              WHEN 1
-                 MOVE 5 TO WK-BUSY-DELAY-S
-              WHEN OTHER
-                 MOVE 15 TO WK-BUSY-DELAY-S
-           END-EVALUATE
-           IF WK-AGAIN-VAL > 0
-              MOVE WK-AGAIN-VAL TO WK-BUSY-DELAY-S
+           MOVE WK-AGAIN-VAL TO WK-BUSY-ASKED
+           IF WK-STATUS-NAMELEN = 6 AND
+              WK-STATUS-NAME(1:6) = "failed"
+              IF WK-BILL-STATUSLEN = 13 AND
+                 WK-BILL-STATUS(1:13) = "verified_zero"
+                 IF WK-BUSY-COUNT < 3
+                    MOVE 1 TO WK-BUSY-ALLOWED
+                 END-IF
+              END-IF
            END-IF
-           IF WK-BUSY-DELAY-S > 60
-              MOVE 1 TO WK-LOOP-DONE
-              EXIT PARAGRAPH
+           IF WK-STATUS-NAMELEN = 7 AND
+              WK-STATUS-NAME(1:7) = "refused"
+              IF WK-BILL-STATUSLEN = 13 AND
+                 WK-BILL-STATUS(1:13) = "verified_zero"
+                 IF WK-BUSY-COUNT < 3
+                    MOVE 1 TO WK-BUSY-ALLOWED
+                 END-IF
+              END-IF
            END-IF
-           IF WK-REQUESTS-USED >= WK-MAX-REQUESTS
-              MOVE 1 TO WK-LOOP-DONE
-              EXIT PARAGRAPH
+           IF WK-BUSY-ALLOWED = 1
+              EVALUATE WK-BUSY-COUNT
+                 WHEN 0
+                    MOVE 2 TO WK-BUSY-DELAY-S
+                 WHEN 1
+                    MOVE 5 TO WK-BUSY-DELAY-S
+                 WHEN OTHER
+                    MOVE 15 TO WK-BUSY-DELAY-S
+              END-EVALUATE
+              IF WK-BUSY-ASKED > 0
+                 MOVE WK-BUSY-ASKED TO WK-BUSY-DELAY-S
+              END-IF
+              IF WK-BUSY-DELAY-S > 60
+                 MOVE 0 TO WK-BUSY-ALLOWED
+              END-IF
            END-IF
-           CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
-           COMPUTE WK-ELAPSED-MS = WK-NOW-MS - WK-START-MS
-           IF WK-ELAPSED-MS < 0
-              MOVE 0 TO WK-ELAPSED-MS
+           IF WK-BUSY-ALLOWED = 1
+              COMPUTE WK-NUM-VAL = WK-REQUESTS-USED + 1
+              IF WK-NUM-VAL >= WK-MAX-REQUESTS
+                 MOVE 0 TO WK-BUSY-ALLOWED
+              END-IF
            END-IF
-           COMPUTE WK-REMAIN-MS = WK-WALL-LIMIT-MS - WK-ELAPSED-MS
-           COMPUTE WK-BUSY-TIMEOUT-S = WK-TIMEOUT / 1000
-           IF WK-BUSY-TIMEOUT-S > 30
-              MOVE 30 TO WK-BUSY-TIMEOUT-S
+           IF WK-BUSY-ALLOWED = 1
+              CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
+              COMPUTE WK-ELAPSED-MS = WK-NOW-MS - WK-START-MS
+              IF WK-ELAPSED-MS < 0
+                 MOVE 0 TO WK-ELAPSED-MS
+              END-IF
+              COMPUTE WK-REMAIN-MS =
+                 WK-WALL-LIMIT-MS - WK-ELAPSED-MS
+              COMPUTE WK-BUSY-TIMEOUT-S = WK-TIMEOUT / 1000
+              IF WK-BUSY-TIMEOUT-S > 30
+                 MOVE 30 TO WK-BUSY-TIMEOUT-S
+              END-IF
+              IF WK-BUSY-TIMEOUT-S < 0
+                 MOVE 0 TO WK-BUSY-TIMEOUT-S
+              END-IF
+              COMPUTE WK-BUSY-REQUIRED-MS =
+                 WK-BUSY-DELAY-S * 1000 +
+                 WK-BUSY-TIMEOUT-S * 1000
+              IF WK-BUSY-REQUIRED-MS > WK-REMAIN-MS
+                 MOVE 0 TO WK-BUSY-ALLOWED
+              END-IF
            END-IF
-           IF WK-BUSY-TIMEOUT-S < 0
-              MOVE 0 TO WK-BUSY-TIMEOUT-S
-           END-IF
-           COMPUTE WK-BUSY-REQUIRED-MS =
-              WK-BUSY-DELAY-S * 1000 + WK-BUSY-TIMEOUT-S * 1000
-           IF WK-BUSY-REQUIRED-MS > WK-REMAIN-MS
-              MOVE 1 TO WK-LOOP-DONE
-              EXIT PARAGRAPH
-           END-IF
-           PERFORM WK-SLEEP-RETRY
-           IF WK-LOOP-DONE = 0 AND WK-FAIL = 0
-              ADD 1 TO WK-BUSY-COUNT
+           IF WK-BUSY-ALLOWED = 1
               MOVE 1 TO WK-BUSY-RETRY
+              MOVE WK-BUSY-DELAY-S TO WK-AGAIN-VAL
+              EXIT PARAGRAPH
+           END-IF
+      * Retry is not allowed: clear again_in before the receipt.
+           MOVE 0 TO WK-AGAIN-PRESENT WK-AGAIN-VAL
+           IF WK-BUSY-ASKED > 60
+              PERFORM WK-APPEND-RETRY-ERROR
            END-IF
            EXIT.
 
+       WK-APPEND-RETRY-ERROR.
+           MOVE WK-BUSY-ASKED TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           IF WK-ERROR-PRESENT = 1 AND WK-ERRORLEN > 0
+              IF WK-ERRORLEN > 3900
+                 MOVE 3900 TO WK-ERRORLEN
+              END-IF
+              MOVE WK-ERRORLEN TO WK-STRPTR
+              ADD 1 TO WK-STRPTR
+              MOVE ";" TO WK-ERROR(WK-STRPTR:1)
+              ADD 1 TO WK-STRPTR
+              MOVE SPACE TO WK-ERROR(WK-STRPTR:1)
+              ADD 1 TO WK-STRPTR
+           ELSE
+              MOVE SPACES TO WK-ERROR
+              MOVE 0 TO WK-ERRORLEN
+              MOVE 1 TO WK-STRPTR
+           END-IF
+           STRING "the provider requested a retry after "
+             DELIMITED BY SIZE
+             INTO WK-ERROR WITH POINTER WK-STRPTR
+           END-STRING
+           STRING WK-FMT-X2(1:WK-NUMLEN) DELIMITED BY SIZE
+             INTO WK-ERROR WITH POINTER WK-STRPTR
+           END-STRING
+           STRING " seconds" DELIMITED BY SIZE
+             INTO WK-ERROR WITH POINTER WK-STRPTR
+           END-STRING
+           COMPUTE WK-ERRORLEN = WK-STRPTR - 1
+           MOVE 1 TO WK-ERROR-PRESENT
+           EXIT.
+
        WK-SLEEP-RETRY.
+           CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
            COMPUTE WK-BUSY-END-MS =
               WK-NOW-MS + WK-BUSY-DELAY-S * 1000
            PERFORM UNTIL WK-LOOP-DONE = 1 OR WK-FAIL = 1
@@ -2723,7 +2786,7 @@
            EXIT.
 
        WK-COMPUTE-ANSWER-NOW.
-           MOVE 0 TO WK-ANSWER-NOW
+           MOVE 0 TO WK-ANSWER-NOW WK-AN-REQUEST WK-AN-TIME
            IF WK-WITH-TOOLS NOT = 1
               EXIT PARAGRAPH
            END-IF
@@ -2743,11 +2806,42 @@
            END-IF
            COMPUTE WK-NUM-VAL = WK-REQUESTS-USED + 1 + WK-SPARE
            IF WK-NUM-VAL >= WK-MAX-REQUESTS
-              MOVE 1 TO WK-ANSWER-NOW
-              EXIT PARAGRAPH
+              MOVE 1 TO WK-AN-REQUEST
            END-IF
            IF WK-REMAIN-MS <= WK-RESERVE-MS
+              MOVE 1 TO WK-AN-TIME
+           END-IF
+           IF WK-AN-REQUEST = 1 OR WK-AN-TIME = 1
               MOVE 1 TO WK-ANSWER-NOW
+           END-IF
+           EXIT.
+
+       WK-AFTER-ANSWER-NOW.
+           IF WK-ANSWER-NOW NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-AN-LATE
+           CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
+           COMPUTE WK-ELAPSED-MS = WK-NOW-MS - WK-START-MS
+           IF WK-ELAPSED-MS < 0
+              MOVE 0 TO WK-ELAPSED-MS
+           END-IF
+           COMPUTE WK-REMAIN-MS = WK-WALL-LIMIT-MS - WK-ELAPSED-MS
+           COMPUTE WK-RESERVE-MS = WK-WALL-LIMIT-MS / 5
+           IF WK-RESERVE-MS > 180000
+              MOVE 180000 TO WK-RESERVE-MS
+           END-IF
+           COMPUTE WK-NUM-VAL = WK-RESERVE-MS / 2
+           IF WK-REMAIN-MS < WK-NUM-VAL
+              MOVE 1 TO WK-AN-LATE
+           END-IF
+           IF (WK-IGNORED-INST = 1 OR WK-AN-LATE = 1) AND
+              WK-REQUESTS-USED < WK-MAX-REQUESTS
+              PERFORM WK-APPEND-ANSWER-NOW-LIMIT
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-ANSWER-NOW = 1
+              MOVE 1 TO WK-IGNORED-INST
            END-IF
            EXIT.
 
@@ -2785,6 +2879,14 @@
            EXIT.
 
        WK-CHECK-CANCEL.
+           IF WK-JOB-PID > 1
+              MOVE 0 TO WK-KQ-GOT
+              CALL "sp_lead_lost" USING WK-KQ-GOT RETURNING WK-RC
+              IF WK-KQ-GOT = 1
+                 PERFORM WK-CHECK-LEAD
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
            MOVE 0 TO WK-CANCEL-VAL
            CALL "sp_cancel_requested" USING WK-CANCEL-VAL
            IF WK-CANCEL-VAL = 1
@@ -2886,6 +2988,8 @@
            EXIT.
 
        WK-MODEL-REQUEST.
+           MOVE 0 TO WK-BUSY-RETRY WK-BUSY-DELAY-S WK-BUSY-ALLOWED
+           MOVE 0 TO WK-BUSY-ASKED
            PERFORM WK-COMPUTE-ANSWER-NOW
            MOVE 0 TO WK-LAST-PRESENT WK-LASTLEN
            IF WK-ANSWER-NOW = 1
@@ -2961,6 +3065,10 @@
               MOVE 0 TO WK-DURATION
            END-IF
            PERFORM WK-PARSE-REPLY
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-AUTHORIZE-BUSY
            IF WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
@@ -3040,6 +3148,10 @@
               PERFORM WK-APPEND-LIT
            ELSE
               MOVE ',"stream":false' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           IF WK-IGNORED-INST = 1
+              MOVE ',"tool_choice":"none"' TO WK-CHUNK
               PERFORM WK-APPEND-LIT
            END-IF
            IF WK-WITH-TOOLS = 1
@@ -3194,6 +3306,10 @@
                     MOVE ',"stream":false' TO WK-CHUNK
                     PERFORM WK-APPEND-LIT
               END-EVALUATE
+           END-IF
+           IF WK-IGNORED-INST = 1
+              MOVE ',"tool_choice":"none"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
            END-IF
            MOVE '},"messages":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT

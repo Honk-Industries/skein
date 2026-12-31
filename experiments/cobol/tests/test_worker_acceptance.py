@@ -65,6 +65,28 @@ TOOL_REFUSED_ANSWER_NOW = (
     "no further tool calls are allowed"
 )
 
+# Test wrapper: starts the COBOL worker as its own child, passing its own PID
+# as the job's lead pid, then sleeps until the test kills it.
+PARENT_WRAPPER = r"""
+import json, os, subprocess, sys, time
+worker, job_path, ready_path, out_path, err_path = sys.argv[1:6]
+with open(job_path) as f:
+    job = json.load(f)
+job["pid"] = os.getpid()
+payload = json.dumps(job).encode()
+out = open(out_path, "wb")
+err = open(err_path, "wb")
+p = subprocess.Popen(
+    [worker], stdin=subprocess.PIPE, stdout=out, stderr=err
+)
+p.stdin.write(payload)
+p.stdin.close()
+with open(ready_path, "w") as f:
+    f.write(str(p.pid))
+    f.flush()
+time.sleep(120)
+"""
+
 
 def build():
     BUILD.mkdir(exist_ok=True)
@@ -86,6 +108,8 @@ def build():
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
     )
+    # SP_TEST_CONNECT is test-only: it maps SP_TEST_LOOPBACK_HOST to the
+    # loopback mock. The production build (build.sh) does not define it.
     subprocess.run(
         [
             "cobc",
@@ -93,7 +117,7 @@ def build():
             "-fixed",
             "-Wcolumn-overflow",
             "-A",
-            "-Wno-deprecated-declarations",
+            "-Wno-deprecated-declarations -DSP_TEST_CONNECT",
             "-Q",
             "-framework Security -framework CoreFoundation",
             "-o",
@@ -485,28 +509,36 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         ).stdout
         return json.loads(out)
 
-    def run_lead(self, lead, jobs, maxc=1, timeout=30):
+    def run_lead(self, lead, jobs, maxc=1, timeout=30, env=None):
         cfg = {"max_concurrency": maxc, "worker": str(WORKER), "jobs": jobs}
         path = lead / "config.json"
         path.write_text(json.dumps(cfg))
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
         out = subprocess.run(
             [str(ORCH), str(path)],
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=run_env,
         )
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 
-    def start_lead(self, lead, jobs, maxc=1):
+    def start_lead(self, lead, jobs, maxc=1, env=None):
         cfg = {"max_concurrency": maxc, "worker": str(WORKER), "jobs": jobs}
         path = lead / "config.json"
         path.write_text(json.dumps(cfg))
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
         proc = subprocess.Popen(
             [str(ORCH), str(path)],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=run_env,
         )
 
         def cleanup():
@@ -522,13 +554,17 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.addCleanup(cleanup)
         return proc
 
-    def start_worker(self, job_obj):
+    def start_worker(self, job_obj, env=None):
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
         proc = subprocess.Popen(
             [str(WORKER)],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
+            env=run_env,
         )
         proc.stdin.write(json.dumps(job_obj))
         proc.stdin.close()
@@ -546,14 +582,75 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.addCleanup(cleanup)
         return proc
 
-    def run_worker(self, job_obj):
+    def run_worker(self, job_obj, env=None):
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
         return subprocess.run(
             [str(WORKER)],
             input=json.dumps(job_obj),
             capture_output=True,
             text=True,
             timeout=15,
+            env=run_env,
         )
+
+    def start_worker_with_parent(self, lead, job_obj):
+        job_path = lead / "job.json"
+        job_path.write_text(json.dumps(job_obj))
+        ready = lead / "worker.pid"
+        out_path = lead / "worker.out"
+        err_path = lead / "worker.err"
+        proc = subprocess.Popen(
+            [
+                "python3",
+                "-c",
+                PARENT_WRAPPER,
+                str(WORKER),
+                str(job_path),
+                str(ready),
+                str(out_path),
+                str(err_path),
+            ],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+
+        def cleanup():
+            if proc.poll() is None:
+                proc.kill()
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            if ready.exists():
+                try:
+                    pid = int(ready.read_text().strip())
+                    os.kill(pid, signal.SIGKILL)
+                except (ValueError, ProcessLookupError, PermissionError):
+                    pass
+
+        self.addCleanup(cleanup)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if ready.exists() and ready.read_text().strip():
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        self.assertTrue(ready.exists(), "parent wrapper did not signal ready")
+        worker_pid = int(ready.read_text().strip())
+        return proc, worker_pid, out_path, err_path
+
+    def wait_pid_gone(self, pid, timeout=2.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                return
+            time.sleep(0.02)
+        self.fail(f"process {pid} still running")
 
     def wait_for_journal(self, dir_path, predicate, timeout=5.0):
         deadline = time.monotonic() + timeout
@@ -3940,7 +4037,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
 
     # ---- 8. worker lifecycle: lead death, busy retry, answer_now ----
 
-    def test_lead_death_stops_worker_after_model_response(self):
+    def test_lead_death_stops_worker_during_model_response(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
         config = lead / "config"
@@ -3952,16 +4049,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "view": self.view([work], [work], timeout_seconds=5),
             },
         )
-        task = "lead dies during model request"
-        marker = "skeinlead-" + uuid.uuid4().hex
-        dummy = subprocess.Popen(["sh", "-c", f"sleep 10 # {marker}"])
-
-        def stop_dummy():
-            if dummy.poll() is None:
-                dummy.kill()
-            dummy.wait(timeout=5)
-
-        self.addCleanup(stop_dummy)
+        task = "lead dies during delayed model response"
         arrived = threading.Event()
         self.addCleanup(arrived.set)
         Handler.reset(
@@ -3970,7 +4058,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     final(
                         "late answer from dead lead",
                         cost="0.000001",
-                        delay=1.0,
+                        delay=5.0,
                         on_request=lambda request, body: arrived.set(),
                     )
                 ]
@@ -3984,10 +4072,11 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             role="look",
             lead_role="look",
             config_dir=config,
-            timeout_ms=5000,
-            pid=dummy.pid,
+            timeout_ms=10000,
         )
-        proc = self.start_worker(job_obj)
+        wrapper, worker_pid, out_path, err_path = (
+            self.start_worker_with_parent(lead, job_obj)
+        )
         self.assertTrue(arrived.wait(5.0), "mock did not receive request")
         thread_dir = lead / "helpers" / "one"
         self.wait_for_journal(
@@ -3996,15 +4085,13 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             timeout=5.0,
         )
         began = time.monotonic()
-        dummy.kill()
-        dummy.wait(timeout=5)
-        out, err = proc.communicate(timeout=5)
+        wrapper.kill()
+        wrapper.wait(timeout=5)
+        self.wait_pid_gone(worker_pid, timeout=2.0)
         elapsed = time.monotonic() - began
-        self.assertLess(elapsed, 3.0, "worker did not stop promptly")
-        self.assertEqual(proc.returncode, 0, err)
-        self.assertEqual(json.loads(out), {"ok": True})
-        self.assertEqual(err, "")
-        self.assertNotIn(marker, self.ps_text())
+        self.assertLess(elapsed, 2.0, "worker did not stop promptly")
+        self.assertEqual(json.loads(out_path.read_text()), {"ok": True})
+        self.assertEqual(err_path.read_text(), "")
         self.assertEqual(len(Handler.seen_for(task)), 1)
 
         r = self.rust_read(thread_dir)
@@ -4013,6 +4100,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(
             [record["kind"] for record in r["records"]],
             ["open", "terms", "say", "intent", "receipt", "end"],
+        )
+        outcome = r["records"][4]["outcome"]
+        self.assertNotEqual(outcome["status"], "completed", outcome)
+        self.assertEqual(outcome["text"], "")
+        self.assertEqual(
+            outcome["error"], "its lead is no longer running"
         )
         self.assertEqual(
             r["ending"],
@@ -4027,7 +4120,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(end["detail"], "its lead is no longer running")
         self.assert_request_checks(thread_dir, 1)
 
-    def test_lead_death_dead_pid_fails_before_journal(self):
+    def test_lead_death_stops_active_tool(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
         config = lead / "config"
@@ -4039,34 +4132,138 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "view": self.view([work], [work], timeout_seconds=5),
             },
         )
-        dead = subprocess.Popen(["sh", "-c", "exit 0"])
-        dead.wait(timeout=5)
-        Handler.reset({})
-        result = self.run_lead(
+        task = "lead dies during tool execution"
+        marker = "skeinlead-tool-" + uuid.uuid4().hex
+        command = f"sleep 5 && printf x > marker.txt # {marker}"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_tool", command)],
+                        cost="0.000001",
+                    )
+                ]
+            }
+        )
+        job_obj = job(
             lead,
+            "one",
+            task,
+            self.route(),
+            role="look",
+            lead_role="look",
+            config_dir=config,
+            timeout_ms=5000,
+        )
+        wrapper, worker_pid, out_path, err_path = (
+            self.start_worker_with_parent(lead, job_obj)
+        )
+        thread_dir = lead / "helpers" / "one"
+        self.wait_for_journal(
+            thread_dir,
+            lambda r: self.has_intent(r, "tool"),
+            timeout=5.0,
+        )
+        self.wait_for_process([marker], present=True, timeout=3.0)
+        began = time.monotonic()
+        wrapper.kill()
+        wrapper.wait(timeout=5)
+        self.wait_pid_gone(worker_pid, timeout=2.0)
+        elapsed = time.monotonic() - began
+        self.assertLess(elapsed, 2.0, "worker did not stop promptly")
+        self.wait_for_process(
+            [marker, "sleep 5"], present=False, timeout=2.0
+        )
+        self.assertFalse((work / "marker.txt").exists())
+        self.assertEqual(json.loads(out_path.read_text()), {"ok": True})
+        self.assertEqual(err_path.read_text(), "")
+
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
             [
-                job(
-                    lead,
-                    "one",
-                    "must not run with a dead lead",
-                    self.route(),
-                    role="look",
-                    lead_role="look",
-                    config_dir=config,
-                    pid=dead.pid,
-                )
+                "open",
+                "terms",
+                "say",
+                "intent",
+                "receipt",
+                "intent",
+                "receipt",
+                "end",
             ],
         )
-        self.assertFalse(result["ran"], result)
-        sub = self.subagent(result, "one")
-        self.assertEqual(sub["state"], "not sent", sub)
-        self.assertIn(
-            "the lead of this subagent is no longer running", sub["why"]
+        tool_receipt = r["records"][6]["outcome"]
+        self.assertTrue(tool_receipt["ran"], tool_receipt)
+        self.assertEqual(
+            tool_receipt["error"], "stopped_by_owner: you stopped it"
         )
-        self.assertFalse(
-            (lead / "helpers" / "one" / "journal.hlog").exists()
+        self.assertEqual(
+            r["ending"],
+            {
+                "state": "stopped",
+                "why": "its lead is no longer running",
+                "by_user": False,
+            },
         )
-        self.assertEqual(Handler.seen, [])
+        end = r["records"][-1]
+        self.assertEqual(end["why"], "stopped")
+        self.assertEqual(end["detail"], "its lead is no longer running")
+        self.assert_request_checks(thread_dir, 1)
+
+    def test_lead_death_dead_or_nonparent_pid_fails_before_journal(self):
+        dead = subprocess.Popen(["sh", "-c", "exit 0"])
+        dead.wait(timeout=5)
+        marker = "skeinlead-other-" + uuid.uuid4().hex
+        other = subprocess.Popen(["sh", "-c", f"sleep 10 # {marker}"])
+
+        def stop_other():
+            if other.poll() is None:
+                other.kill()
+            other.wait(timeout=5)
+
+        self.addCleanup(stop_other)
+        for label, pid in (("dead", dead.pid), ("nonparent", other.pid)):
+            with self.subTest(case=label):
+                lead, dirs = self.new_lead(("work",))
+                work = dirs["work"]
+                config = lead / "config"
+                self.write_role(
+                    config,
+                    "look",
+                    {
+                        "routes": ["mock"],
+                        "view": self.view([work], [work], timeout_seconds=5),
+                    },
+                )
+                Handler.reset({})
+                result = self.run_lead(
+                    lead,
+                    [
+                        job(
+                            lead,
+                            "one",
+                            "must not run without its lead parent",
+                            self.route(),
+                            role="look",
+                            lead_role="look",
+                            config_dir=config,
+                            pid=pid,
+                        )
+                    ],
+                )
+                self.assertFalse(result["ran"], result)
+                sub = self.subagent(result, "one")
+                self.assertEqual(sub["state"], "not sent", sub)
+                self.assertIn(
+                    "the lead of this subagent is no longer running",
+                    sub["why"],
+                )
+                self.assertFalse(
+                    (lead / "helpers" / "one" / "journal.hlog").exists()
+                )
+                self.assertEqual(Handler.seen, [])
 
     def test_busy_retry_after_retries_then_finishes(self):
         lead, dirs = self.new_lead(("work",))
@@ -4081,10 +4278,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             },
         )
         task = "busy retry then answer"
+        route = self.route()
+        route["base_url"] = f"http://openrouter.ai:{self.port}/v1"
         Handler.reset(
             {
                 task: [
-                    busy(retry_after=1),
+                    busy(status=503, retry_after=1),
                     final("answer after retry", cost="0.000001"),
                 ]
             }
@@ -4097,7 +4296,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     lead,
                     "one",
                     task,
-                    self.route(),
+                    route,
                     role="look",
                     lead_role="look",
                     config_dir=config,
@@ -4105,6 +4304,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     seconds=60,
                 )
             ],
+            env={"SP_TEST_LOOPBACK_HOST": "openrouter.ai"},
         )
         elapsed = time.monotonic() - began
         self.assertGreaterEqual(elapsed, 0.8)
@@ -4147,12 +4347,314 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(len(model_receipts), 2)
         first, second = model_receipts
         self.assertEqual(first["status"], "failed")
-        self.assertEqual(first["http_status"], 429)
+        self.assertEqual(first["http_status"], 503)
         self.assertEqual(first["again_in"], 1)
-        self.assertEqual(first["billing"]["status"], "verified_zero")
+        self.assertEqual(
+            first["billing"],
+            {
+                "status": "verified_zero",
+                "reason": "openrouter_charges_no_refusal: HTTP 503",
+            },
+        )
         self.assertIsNone(first["error"])
         self.assertEqual(second["status"], "completed")
         self.assertEqual(second["text"], "answer after retry")
+        self.assert_bodies_match(thread_dir, [task])
+
+    def test_local_and_metered_busy_not_retried(self):
+        for billing in ("local", "metered"):
+            for status in (429, 503):
+                with self.subTest(billing=billing, status=status):
+                    lead, dirs = self.new_lead(("work",))
+                    work = dirs["work"]
+                    config = lead / "config"
+                    self.write_role(
+                        config,
+                        "look",
+                        {
+                            "routes": ["mock"],
+                            "view": self.view(
+                                [work], [work], timeout_seconds=5
+                            ),
+                        },
+                    )
+                    task = f"busy {billing} {status}"
+                    Handler.reset(
+                        {
+                            task: [
+                                busy(status=status, retry_after=1),
+                            ]
+                        }
+                    )
+                    result = self.run_lead(
+                        lead,
+                        [
+                            job(
+                                lead,
+                                "one",
+                                task,
+                                self.route(billing=billing),
+                                role="look",
+                                lead_role="look",
+                                config_dir=config,
+                                requests=5,
+                                seconds=60,
+                            )
+                        ],
+                    )
+                    sub = self.subagent(result, "one")
+                    self.assertEqual(sub["state"], "failed", sub)
+                    self.assertEqual(sub["requests"], 1, sub)
+                    self.assertEqual(len(Handler.seen_for(task)), 1)
+                    thread_dir = lead / "helpers" / "one"
+                    r = self.rust_read(thread_dir)
+                    self.assertTrue(r["ok"], r)
+                    self.assertEqual(r["tail"], {"kind": "clean"})
+                    self.assertEqual(r["ending"]["state"], "failed")
+                    receipt = r["records"][4]["outcome"]
+                    self.assertEqual(receipt["status"], "failed")
+                    self.assertEqual(receipt["http_status"], status)
+                    self.assertEqual(
+                        receipt["billing"],
+                        {
+                            "status": "unknown",
+                            "reason": f"http_error_{status}",
+                        },
+                    )
+                    self.assertNotIn("again_in", receipt)
+                    self.assertIsNone(receipt["error"])
+
+    def test_busy_retry_header_policy_not_retried(self):
+        cases = [
+            {"retry_after": "soon"},
+            {"retry_after": "Wed, 21 Oct 2015 07:28:00 GMT"},
+            {
+                "retry_after": 1,
+                "headers": {"X-Should-Retry": "false"},
+            },
+            {
+                "retry_after": 1,
+                "headers": {"x-should-retry": "FALSE"},
+            },
+        ]
+        for spec in cases:
+            with self.subTest(spec=spec):
+                lead, dirs = self.new_lead(("work",))
+                work = dirs["work"]
+                config = lead / "config"
+                self.write_role(
+                    config,
+                    "look",
+                    {
+                        "routes": ["mock"],
+                        "view": self.view(
+                            [work], [work], timeout_seconds=5
+                        ),
+                    },
+                )
+                task = "busy header policy"
+                route = self.route()
+                route["base_url"] = (
+                    f"http://openrouter.ai:{self.port}/v1"
+                )
+                Handler.reset(
+                    {
+                        task: [
+                            busy(status=503, **spec),
+                        ]
+                    }
+                )
+                result = self.run_lead(
+                    lead,
+                    [
+                        job(
+                            lead,
+                            "one",
+                            task,
+                            route,
+                            role="look",
+                            lead_role="look",
+                            config_dir=config,
+                            requests=5,
+                            seconds=60,
+                        )
+                    ],
+                    env={"SP_TEST_LOOPBACK_HOST": "openrouter.ai"},
+                )
+                sub = self.subagent(result, "one")
+                self.assertEqual(sub["state"], "failed", sub)
+                self.assertEqual(sub["requests"], 1, sub)
+                self.assertEqual(len(Handler.seen_for(task)), 1)
+                thread_dir = lead / "helpers" / "one"
+                r = self.rust_read(thread_dir)
+                self.assertTrue(r["ok"], r)
+                self.assertEqual(r["tail"], {"kind": "clean"})
+                self.assertEqual(r["ending"]["state"], "failed")
+                receipt = r["records"][4]["outcome"]
+                self.assertEqual(receipt["status"], "failed")
+                self.assertEqual(receipt["http_status"], 503)
+                self.assertEqual(
+                    receipt["billing"],
+                    {
+                        "status": "verified_zero",
+                        "reason": (
+                            "openrouter_charges_no_refusal: HTTP 503"
+                        ),
+                    },
+                )
+                self.assertNotIn("again_in", receipt)
+                self.assertIsNone(receipt["error"])
+
+    def test_busy_retry_after_61_clears_again_in_with_error(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "busy retry after sixty one"
+        route = self.route()
+        route["base_url"] = f"http://openrouter.ai:{self.port}/v1"
+        Handler.reset(
+            {task: [busy(status=503, retry_after=61)]}
+        )
+        began = time.monotonic()
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=5,
+                    seconds=120,
+                )
+            ],
+            env={"SP_TEST_LOOPBACK_HOST": "openrouter.ai"},
+        )
+        self.assertLess(time.monotonic() - began, 2.0)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "failed", sub)
+        self.assertEqual(sub["requests"], 1, sub)
+        self.assertEqual(len(Handler.seen_for(task)), 1)
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(r["ending"]["state"], "failed")
+        receipt = r["records"][4]["outcome"]
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(receipt["http_status"], 503)
+        self.assertEqual(
+            receipt["billing"],
+            {
+                "status": "verified_zero",
+                "reason": "openrouter_charges_no_refusal: HTTP 503",
+            },
+        )
+        self.assertNotIn("again_in", receipt)
+        self.assertEqual(
+            receipt["error"],
+            "the provider requested a retry after 61 seconds",
+        )
+
+    def test_busy_retry_limit_clears_again_in_on_fourth_receipt(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "four busy replies"
+        route = self.route()
+        route["base_url"] = f"http://openrouter.ai:{self.port}/v1"
+        Handler.reset(
+            {
+                task: [
+                    busy(status=503, retry_after=1),
+                    busy(status=503, retry_after=1),
+                    busy(status=503, retry_after=1),
+                    busy(status=503, retry_after=1),
+                ]
+            }
+        )
+        began = time.monotonic()
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=10,
+                    seconds=60,
+                )
+            ],
+            env={"SP_TEST_LOOPBACK_HOST": "openrouter.ai"},
+        )
+        elapsed = time.monotonic() - began
+        self.assertGreaterEqual(elapsed, 2.5)
+        self.assertLess(elapsed, 10.0)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "failed", sub)
+        self.assertEqual(sub["requests"], 4, sub)
+        self.assertEqual(len(Handler.seen_for(task)), 4)
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(r["ending"]["state"], "failed")
+        receipts = [
+            record["outcome"]
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "model"
+        ]
+        self.assertEqual(len(receipts), 4)
+        for receipt in receipts[:3]:
+            self.assertEqual(receipt["status"], "failed")
+            self.assertEqual(receipt["http_status"], 503)
+            self.assertEqual(receipt["again_in"], 1)
+            self.assertEqual(
+                receipt["billing"],
+                {
+                    "status": "verified_zero",
+                    "reason": (
+                        "openrouter_charges_no_refusal: HTTP 503"
+                    ),
+                },
+            )
+            self.assertIsNone(receipt["error"])
+        final = receipts[3]
+        self.assertEqual(final["status"], "failed")
+        self.assertEqual(final["http_status"], 503)
+        self.assertNotIn("again_in", final)
+        self.assertEqual(
+            final["billing"],
+            {
+                "status": "verified_zero",
+                "reason": "openrouter_charges_no_refusal: HTTP 503",
+            },
+        )
+        self.assertIsNone(final["error"])
         self.assert_bodies_match(thread_dir, [task])
 
     def test_worker_cancellation_during_busy_retry(self):
@@ -4168,19 +4670,23 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             },
         )
         task = "cancel during busy retry"
-        Handler.reset({task: [busy(retry_after=5)]})
+        route = self.route()
+        route["base_url"] = f"http://openrouter.ai:{self.port}/v1"
+        Handler.reset({task: [busy(status=503, retry_after=5)]})
         job_obj = job(
             lead,
             "one",
             task,
-            self.route(),
+            route,
             role="look",
             lead_role="look",
             config_dir=config,
             timeout_ms=3000,
             seconds=60,
         )
-        proc = self.start_worker(job_obj)
+        proc = self.start_worker(
+            job_obj, env={"SP_TEST_LOOPBACK_HOST": "openrouter.ai"}
+        )
         thread_dir = lead / "helpers" / "one"
         self.wait_for_journal(
             thread_dir,
@@ -4409,7 +4915,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(r["ending"]["state"], "stopped")
         self.assert_bodies_match(thread_dir, [task])
 
-    def test_answer_now_tool_refusal_wall_time_limit_detail(self):
+    def test_answer_now_spare_request_with_tool_choice_none(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
         config = lead / "config"
@@ -4421,7 +4927,127 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "view": self.view([work], [work], timeout_seconds=5),
             },
         )
-        task = "answer now wall time detail"
+        task = "answer now spare request"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_1", "true")], cost="0.000001"
+                    ),
+                    tool_response(
+                        [exec_call(
+                            "call_2",
+                            "printf bad > refused.txt",
+                        )],
+                        cost="0.000002",
+                    ),
+                    final("final after spare", cost="0.000003"),
+                ]
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=True,
+                    requests=3,
+                    seconds=60,
+                )
+            ],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 3, result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "final after spare", sub)
+        self.assertEqual(sub["requests"], 3, sub)
+        self.assertEqual(sub["cost"], "$0.000006", sub)
+        self.assertFalse((work / "refused.txt").exists())
+        requests = Handler.seen_for(task)
+        self.assertEqual(len(requests), 3)
+        self.assertIsNone(requests[1]["request"].get("tool_choice"))
+        self.assertEqual(
+            requests[2]["request"].get("tool_choice"), "none"
+        )
+        self.assertIn(
+            ANSWER_NOW, json.dumps(requests[2]["request"]["messages"])
+        )
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        model_intents = [
+            record
+            for record in r["records"]
+            if record["kind"] == "intent"
+            and record["effect"]["effect"] == "model"
+        ]
+        self.assertEqual(len(model_intents), 3)
+        self.assertNotIn("last", model_intents[0]["effect"]["params"])
+        self.assertNotIn(
+            "tool_choice", model_intents[1]["effect"]["params"]
+        )
+        self.assertEqual(
+            model_intents[1]["effect"]["params"]["last"], ANSWER_NOW
+        )
+        params = model_intents[2]["effect"]["params"]
+        self.assertEqual(params["last"], ANSWER_NOW)
+        self.assertEqual(params["tool_choice"], "none")
+        self.assertEqual(
+            list(params.keys()),
+            [
+                "last",
+                "model",
+                "prompt_version",
+                "stream",
+                "tool_choice",
+                "tools",
+            ],
+        )
+        tool_receipts = [
+            record
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tool_receipts), 2)
+        self.assertTrue(tool_receipts[0]["outcome"]["ran"])
+        self.assertFalse(tool_receipts[1]["outcome"]["ran"])
+        self.assertEqual(
+            tool_receipts[1]["outcome"]["error"], TOOL_REFUSED_ANSWER_NOW
+        )
+        self.assertEqual(
+            json.loads(tool_receipts[1]["outcome"]["content"]),
+            {"error": TOOL_REFUSED_ANSWER_NOW},
+        )
+        self.assert_bodies_match(thread_dir, [task])
+
+    def test_answer_now_spare_request_tool_calls_again_request_limit(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "answer now spare ignored"
         Handler.reset(
             {
                 task: [
@@ -4430,6 +5056,9 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     ),
                     tool_response(
                         [exec_call("call_2", "true")], cost="0.000002"
+                    ),
+                    tool_response(
+                        [exec_call("call_3", "true")], cost="0.000003"
                     ),
                 ]
             }
@@ -4452,8 +5081,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         )
         sub = self.subagent(result, "one")
         self.assertEqual(sub["state"], "stopped", sub)
-        self.assertEqual(sub["requests"], 2, sub)
-        self.assertEqual(len(Handler.seen_for(task)), 2)
+        self.assertEqual(sub["requests"], 3, sub)
+        requests = Handler.seen_for(task)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(
+            requests[2]["request"].get("tool_choice"), "none"
+        )
         thread_dir = lead / "helpers" / "one"
         r = self.rust_read(thread_dir)
         self.assertTrue(r["ok"], r)
@@ -4464,18 +5097,107 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             if record["kind"] == "receipt"
             and record["outcome"]["outcome"] == "tool"
         ]
-        self.assertEqual(len(tool_receipts), 2)
+        self.assertEqual(len(tool_receipts), 3)
         self.assertTrue(tool_receipts[0]["outcome"]["ran"])
-        self.assertFalse(tool_receipts[1]["outcome"]["ran"])
-        self.assertEqual(
-            tool_receipts[1]["outcome"]["error"], TOOL_REFUSED_ANSWER_NOW
-        )
+        for receipt in tool_receipts[1:]:
+            self.assertFalse(receipt["outcome"]["ran"])
+            self.assertEqual(
+                receipt["outcome"]["error"], TOOL_REFUSED_ANSWER_NOW
+            )
         end = r["records"][-1]
         self.assertEqual(end["kind"], "end")
         self.assertEqual(end["why"], "limit")
         self.assertEqual(
             end["detail"],
-            "wall_time_exceeded: insufficient time remaining in the 60 "
+            "request_limit_exceeded: the role allows 3 requests for one "
+            "turn (max_requests in its file)",
+        )
+        self.assertEqual(r["ending"]["state"], "stopped")
+        self.assert_bodies_match(thread_dir, [task])
+
+    def test_answer_now_tool_refusal_wall_time_limit_detail(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "answer now wall time detail"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_1", "true")],
+                        cost="0.000001",
+                        delay=4.8,
+                    ),
+                    tool_response(
+                        [exec_call("call_2", "true")], cost="0.000002"
+                    ),
+                    tool_response(
+                        [exec_call("call_3", "true")], cost="0.000003"
+                    ),
+                ]
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=20,
+                    seconds=6,
+                    timeout_ms=6000,
+                )
+            ],
+            timeout=20,
+        )
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "stopped", sub)
+        self.assertEqual(sub["requests"], 3, sub)
+        requests = Handler.seen_for(task)
+        self.assertEqual(len(requests), 3)
+        self.assertEqual(
+            requests[2]["request"].get("tool_choice"), "none"
+        )
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        tool_receipts = [
+            record
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tool_receipts), 3)
+        self.assertFalse(tool_receipts[0]["outcome"]["ran"])
+        self.assertEqual(
+            tool_receipts[0]["outcome"]["error"],
+            "not_run: remaining turn time is reserved for the final answer",
+        )
+        for receipt in tool_receipts[1:]:
+            self.assertFalse(receipt["outcome"]["ran"])
+            self.assertEqual(
+                receipt["outcome"]["error"], TOOL_REFUSED_ANSWER_NOW
+            )
+        end = r["records"][-1]
+        self.assertEqual(end["kind"], "end")
+        self.assertEqual(end["why"], "limit")
+        self.assertEqual(
+            end["detail"],
+            "wall_time_exceeded: insufficient time remaining in the 6 "
             "seconds turn limit (max_wall_seconds) to obtain a final answer",
         )
         self.assertEqual(r["ending"]["state"], "stopped")

@@ -104,6 +104,16 @@
        01 PR-CL-PRESENT PIC S9(4) COMP-5.
        01 PR-RETRY-AFTER PIC S9(18) COMP-5.
        01 PR-RETRY-PRESENT PIC S9(4) COMP-5.
+       01 PR-RETRY-INVALID PIC S9(4) COMP-5.
+       01 PR-SHOULD-RETRY-FALSE PIC S9(4) COMP-5.
+       01 PR-RA-INT PIC S9(18) COMP-5.
+       01 PR-RA-DIGIT-SEEN PIC S9(4) COMP-5.
+       01 PR-RA-DOT PIC S9(4) COMP-5.
+       01 PR-RA-FRAC-NONZERO PIC S9(4) COMP-5.
+       01 PR-RA-DIGIT PIC S9(9) COMP-5.
+       01 PR-TOOL-CHOICE PIC X(256).
+       01 PR-TOOL-CHOICELEN PIC S9(9) COMP-5.
+       01 PR-TOOL-CHOICE-PRESENT PIC S9(4) COMP-5.
        01 PR-RESP-MODEL PIC X(512).
        01 PR-RESP-MODELLEN PIC S9(9) COMP-5.
        01 PR-RESP-PROVIDER PIC X(256).
@@ -322,6 +332,11 @@
            MOVE 0 TO PR-HEX-OK PR-HEX-VAL PR-HEX-ORD
            MOVE 0 TO PR-CHUNKED PR-CL-PRESENT PR-CONTENT-LENGTH
            MOVE 0 TO PR-RETRY-AFTER PR-RETRY-PRESENT
+           MOVE 0 TO PR-RETRY-INVALID PR-SHOULD-RETRY-FALSE
+           MOVE 0 TO PR-RA-INT PR-RA-DIGIT-SEEN PR-RA-DOT
+           MOVE 0 TO PR-RA-FRAC-NONZERO PR-RA-DIGIT
+           MOVE SPACES TO PR-TOOL-CHOICE
+           MOVE 0 TO PR-TOOL-CHOICELEN PR-TOOL-CHOICE-PRESENT
            MOVE 0 TO PR-COST-RAWLEN PR-COST-EXP PR-COST-DOT
            MOVE 0 TO PR-COST-DIGIT-SEEN
            MOVE 0 TO PR-COST-NEG PR-COST-OK PR-COST-DIGIT
@@ -430,6 +445,19 @@
            PERFORM PR-GET-BOOL-KEY
            IF PR-CHILD > 0 AND PR-OK = 1 AND PR-VAL = 1
               MOVE 1 TO PR-STREAM
+           END-IF
+           MOVE "tool_choice" TO PR-KEY MOVE 11 TO PR-KEYLEN
+           PERFORM PR-GET-STR-KEY
+           IF PR-CHILD > 0 AND PR-STRLEN > 0
+              IF PR-STRLEN > 256
+                 MOVE "route tool_choice too long" TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE PR-STR(1:PR-STRLEN)
+                TO PR-TOOL-CHOICE(1:PR-STRLEN)
+              MOVE PR-STRLEN TO PR-TOOL-CHOICELEN
+              MOVE 1 TO PR-TOOL-CHOICE-PRESENT
            END-IF
            MOVE "effort" TO PR-KEY MOVE 6 TO PR-KEYLEN
            PERFORM PR-GET-STR-KEY
@@ -867,6 +895,31 @@
                  EXIT PARAGRAPH
               END-IF
            END-IF
+           IF PR-TOOL-CHOICE-PRESENT = 1
+              MOVE SPACES TO PR-TMP
+              STRING ',"tool_choice":"' DELIMITED BY SIZE
+                INTO PR-TMP
+              END-STRING
+              PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE PR-TOOL-CHOICE(1:PR-TOOL-CHOICELEN)
+                TO PR-ESC-IN(1:PR-TOOL-CHOICELEN)
+              MOVE PR-TOOL-CHOICELEN TO PR-ESC-INLEN
+              PERFORM PR-ESC-APPEND-BODY
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-BODYLEN + 1 > PR-BODYMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
+              STRING '"' DELIMITED BY SIZE
+                INTO PR-BODY(PR-BODYLEN + 1:1)
+              END-STRING
+              ADD 1 TO PR-BODYLEN
+           END-IF
            IF PR-TOOLS-PRESENT = 1
               MOVE SPACES TO PR-TMP
               STRING ',"tools":' DELIMITED BY SIZE INTO PR-TMP
@@ -1077,13 +1130,17 @@
               IF PR-NETERR = 9000
                  MOVE "stopped_by_owner: you stopped it" TO PR-ERR
               ELSE
-                 MOVE PR-NETERR TO PR-FMT-VAL
-                 PERFORM PR-FMT
-                 MOVE SPACES TO PR-ERR
-                 STRING "connection failed: error "
-                   FUNCTION TRIM(PR-FMT-X)
-                   DELIMITED BY SIZE INTO PR-ERR
-                 END-STRING
+                 IF PR-NETERR = 9001
+                    MOVE "its lead is no longer running" TO PR-ERR
+                 ELSE
+                    MOVE PR-NETERR TO PR-FMT-VAL
+                    PERFORM PR-FMT
+                    MOVE SPACES TO PR-ERR
+                    STRING "connection failed: error "
+                      FUNCTION TRIM(PR-FMT-X)
+                      DELIMITED BY SIZE INTO PR-ERR
+                    END-STRING
+                 END-IF
               END-IF
               PERFORM PR-SET-NOT-SENT-REPLY
               EXIT PARAGRAPH
@@ -1095,7 +1152,11 @@
               IF PR-NETERR = 9000
                  MOVE "stopped_by_owner: you stopped it" TO PR-ERR
               ELSE
-                 MOVE "request write failed" TO PR-ERR
+                 IF PR-NETERR = 9001
+                    MOVE "its lead is no longer running" TO PR-ERR
+                 ELSE
+                    MOVE "request write failed" TO PR-ERR
+                 END-IF
               END-IF
               PERFORM PR-SET-NOT-SENT-REPLY
               EXIT PARAGRAPH
@@ -1122,7 +1183,12 @@
                        MOVE "stopped_by_owner: you stopped it"
                          TO PR-ERR
                     ELSE
-                       MOVE "response read failed" TO PR-ERR
+                       IF PR-NETERR = 9001
+                          MOVE "its lead is no longer running"
+                            TO PR-ERR
+                       ELSE
+                          MOVE "response read failed" TO PR-ERR
+                       END-IF
                     END-IF
                     MOVE 1 TO PR-FAIL
                     EXIT PERFORM
@@ -1167,6 +1233,7 @@
            END-IF
            MOVE 0 TO PR-CHUNKED PR-CL-PRESENT PR-CONTENT-LENGTH
            MOVE 0 TO PR-RETRY-PRESENT PR-RETRY-AFTER
+           MOVE 0 TO PR-RETRY-INVALID PR-SHOULD-RETRY-FALSE
            PERFORM PR-PARSE-HEADERS
            IF PR-FAIL = 1
               EXIT PARAGRAPH
@@ -1180,12 +1247,20 @@
               MOVE "busy" TO PR-REPLY-STATUS
               MOVE 4 TO PR-REPLY-STATUSLEN
               MOVE PR-STATUS TO PR-HTTP-STATUS
-              PERFORM PR-SET-BILLING
-              MOVE 1 TO PR-AGAIN-PRESENT
+              PERFORM PR-SET-REFUSED-BILLING
+              MOVE 0 TO PR-AGAIN-PRESENT PR-AGAIN-IN
+              IF PR-SHOULD-RETRY-FALSE = 1
+                 EXIT PARAGRAPH
+              END-IF
               IF PR-RETRY-PRESENT = 1
+                 IF PR-RETRY-INVALID = 1
+                    EXIT PARAGRAPH
+                 END-IF
                  MOVE PR-RETRY-AFTER TO PR-AGAIN-IN
+                 MOVE 1 TO PR-AGAIN-PRESENT
               ELSE
                  MOVE 0 TO PR-AGAIN-IN
+                 MOVE 1 TO PR-AGAIN-PRESENT
               END-IF
               EXIT PARAGRAPH
            END-IF
@@ -1196,7 +1271,7 @@
               MOVE "provider returned an error status" TO PR-ERROR-STR
               MOVE 33 TO PR-ERROR-LEN
               MOVE 1 TO PR-ERROR-PRESENT
-              PERFORM PR-SET-BILLING
+              PERFORM PR-SET-REFUSED-BILLING
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO PR-BODYLEN
@@ -1392,20 +1467,72 @@
               END-PERFORM
               MOVE 1 TO PR-CL-PRESENT
            END-IF
+           IF PR-TMP(1:PR-N) = "x-should-retry"
+              IF PR-STRLEN = 5 AND
+                 FUNCTION LOWER-CASE(PR-STR(1:5)) = "false"
+                 MOVE 1 TO PR-SHOULD-RETRY-FALSE
+              END-IF
+           END-IF
            IF PR-TMP(1:PR-N) = "retry-after"
-              MOVE 0 TO PR-RETRY-AFTER
-              PERFORM VARYING PR-J FROM 1 BY 1 UNTIL PR-J > PR-STRLEN
-                 MOVE PR-STR(PR-J:1) TO PR-CH
-                 MOVE FUNCTION ORD(PR-CH) TO PR-ORD
-                 SUBTRACT 1 FROM PR-ORD
-                 IF PR-ORD < 48 OR PR-ORD > 57
+              MOVE 1 TO PR-RETRY-PRESENT
+              PERFORM PR-PARSE-RETRY-AFTER
+           END-IF
+           EXIT.
+
+       PR-PARSE-RETRY-AFTER.
+           MOVE 0 TO PR-RETRY-AFTER PR-RETRY-INVALID
+           MOVE 0 TO PR-RA-INT PR-RA-DIGIT-SEEN PR-RA-DOT
+           MOVE 0 TO PR-RA-FRAC-NONZERO PR-RA-DIGIT
+           IF PR-STRLEN < 1
+              MOVE 1 TO PR-RETRY-INVALID
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM VARYING PR-J FROM 1 BY 1 UNTIL PR-J > PR-STRLEN
+              MOVE PR-STR(PR-J:1) TO PR-CH
+              MOVE FUNCTION ORD(PR-CH) TO PR-ORD
+              SUBTRACT 1 FROM PR-ORD
+              IF PR-ORD >= 48 AND PR-ORD <= 57
+                 MOVE 1 TO PR-RA-DIGIT-SEEN
+                 COMPUTE PR-RA-DIGIT = PR-ORD - 48
+                 IF PR-RA-DOT = 1
+                    IF PR-RA-DIGIT > 0
+                       MOVE 1 TO PR-RA-FRAC-NONZERO
+                    END-IF
+                 ELSE
+                    IF PR-RA-INT < 31536000
+                       COMPUTE PR-RA-INT =
+                          PR-RA-INT * 10 + PR-RA-DIGIT
+                       IF PR-RA-INT > 31536000
+                          MOVE 31536000 TO PR-RA-INT
+                       END-IF
+                    END-IF
+                 END-IF
+              ELSE
+                 IF PR-ORD = 46
+                    IF PR-RA-DOT = 1
+                       MOVE 1 TO PR-RETRY-INVALID
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE 1 TO PR-RA-DOT
+                 ELSE
+                    MOVE 1 TO PR-RETRY-INVALID
                     EXIT PARAGRAPH
                  END-IF
-                 COMPUTE PR-RETRY-AFTER =
-                    PR-RETRY-AFTER * 10 + PR-ORD - 48
-              END-PERFORM
-              MOVE 1 TO PR-RETRY-PRESENT
+              END-IF
+           END-PERFORM
+           IF PR-RA-DIGIT-SEEN NOT = 1
+              MOVE 1 TO PR-RETRY-INVALID
+              EXIT PARAGRAPH
            END-IF
+           IF PR-RA-FRAC-NONZERO = 1
+              IF PR-RA-INT < 31536000
+                 ADD 1 TO PR-RA-INT
+              END-IF
+           END-IF
+           IF PR-RA-INT < 1
+              MOVE 1 TO PR-RA-INT
+           END-IF
+           MOVE PR-RA-INT TO PR-RETRY-AFTER
            EXIT.
 
        PR-DECODE-CHUNKED.
@@ -2169,6 +2296,45 @@
                  MOVE 1 TO PR-OK
               END-IF
            END-IF
+           EXIT.
+
+       PR-SET-REFUSED-BILLING.
+           MOVE SPACES TO PR-BILL-REASON
+           MOVE 0 TO PR-BILL-REASONLEN
+           MOVE 0 TO PR-OK
+           PERFORM PR-IS-OPENROUTER-HOST
+           MOVE PR-STATUS TO PR-FMT-VAL
+           PERFORM PR-FMT
+           MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
+           MOVE 0 TO PR-N
+           PERFORM VARYING PR-I FROM 1 BY 1 UNTIL PR-I > 18
+              IF PR-FMT-X2(PR-I:1) = SPACE
+                 EXIT PERFORM
+              END-IF
+              ADD 1 TO PR-N
+           END-PERFORM
+           IF PR-OK = 1
+              IF PR-STATUS = 503 OR
+                 (PR-STATUS >= 400 AND PR-STATUS < 500 AND
+                  PR-STATUS NOT = 408 AND PR-STATUS NOT = 429)
+                 MOVE "verified_zero" TO PR-BILL-STATUS
+                 MOVE 13 TO PR-BILL-STATUSLEN
+                 MOVE SPACES TO PR-BILL-REASON
+                 STRING "openrouter_charges_no_refusal: HTTP "
+                   PR-FMT-X2(1:PR-N) DELIMITED BY SIZE
+                   INTO PR-BILL-REASON
+                 END-STRING
+                 PERFORM PR-TRIM-BILL-REASON
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           MOVE "unknown" TO PR-BILL-STATUS
+           MOVE 7 TO PR-BILL-STATUSLEN
+           MOVE SPACES TO PR-BILL-REASON
+           STRING "http_error_" PR-FMT-X2(1:PR-N)
+             DELIMITED BY SIZE INTO PR-BILL-REASON
+           END-STRING
+           PERFORM PR-TRIM-BILL-REASON
            EXIT.
 
        PR-SET-BILLING.

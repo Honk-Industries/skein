@@ -242,12 +242,13 @@ State after `5a5917e`:
   non-retryable busy stops without `End`; context shortening, lead-terms
   intersection, shared batch budgets, non-`exec` tools, and other documented
   gaps remain.
-- Residual limitations are explicit in [limitations.md](limitations.md) and
-  [parity-matrix.md](parity-matrix.md), including synchronous DNS outside the
-  HTTP deadline, synthetic job API/shared budgets, bounded diagnostic
-  captures, no `answer_now`, busy retry, context shortening, `SUB-09`,
-  lead-terms intersection, only `exec`, no MCP/custom/web/search, no full role
-  settings/offers/route loading, and no terminal/CLI parity.
+- Historical residual list as of `394f49f`, before the worker lifecycle
+  milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
+  other items remain documented gaps): synchronous DNS outside the HTTP
+  deadline, synthetic job API/shared budgets, bounded diagnostic captures,
+  context shortening, lead-terms intersection, only `exec`, no
+  MCP/custom/web/search, no full role settings/offers/route loading, and no
+  terminal/CLI parity.
 
 Failed approaches / lessons recorded during this milestone:
 

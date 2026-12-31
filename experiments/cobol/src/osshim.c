@@ -432,6 +432,59 @@ int sp_kq_wait(int *kq, int *timeout_ms, int *got) {
     return 0;
 }
 
+/*
+ * Latched lead-process watcher shared by the worker loop, the HTTP transport
+ * and the sandbox runner. sp_lead_watch_start arms a kqueue NOTE_EXIT watch;
+ * sp_lead_lost reports the latched loss without blocking. The OS delivers the
+ * parent exit asynchronously, so the shim observes it and COBOL decides how
+ * each activity stops.
+ */
+static int g_lead_kq = -1;
+static volatile sig_atomic_t g_lead_lost = 0;
+
+int sp_lead_watch_start(int *pid, int *existed) {
+    *existed = 0;
+    if (g_lead_kq >= 0) {
+        close(g_lead_kq);
+        g_lead_kq = -1;
+    }
+    g_lead_lost = 0;
+    if (*pid <= 1) return 0;
+    int kq = kqueue();
+    if (kq < 0) return errno;
+    fcntl(kq, F_SETFD, FD_CLOEXEC);
+    struct kevent ev;
+    EV_SET(&ev, (uintptr_t)*pid, EVFILT_PROC, EV_ADD | EV_CLEAR, NOTE_EXIT, 0, NULL);
+    if (kevent(kq, &ev, 1, NULL, 0, NULL) != 0) {
+        int e = errno;
+        close(kq);
+        if (e == ESRCH) return 0;
+        return e;
+    }
+    g_lead_kq = kq;
+    *existed = 1;
+    return 0;
+}
+
+int sp_lead_lost(int *lost) {
+    if (g_lead_lost) {
+        *lost = 1;
+        return 0;
+    }
+    *lost = 0;
+    if (g_lead_kq < 0) return 0;
+    struct timespec zero = { 0, 0 };
+    struct kevent ev;
+    int n = kevent(g_lead_kq, NULL, 0, &ev, 1, &zero);
+    if (n > 0) {
+        g_lead_lost = 1;
+        *lost = 1;
+    } else if (n < 0 && errno != EINTR) {
+        return errno;
+    }
+    return 0;
+}
+
 /* ---- files ---- */
 
 int sp_file_exists(const char *path, int *len, int *exists) {

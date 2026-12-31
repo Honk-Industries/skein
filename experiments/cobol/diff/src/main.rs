@@ -1081,7 +1081,10 @@ fn main() {
                 .and_then(|v| v.as_array())
                 .cloned()
                 .unwrap_or_default();
-            let params = skein::provider::Api::Chat.params(&route, &tools);
+            let mut params = skein::provider::Api::Chat.params(&route, &tools);
+            if let Some(choice) = field("tool_choice").as_str() {
+                params["tool_choice"] = json!(choice);
+            }
             let messages = profile
                 .get("messages")
                 .cloned()

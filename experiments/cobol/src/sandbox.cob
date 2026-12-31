@@ -274,6 +274,7 @@
        01 SB-EXITED PIC S9(4) COMP-5.
        01 SB-TIMEDOUT PIC S9(4) COMP-5.
        01 SB-CANCELLED PIC S9(4) COMP-5.
+       01 SB-LEAD-LOST PIC S9(4) COMP-5.
        01 SB-CHILD-DONE PIC S9(4) COMP-5.
        01 SB-WAIT-PID PIC S9(9) COMP-5.
        01 SB-WAIT-OPT PIC S9(9) COMP-5.
@@ -1398,13 +1399,21 @@
            MOVE 0 TO SB-KEPTLEN SB-USED-PRESENT SB-USER-US
            MOVE 0 TO SB-SYSTEM-US SB-MAXRSS SB-RSS-PRESENT
            MOVE 0 TO SB-HEADLEN SB-TAILLEN SB-TOTAL SB-OUT-CLOSED
-           MOVE 0 TO SB-TIMEDOUT SB-CANCELLED SB-CHILD-DONE
+           MOVE 0 TO SB-TIMEDOUT SB-CANCELLED SB-LEAD-LOST
+           MOVE 0 TO SB-CHILD-DONE
            MOVE 0 TO SB-HAVE-USAGE SB-WAIT-RC SB-WAIT-STATUS
            MOVE 0 TO SB-LEFTLEN SB-PROFILELEN SB-ARGVLEN
            MOVE 0 TO SB-ENVLEN
            MOVE 1 TO SB-KEEP-FLAG
            MOVE -1 TO SB-PID SB-OUT-RD SB-OUT-WR SB-IN-RD SB-IN-WR
            MOVE -1 TO SB-WAKE-RD SB-WAKE-WR
+           CALL "sp_lead_lost" USING SB-LEAD-LOST
+           IF SB-LEAD-LOST = 1
+              MOVE 1 TO SB-CANCELLED
+              MOVE 3 TO SB-END-KIND
+              MOVE 0 TO SB-END-VAL
+              EXIT PARAGRAPH
+           END-IF
            PERFORM SB-MAKE-TEMPS
            IF SB-FAIL = 1
               EXIT PARAGRAPH
@@ -1428,6 +1437,10 @@
            END-IF
            PERFORM SB-START-CHILD
            IF SB-FAIL = 1
+              PERFORM SB-CLEANUP-TEMPS
+              EXIT PARAGRAPH
+           END-IF
+           IF SB-CANCELLED = 1 AND SB-PID < 1
               PERFORM SB-CLEANUP-TEMPS
               EXIT PARAGRAPH
            END-IF
@@ -2712,6 +2725,13 @@
            EXIT.
 
        SB-START-CHILD.
+           CALL "sp_lead_lost" USING SB-LEAD-LOST
+           IF SB-LEAD-LOST = 1
+              MOVE 1 TO SB-CANCELLED
+              MOVE 3 TO SB-END-KIND
+              MOVE 0 TO SB-END-VAL
+              EXIT PARAGRAPH
+           END-IF
            CALL "sp_pipe" USING SB-PIPE-OUT RETURNING SB-RC
            IF SB-RC NOT = 0
               MOVE "exec_failed: pipe failed" TO SB-ERR
@@ -2809,14 +2829,19 @@
               IF SB-CANCELLED = 1
                  EXIT PERFORM
               END-IF
+              CALL "sp_lead_lost" USING SB-LEAD-LOST
+              IF SB-LEAD-LOST = 1
+                 MOVE 1 TO SB-CANCELLED
+                 EXIT PERFORM
+              END-IF
               CALL "sp_now_ms" USING SB-NOW
               IF SB-NOW >= SB-DEADLINE
                  MOVE 1 TO SB-TIMEDOUT
                  EXIT PERFORM
               END-IF
               COMPUTE SB-REMAIN = SB-DEADLINE - SB-NOW
-              IF SB-REMAIN > 1000
-                 MOVE 1000 TO SB-POLLMS
+              IF SB-REMAIN > 50
+                 MOVE 50 TO SB-POLLMS
               ELSE
                  MOVE SB-REMAIN TO SB-POLLMS
               END-IF
