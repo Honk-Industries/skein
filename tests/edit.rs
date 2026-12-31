@@ -1240,7 +1240,7 @@ fn cache_directory_outside_git_is_reported_but_not_tracked() {
 #[test]
 fn project_builds_with_the_directories_readable_by_the_role() {
     let (url, _) = serve(vec![
-        runs("sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 | grep 'test result: ok. 1 passed' && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version"),
+        runs("sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version"),
         runs("echo $CARGO_HOME; ls $CARGO_HOME/registry; cat $CARGO_HOME/credentials.toml"),
         says("built"),
     ]);
@@ -1301,12 +1301,23 @@ fn project_builds_with_the_directories_readable_by_the_role() {
         "fn main() {\n    println!(\"old\");\n}\n#[test]\nfn works() {}\n",
     );
     let path = format!("{}:{}:/usr/bin:/bin", tools.display(), cargo_dir.display());
+    let rust_toolchain =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("channel = "))
+                    .map(|value| value.trim().trim_matches('"').to_string())
+            });
     let mut command = home.command(&["ask", "-r", "edit", "-n", "x", "go"]);
     command
         .env("PATH", path)
         .env("CARGO_HOME", home.0.join(".cargo"));
     if let Some(rustup_home) = &rustup_home {
         command.env("RUSTUP_HOME", rustup_home);
+    }
+    if let Some(toolchain) = &rust_toolchain {
+        command.env("RUSTUP_TOOLCHAIN", toolchain);
     }
     let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
