@@ -8,7 +8,9 @@ Imperative sentences in this document are instructions. Only uppercase MUST,
 MUST NOT, SHOULD, SHOULD NOT, and MAY have the meanings defined in BCP 14.
 Examples and the [Sources](#sources) section add no requirements.
 
-Read AGENTS.md completely. Use bounded reads that cannot truncate its contents.
+Read AGENTS.md completely. Use bounded reads with explicit offsets and limits,
+continue until the entire file has been read, and verify that no portion was
+omitted.
 
 Skein is a personal Unix application. Assume one user, one machine, and a
 functioning operating system.
@@ -70,27 +72,32 @@ document.
    session's uncommitted changes without the owner's approval.
 3. Follow [Verification](#verification) to run the checks for each affected
    area, and commit the work to the branch of the task. If a check that requires
-   the committed result fails, correct the work and amend the unpublished task
-   commit before you continue.
+   the committed result fails, correct the work and amend the unpublished,
+   unreviewed task commit before you continue.
 4. Fetch and merge `origin/main`, whether or not the change requires review. If
-   the merge changes the inputs of a check, repeat that check on the combined
-   result. If a check that requires the committed result fails, correct the
-   failure and amend the unpublished merge commit before you continue.
+   `origin/main` has new commits, start a merge without committing, resolve any
+   conflicts, and repeat the affected checks that do not require the committed
+   result on the combined result. If a check fails, correct the failure before
+   creating the merge commit. Create the merge commit, then run the affected
+   checks that require the committed result. If one fails, correct the failure
+   and amend the unpublished, unreviewed merge commit before you continue.
 5. Obtain an [independent review](#independent-review) if the change requires
    one. The review gates the push, not the task-branch commit. After the review,
-   do not rebase, because the reviewed commits must stay unchanged. Commit
-   corrections to the task branch. Follow the rules for corrections under
-   [Independent review](#independent-review). If `origin/main` changes before
-   the push, repeat step 4. Repeat affected checks and reviews when the change
-   invalidates their results.
+   do not rebase or amend a reviewed commit, because the reviewed commits must
+   stay unchanged. Commit corrections to the task branch. Follow the rules for
+   corrections under [Independent review](#independent-review). If `origin/main`
+   changes before the push, repeat step 4. Repeat affected checks and reviews
+   when the change invalidates their results.
 6. After verification and any required review, push your own work to `main`
    without asking. The task branch contains `origin/main`, so the push does not
    rewrite reviewed commits. Approval to edit or commit another session's work
    does not include approval to push it.
 7. After pushing from another worktree, run `git pull --ff-only` in the primary
    checkout only if it is clean and on `main`.
-8. After your commits are on `main`, remove your own worktree and branch if the
-   worktree is clean. Ask the owner before removing any other worktree.
+8. After your commits are on `main`, remove your own worktree and branch only if
+   the worktree contains no files from another session, every commit on the
+   branch is on `main`, and no untracked or ignored files would be lost. Ask the
+   owner before removing any other worktree or branch.
 
 Report consequential assumptions, results, and open issues. Stop when progress
 requires an owner decision or practical feedback.
@@ -193,7 +200,7 @@ Follow established Cargo and Unix conventions.
   JSON, checksums, TOML, or archive metadata in shell.
 - Use Python for development tooling only where its standard library provides a
   material advantage. Python is a development prerequisite for the Python tools.
-  Installed programs must not require it.
+  Installed products must not require Python.
 - Use another language only where the operating system interface justifies it.
 - Keep each directory responsible for one kind of artifact.
 - Do not add miscellaneous utility directories, duplicated helpers,
@@ -341,11 +348,12 @@ python3 scripts/check_language.py
 
 Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
 `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit statuses.
-Custom scripts exist only where standard tools do not cover the requirement.
+Custom verification scripts exist only where standard tools do not cover the
+requirement.
 
-Skein runs Claude Code as a provider. After Claude Code updates, obtain approval
-before manually checking the tool restrictions, process termination, session
-isolation, and subscription billing of that transport.
+Skein runs Claude Code through the Claude Code transport. After Claude Code
+updates, obtain approval before manually checking the tool restrictions, process
+termination, session isolation, and subscription billing of that transport.
 
 ## Writing
 
@@ -363,6 +371,11 @@ outcomes and charges. A qualification that states real uncertainty is not a word
 that suggests doubt about a known fact. Preserve intentional humor and the
 voices of Gossamer, Frank, and Wayne in all text. Avoid personification
 elsewhere.
+
+Interface text, such as labels and prompts, can use contractions and humor even
+when it is part of documentation. The Documentation Project avoids both.
+ASD-STE100 principles apply to technical documentation and commit messages, not
+to interface text.
 
 ### Sentences
 
@@ -573,7 +586,8 @@ standalone archives. Preserve repository visibility, `~/.config/skein`, and
 ## Sources
 
 Skein adapted these conventions from the sources below. The rules in this
-repository are complete for work on Skein. Reading the sources is not required.
+repository replace the listed sources for work on Skein. Reading the sources is
+not required.
 
 | Source | Edition | Used for |
 | --- | --- | --- |
@@ -598,7 +612,3 @@ Skein differs from its sources in these points.
 - Skein has no limits on sentence length or paragraph length. ASD-STE100 does.
 - Skein requires review for the changes named in its review rules. The
   Committer's Guide recommends it for all non-trivial changes.
-- ASD-STE100 principles apply to technical documentation and commit messages,
-  not to interface text.
-- Interface text can use contractions and humor. The Documentation Project
-  avoids both.
