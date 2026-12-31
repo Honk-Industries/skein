@@ -194,8 +194,8 @@ pub(super) const COMMANDS: &[Command] = &[
     Command { name: "search", usage: "string", options: &[], takes: &["a string"], optional_operands: 0, run: super::desk::search },
     Command {
         name: "set",
-        usage: "[-j] thread [setting=value...]",
-        options: &["-j"],
+        usage: "[-j] [--after records] thread [setting=value...]",
+        options: &["-j", "--after:"],
         takes: &["a thread", "..."],
         optional_operands: 1,
         run: super::set::set,

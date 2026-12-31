@@ -197,14 +197,21 @@ impl World for Skein {
                 }
                 (done, who)
             }
-            Act::SetThread { who, changes } => {
-                let mut args: Vec<&str> = vec!["set", who.as_str()];
+            Act::SetThread {
+                who,
+                changes,
+                after,
+            } => {
+                let after = after.map(|n| n.to_string());
+                let mut args: Vec<&str> = vec!["set"];
+                if let Some(after) = after.as_deref() {
+                    args.extend(["--after", after]);
+                }
+                args.push(who.as_str());
                 args.extend(changes.iter().map(String::as_str));
                 let done = self.run_with_input(&args, "");
-                if done.is_ok() {
-                    let _ = self.refresh_threads();
-                    let _ = self.need(who, true);
-                }
+                let _ = self.refresh_threads();
+                let _ = self.need(who, true);
                 (done.map(|_| who.clone()), who)
             }
             Act::Fork {

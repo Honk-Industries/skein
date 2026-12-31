@@ -1234,11 +1234,10 @@ fn only_user_roles_can_allow_web_access() {
     assert!(!offer(&seen.lock().unwrap()[0]));
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(home.0.join("work/.skein/roles/own.json"), "{\"web\": true}").unwrap();
+    let o = home.skein(&["role"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ignored project role file own.json"));
     let o = home.skein(&["ask", "-r", "own", "Hello"]);
-    assert!(
-        String::from_utf8_lossy(&o.stderr).contains("a project role can't set \"web\""),
-        "{o:?}"
-    );
+    assert!(!o.status.success(), "{o:?}");
 }
 
 #[test]

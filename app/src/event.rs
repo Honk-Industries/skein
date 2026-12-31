@@ -334,6 +334,7 @@ pub enum Act {
     SetThread {
         who: String,
         changes: Vec<String>,
+        after: Option<u64>,
     },
     /// Continue in a copy, optionally with a different role or only with what precedes one of the
     /// messages. The name of the copy is known once it has been created.

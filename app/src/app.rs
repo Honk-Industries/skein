@@ -436,6 +436,8 @@ pub struct App {
     mcp_confirm: Option<McpApproveConfirm>,
     /// Pending confirmation for a Shift-Tab role fork inside an existing conversation.
     role_switch_confirm: Option<RoleSwitchConfirm>,
+    /// Files choice made during work, for the next turn, by thread.
+    pending_files: std::collections::BTreeMap<String, String>,
     /// The open menus, with the topmost one last.
     menus: Vec<Menu>,
     /// The messages listed in the open fork menu.
@@ -561,6 +563,7 @@ impl App {
             mcp: Default::default(),
             mcp_confirm: None,
             role_switch_confirm: None,
+            pending_files: std::collections::BTreeMap::new(),
             menus: Vec::new(),
             disallowed_models: Vec::new(),
             granting_role: String::new(),
@@ -859,7 +862,14 @@ impl App {
             self.renamed(&old, &new, printed);
         }
         match done {
-            Ok(did) => Some(did.act),
+            Ok(did) => {
+                if let Act::Tell { who, .. } = &did.act {
+                    if let Some(target) = self.pending_files.get(who).cloned() {
+                        self.note = Some(format!("queued; files stay {target}"));
+                    }
+                }
+                Some(did.act)
+            }
             Err(error) => {
                 self.note = Some(error);
                 None

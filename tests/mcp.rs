@@ -390,20 +390,26 @@ fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools()
         json!({"like": "look", "mcp": ["slow"]}).to_string(),
     )
     .unwrap();
-    let denied_mcp = home.run(&["role", "badmcp"]);
-    assert!(!denied_mcp.status.success());
-    assert!(String::from_utf8_lossy(&denied_mcp.stderr).contains("project role can't set \"mcp\""));
+    let listed = home.run(&["role"]);
+    let stderr = String::from_utf8_lossy(&listed.stderr);
+    assert!(
+        stderr.contains("ignored project role file badmcp.json"),
+        "stderr={stderr}"
+    );
+    assert!(!home.run(&["role", "badmcp"]).status.success());
 
     fs::write(
         home.work.join(".skein/roles/badtools.json"),
         json!({"like": "look", "tools": ["custom"]}).to_string(),
     )
     .unwrap();
-    let denied_tools = home.run(&["role", "badtools"]);
-    assert!(!denied_tools.status.success());
+    let listed = home.run(&["role"]);
+    let stderr = String::from_utf8_lossy(&listed.stderr);
     assert!(
-        String::from_utf8_lossy(&denied_tools.stderr).contains("project role can't set \"tools\"")
+        stderr.contains("ignored project role file badtools.json"),
+        "stderr={stderr}"
     );
+    assert!(!home.run(&["role", "badtools"]).status.success());
 }
 
 // DESIGN.md TOOL-01 TOOL-02

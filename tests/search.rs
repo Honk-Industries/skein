@@ -895,8 +895,10 @@ fn search_and_web_are_separate_permissions() {
         r#"{"like": "look", "search": "parallel"}"#,
     )
     .unwrap();
-    let o = out(&home.skein(&["ask", "-r", "p", "x"]));
-    assert!(o.contains("a project role can't set \"search\""), "{o}");
+    let o = home.skein(&["role"]);
+    assert!(String::from_utf8_lossy(&o.stderr).contains("ignored project role file p.json"));
+    let o = home.skein(&["ask", "-r", "p", "x"]);
+    assert!(!o.status.success(), "project json must be ignored");
 }
 
 // DESIGN.md SRCH-04

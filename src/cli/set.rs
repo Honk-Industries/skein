@@ -202,6 +202,13 @@ pub fn set(g: &Arguments) -> Result<i32, Fail> {
         );
     }
     let changes = &g.operands[1..];
+    let after = g
+        .value("--after")
+        .map(|n| {
+            n.parse::<u64>()
+                .map_err(|_| Fail::from(format!("--after requires a record number, not {n:?}")))
+        })
+        .transpose()?;
     let config = home()?.join(".config/skein");
     let (t, mut tail) = journal::read(&location.dir).map_err(Fail::from)?;
     if matches!(tail, skein::frame::Tail::Torn { .. }) {
@@ -211,14 +218,14 @@ pub fn set(g: &Arguments) -> Result<i32, Fail> {
         if !matches!(tail, skein::frame::Tail::Clean) {
             return Err(Fail::from("the thread is damaged"));
         }
-        return change(&location, &config, &again, changes, as_json);
+        return change(&location, &config, &again, changes, as_json, after);
     }
     if let skein::frame::Tail::Corrupt { detail, .. } | skein::frame::Tail::Torn { detail, .. } =
         tail
     {
         return Err(Fail::from(format!("the thread is damaged: {detail}")));
     }
-    change(&location, &config, &t, changes, as_json)
+    change(&location, &config, &t, changes, as_json, after)
 }
 
 fn change(
@@ -227,7 +234,15 @@ fn change(
     t: &skein::journal::Thread,
     changes: &[String],
     as_json: bool,
+    after: Option<u64>,
 ) -> Result<i32, Fail> {
+    if let Some(after) = after {
+        if t.records.len() as u64 != after {
+            return Err(Fail::from(
+                "the thread has changed since it was displayed; nothing was sent",
+            ));
+        }
+    }
     let old = t
         .terms()
         .cloned()

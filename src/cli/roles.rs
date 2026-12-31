@@ -195,9 +195,20 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             row
         };
         let rows: Vec<Value> = all.iter().map(one).collect();
-        return write_stdout(&format!("{}\n", json!({"skein_role": 1, "roles": rows})))
+        let ignored = role::ignored_project_files(&here);
+        let doc = if ignored.is_empty() {
+            json!({"skein_role": 1, "roles": rows})
+        } else {
+            json!({"skein_role": 1, "roles": rows, "ignored_project_files": ignored})
+        };
+        return write_stdout(&format!("{doc}\n"))
             .map(|()| 0)
             .map_err(Fail::from);
+    }
+    for ignored in role::ignored_project_files(&here) {
+        write_stderr(&format!(
+            "ignored project role file {ignored}: only .md files are offered as prompts\n"
+        ));
     }
     let name_width = all
         .iter()

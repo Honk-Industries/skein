@@ -744,7 +744,12 @@ type Files = (Option<String>, Option<String>, Vec<PathBuf>);
 /// The settings, prompt and paths of a role, or `None` if it has no file here.
 fn files(folder: &Path, name: &str, from: From) -> Result<Option<Files>, String> {
     let [json, md] = ["json", "md"].map(|end| folder.join(format!("{name}.{end}")));
-    let (settings, words) = (text(&json, from)?, text(&md, from)?);
+    // Project files supply only prompt text; a `.json` file is ignored with a visible notice.
+    let (settings, words) = if from == From::Project {
+        (None, text(&md, from)?)
+    } else {
+        (text(&json, from)?, text(&md, from)?)
+    };
     let there = [
         settings.is_some().then_some(json),
         words.is_some().then_some(md),
@@ -1085,7 +1090,7 @@ fn build(
         .map(|w| heading(&w).1)
         .filter(|w| !w.is_empty())
         .or(there.system_prompt);
-    let first = first.filter(|_| !blind);
+    let first = first.filter(|_| !blind && from != From::Project);
     let joined = [first, told]
         .into_iter()
         .flatten()
@@ -1253,6 +1258,39 @@ fn named(folder: &Path) -> Vec<String> {
     names
 }
 
+/// The names of prompt files in a project's role directory (only `.md` files are offered).
+fn named_prompts(folder: &Path) -> Vec<String> {
+    let files = fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path());
+    let mut names: Vec<String> = files
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
+        .filter_map(|p| Some(p.file_stem()?.to_str()?.to_string()))
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The `.json` role files in a project's role directory, which are ignored.
+pub fn ignored_project_files(here: &Path) -> Vec<String> {
+    let Some(folder) = project(here) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = fs::read_dir(&folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e == "json"))
+        .filter_map(|p| p.file_name()?.to_str().map(str::to_string))
+        .collect();
+    names.sort();
+    names
+}
+
 /// The names of all roles available in this directory: the user's, the project's and the built-in
 /// ones.
 pub fn all(config: &Path, here: &Path) -> Vec<String> {
@@ -1260,7 +1298,7 @@ pub fn all(config: &Path, here: &Path) -> Vec<String> {
     let ours = BUILT_IN
         .iter()
         .filter(|_| config.join(format!("roles/{PLAIN}.json")).exists());
-    let mut theirs = project(here).map_or(Vec::new(), |p| named(&p));
+    let mut theirs = project(here).map_or(Vec::new(), |p| named_prompts(&p));
     // Skip project roles that cannot be selected because of their name. The name is untrusted text.
     theirs.retain(|n| !DEFAULT_ROLES.contains(&n.as_str()) && check_name("role", n).is_ok());
     for name in theirs.into_iter().chain(ours.map(|s| s.0.to_string())) {
@@ -1307,7 +1345,7 @@ pub fn precedence_layers(config: &Path, name: &str, here: &Path) -> Vec<RoleSour
         has_active = true;
     }
     if let Some(proj) = project(here) {
-        let proj_files = ["json", "md"]
+        let proj_files = ["md"]
             .into_iter()
             .map(|ext| proj.join(format!("{name}.{ext}")))
             .filter(|p| p.symlink_metadata().is_ok())

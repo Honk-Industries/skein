@@ -1399,6 +1399,7 @@ impl App {
                 let current = if to_edit { "read" } else { "edit" };
                 let target = if to_edit { "edit" } else { "read" };
                 if agent.busy() {
+                    self.pending_files.insert(who.clone(), current.to_string());
                     self.note = Some(format!("files: {current} ({target} after this turn)"));
                     return;
                 }
@@ -1651,8 +1652,10 @@ impl App {
                     let act = Act::SetThread {
                         who: confirm.who.clone(),
                         changes: vec![change.clone()],
+                        after: confirm.thread_records,
                     };
                     if self.act(act).is_some() {
+                        self.pending_files.remove(&confirm.who);
                         self.note = Some(if change == "files=edit" {
                             "files: edit".into()
                         } else {
@@ -2164,6 +2167,61 @@ impl App {
             Ok(_) => {}
         }
         let changes = self.role_pending_changes();
+        if let Some(who) = &who {
+            // The same page edits a thread's recorded settings in place.
+            let mapped: Vec<String> = changes
+                .iter()
+                .filter_map(|change| {
+                    let (key, value) = change.split_once('=')?;
+                    let value = match (key, value) {
+                        ("files", "change") => "edit".to_string(),
+                        ("minutes", n) => n.parse::<u64>().ok()?.saturating_mul(60).to_string(),
+                        (_, v) => v.to_string(),
+                    };
+                    let key = match key {
+                        "default" => "model",
+                        "minutes" => "seconds",
+                        k => k,
+                    };
+                    matches!(
+                        key,
+                        "model"
+                            | "files"
+                            | "web"
+                            | "search"
+                            | "subagents"
+                            | "mcp"
+                            | "tools"
+                            | "requests"
+                            | "commands"
+                            | "seconds"
+                            | "command_seconds"
+                            | "concurrency"
+                            | "warn"
+                            | "stop"
+                    )
+                    .then(|| format!("{key}={value}"))
+                })
+                .collect();
+            if mapped.is_empty() {
+                self.note = Some("No thread settings to change.".into());
+                return;
+            }
+            let after = self.world.fact(who).map(|f| f.records);
+            let act = Act::SetThread {
+                who: who.clone(),
+                changes: mapped,
+                after,
+            };
+            if self.act(act).is_some() {
+                self.clear_role_editor();
+                if let Ok(page) = self.world.role_page(&name, folder.as_deref()) {
+                    self.role = page;
+                }
+                self.note = Some(format!("Saved in thread {who}."));
+            }
+            return;
+        }
         let preview = match self
             .world
             .preview_role(&name, folder.as_deref(), &changes, true)

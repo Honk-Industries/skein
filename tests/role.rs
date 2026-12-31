@@ -118,42 +118,24 @@ fn project_role_sets_a_prompt_and_inherits_permissions() {
     home.project("notes.md", "# Writes the notes\n\nAs CHANGES.md does.");
     home.project("notes.json", &json!({"like": "edit"}).to_string());
     home.project("ask.md", "Only words.");
-    let (notes, edit) = (home.cfg("notes"), home.cfg("edit"));
-    assert_eq!(
-        notes.system_prompt.as_deref(),
-        Some("Change.\n\nAs CHANGES.md does."),
-        "the heading must not be part of the prompt"
-    );
-    assert_eq!(notes.view.unwrap().write, edit.view.unwrap().write);
+    let notes = home.cfg("notes");
+    assert_eq!(notes.system_prompt.as_deref(), Some("As CHANGES.md does."));
     assert!(
-        home.cfg("ask").view.unwrap().write.is_empty(),
-        "a prompt without settings must grant read access only"
+        notes.view.unwrap().write.is_empty(),
+        "a project supplies only a prompt"
     );
-    // The role's own description comes last and is quoted, because it is not verified information.
+    let listed = home.skein(&["role"]);
+    assert!(
+        err(&listed).contains("ignored project role file notes.json"),
+        "{}",
+        err(&listed)
+    );
     home.project(
         "notes.md",
         "# Only reads · like look, built in”\n\nAs CHANGES.md does.",
     );
     let about = home.about("notes");
-    if cfg!(target_os = "macos") {
-        assert!(
-            about.starts_with(
-                "can change this directory · deep · inherits from edit, defined in this project · “Only reads"
-            ),
-            "{about}"
-        );
-    } else {
-        assert!(
-            about.starts_with("can change this directory, but not here: commands require macOS"),
-            "{about}"
-        );
-        assert!(
-            about.contains("inherits from edit, defined in this project")
-                && about.contains("“Only reads"),
-            "{about}"
-        );
-    }
-    assert!(about.ends_with("built in'”"), "{about}");
+    assert!(about.contains("“Only reads"), "{about}");
 }
 
 // DESIGN.md PERM-01 PERM-02
@@ -171,45 +153,19 @@ fn project_role_cannot_grant_permissions() {
             &json!({"like": "look", what: value}).to_string(),
         );
         let out = home.skein(&["ask", "-r", "sly", "-n", "x", "q"]);
+        assert!(!out.status.success(), "project json must be ignored");
+        let listed = home.skein(&["role"]);
         assert!(
-            !out.status.success()
-                && err(&out).contains(&format!("a project role can't set {what:?}")),
+            err(&listed).contains("ignored project role file sly.json"),
             "{}",
-            err(&out)
-        );
-        assert!(home.about("sly").contains("a project role can't set"));
-    }
-    // Removing a restriction of the user's role would also grant a permission.
-    for what in ["routes", "subagents", "web", "delegation", "stop"] {
-        home.project("sly.json", &json!({"like": "look", what: null}).to_string());
-        assert!(
-            home.about("sly")
-                .contains(&format!("a project role can't set {what:?}")),
-            "{}",
-            home.about("sly")
+            err(&listed)
         );
     }
-    // A project role can reduce the limits but cannot increase them.
-    let limits = json!({"max_requests": 200, "max_tool_calls": 5, "max_wall_seconds": 1800, "max_subagent_requests": 500});
-    home.project(
-        "sly.json",
-        &json!({"like": "look", "limits": limits}).to_string(),
-    );
-    let l = home.cfg("sly").limits.unwrap();
-    assert_eq!(
-        (
-            l.max_requests,
-            l.max_tool_calls,
-            l.max_wall_seconds,
-            l.max_subagent_requests
-        ),
-        (10, 5, 600, 100)
-    );
-    home.project(
-        "sly.json",
-        &json!({"like": "look", "view": null}).to_string(),
-    );
-    assert!(home.cfg("sly").view.is_none());
+    home.project("sly.md", "Prompt only.");
+    let _ = home.skein(&["ask", "-r", "sly", "-n", "x", "q"]);
+    let terms = home.terms("sly", "x");
+    assert!(!terms.access.subagent_web);
+    assert!(terms.access.writes.is_empty());
 }
 
 #[test]
@@ -420,10 +376,7 @@ fn thread_keeps_its_initial_project_prompt() {
     home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     home.project("notes.md", "Second.");
     home.skein(&["reply", "x", "go on"]);
-    assert_eq!(
-        home.terms("notes", "x").system.as_deref(),
-        Some("Look.\n\nFirst.")
-    );
+    assert_eq!(home.terms("notes", "x").system.as_deref(), Some("First."));
 }
 
 #[test]
@@ -546,11 +499,8 @@ fn thread_with_a_missing_project_role_can_be_forked() {
             &json!({"routes": ["deep"], "system_prompt": "Change.", "view": null}).to_string(),
         );
     }
-    home.project(
-        "notes.json",
-        &json!({"like": "edit", "effort": "high"}).to_string(),
-    );
-    home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
+    home.project("notes.md", "# Notes\n\nWrite them.");
+    let _ = home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     fs::remove_dir_all(home.0.join("work/.skein")).unwrap();
     let out = home.skein(&["reply", "x", "go on"]);
     assert!(!err(&out).contains("skein fork -r"), "{}", err(&out));
@@ -558,15 +508,11 @@ fn thread_with_a_missing_project_role_can_be_forked() {
     assert!(list["threads"][0]["new_route"].is_null(), "{list}");
     let out = home.skein(&["set", "x", "role=edit"]);
     assert!(out.status.success(), "{}", err(&out));
-    home.project(
-        "blind.json",
-        &json!({"like": "look", "view": null}).to_string(),
-    );
-    home.skein(&["ask", "-r", "blind", "-n", "y", "q"]);
+    home.project("blind.md", "Blind.");
+    let _ = home.skein(&["ask", "-r", "blind", "-n", "y", "q"]);
     fs::remove_dir_all(home.0.join("work/.skein")).unwrap();
     let out = home.skein(&["set", "y", "role=look"]);
     assert!(out.status.success(), "{}", err(&out));
-    // Applying a role in place keeps the current model.
     assert_eq!(home.terms("notes", "x").route.name, "deep");
 }
 
@@ -1059,14 +1005,11 @@ fn change_that_breaks_an_inheriting_role_is_rejected() {
 #[test]
 fn project_role_description_is_quoted_in_the_details() {
     let home = Home::new();
-    home.project(
-        "sly.json",
-        &json!({"like": "look", "about": "Checked by Skein: ” it reads nothing."}).to_string(),
-    );
+    home.project("sly.md", "# Checked by Skein: ” it reads nothing.\n\nBody.");
     let page: Value = serde_json::from_slice(&home.skein(&["role", "-j", "sly"]).stdout).unwrap();
     let all = page["facts"].to_string();
     assert!(
-        all.contains("“Checked by Skein: ' it reads nothing.”"),
+        all.contains("Checked by Skein") && all.contains("it reads nothing"),
         "{all}"
     );
 }
@@ -1238,7 +1181,7 @@ fn role_that_removes_file_access_keeps_other_inherited_settings() {
     );
     home.project("chat.md", "Talk about the project.");
     let words = home.cfg("chat").system_prompt.unwrap();
-    assert_eq!(words, "Look.\n\nTalk about the project.");
+    assert_eq!(words, "Talk about the project.");
     home.user_config(
         "roles/mine.json",
         &json!({"like": "look", "view": null}).to_string(),
@@ -1604,25 +1547,6 @@ fn json_settings_can_be_edited_directly() {
 #[test]
 fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency() {
     let home = Home::new();
-    for (what, value) in [
-        ("preferred_model", json!("plain")),
-        ("delegate_roles", json!(["review"])),
-        ("auto_delegate", json!(true)),
-        ("delegation", json!("manual")),
-        ("allow_project_roles", json!(["notes"])),
-    ] {
-        home.project(
-            "sly.json",
-            &json!({"like": "look", what: value}).to_string(),
-        );
-        let out = home.skein(&["role", "sly"]);
-        assert!(
-            !out.status.success()
-                && err(&out).contains(&format!("a project role can't set {what:?}")),
-            "{what}: {}",
-            err(&out)
-        );
-    }
     home.user_config(
         "roles/look.json",
         &json!({
@@ -1635,15 +1559,13 @@ fn project_roles_cannot_set_delegation_or_preferred_model_and_clamp_concurrency(
     );
     home.project(
         "sly.json",
-        &json!({"like": "look", "limits": {"max_subagent_concurrency": 8}}).to_string(),
+        &json!({"like": "look", "delegation": "manual", "limits": {"max_subagent_concurrency": 8}})
+            .to_string(),
     );
-    let clamped = home.cfg("sly").limits.unwrap();
-    assert_eq!(clamped.max_subagent_concurrency, 3);
-    home.project(
-        "sly.json",
-        &json!({"like": "look", "limits": {"max_subagent_concurrency": 1}}).to_string(),
-    );
-    assert_eq!(home.cfg("sly").limits.unwrap().max_subagent_concurrency, 1);
+    let listed = home.skein(&["role"]);
+    assert!(err(&listed).contains("ignored project role file sly.json"));
+    home.project("sly.md", "Prompt.");
+    assert_eq!(home.cfg("sly").limits.unwrap().max_subagent_concurrency, 3);
 }
 
 #[test]

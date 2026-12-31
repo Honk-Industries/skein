@@ -330,11 +330,12 @@ fn project_role_cannot_enable_clarify() {
         json!({"like": "talk", "clarify": true}).to_string(),
     )
     .unwrap();
-    let out = home.run(&["role", "sneaky"]);
-    assert!(!out.status.success());
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    let listed = home.run(&["role"]);
+    let stderr = String::from_utf8_lossy(&listed.stderr);
     assert!(
-        stderr.contains("project role can't set \"clarify\""),
+        stderr.contains("ignored project role file sneaky.json"),
         "stderr={stderr}"
     );
+    let out = home.run(&["role", "sneaky"]);
+    assert!(!out.status.success());
 }
