@@ -133,7 +133,7 @@ def check(archive):
         # Files that the user already had before the upgrade.
         (home / ".config/skein/routes").mkdir(parents=True, exist_ok=True)
         (home / ".config/skein/routes/here.json").write_text('{"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}')
-        (home / ".config/skein/roles/mine.json").write_text('{"routes": ["here"]}')
+        (home / ".config/skein/roles/mine.json").write_text('{"model": "here", "files": "none"}')
         skein("ask", "-r", "mine", "-n", "old", "Is anybody there?")
 
         def user_files():
@@ -154,7 +154,7 @@ def check(archive):
             (home / ".config/skein/routes/live.json").write_text(
                 json.dumps({"base_url": f"http://127.0.0.1:{port}/v1", "model": "m", "billing": "local", "stream": False})
             )
-            (home / ".config/skein/roles/active.json").write_text('{"routes": ["live"], "view": null}')
+            (home / ".config/skein/roles/active.json").write_text('{"model": "live", "files": "none"}')
             code, out, err = skein("ask", "-d", "-r", "active", "-n", "in-flight", "Finish across upgrade")
             ok("active worker starts before upgrade", code == 0, out + err)
             # Unlink the binaries mid-flight, as `brew upgrade` replaces the cellar links.
