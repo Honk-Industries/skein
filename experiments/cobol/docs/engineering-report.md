@@ -49,7 +49,7 @@ artifacts):
 
 | File | Lines | Role |
 | --- | ---: | --- |
-| `src/json.cob` | 1,382 | Reusable JSON DOM parser/accessors (strict and last-duplicate-wins modes) |
+| `src/json.cob` | 1,402 | Reusable JSON DOM parser/accessors (strict and last-duplicate-wins modes) |
 | `src/sha256.cob` | 509 | Native SHA-256 research implementation |
 | `src/journal.cob` | 2,864 | Framing, integrity, blobs, record validation, state reader |
 | `src/journal_write.cob` | 376 | Hash-chained append, blobs, run-level writer lock |
@@ -66,13 +66,13 @@ artifacts):
 | `src/role.cob` | 4,236 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,581 | Seatbelt profiles, view validation, confined command runner, lead-loss watch |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **35,725** | |
+| **COBOL production total** | **35,745** | |
 | `src/osshim.c` | 1,325 | POSIX syscall/spawn/poll/signal/file/role/sandbox/POSIX-record-lock/lead-watch/own-file/truncate/CommonCrypto shim |
 | `src/netshim.c` | 303 | TCP and SecureTransport TLS shim with deadline/cancellation/lead-loss polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
 | **C shim total** | **1,899** | 5.0% of production source lines |
-| **Production total** | **37,624** | COBOL + C shim |
+| **Production total** | **37,644** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
@@ -80,10 +80,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 1,683 |
 | `tests/osshim_probe.c` | 121 |
-| `tests/test_*.py` | 15,890 |
+| `tests/test_*.py` | 15,945 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 2,036 |
 | `diff/src/main.rs` differential harness | 1,303 |
-| **Test/harness total** | **21,033** |
+| **Test/harness total** | **21,088** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.

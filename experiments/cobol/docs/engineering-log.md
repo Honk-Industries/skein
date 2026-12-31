@@ -557,7 +557,19 @@ Mistral 5 Flash reviewed the increment and reported findings; fixes:
 | Duplicate keys rejected by strict JSON parser while `serde_json` keeps last value | `{"metric":1,"metric":2,...}` stayed unshortened in COBOL while Rust shortened with `metric:2` | Added `JSON-PARSE-LAST` mode that detaches earlier duplicate entries so last value wins; used for tool-content shortening; test covers top-level and nested duplicate keys. Raw numeric lexemes (for example `1e2`) remain verbatim and are documented as a limitation; the supported `exec` content schema uses integer-only fields. |
 | Shortening ran after wall-limit/`answer_now` decisions | Shortening could cross the deadline and still send a request without the final-answer instruction | `WK-MODEL-REQUEST` now shortens, rechecks wall time, then computes `answer_now`, matching Rust `engine.rs` order. |
 | Pictures counted in context accounting but no omitted-images notice | User-requested shortening with `a.png` rendered only text in COBOL while Rust added the V3 notice | `HS-SAY-OMITTED-IMAGES` appends the exact V3 omitted-images notice with `the user`/`Skein` actor and comma-separated names before the boundary; tests cover both wordings. Attached image content after the boundary remains documented as not rendered. |
-| Threshold-noop test never reached the `at / 10` saving filter | One tool result makes Rust `newest()` return `None` on exhaustion, so the filter was untested | Added `test_automatic_shortening_saving_filter_noop`: long task, two tool outputs, context above threshold, `newest` kept with savings below `at / 10`, no `Shortened` record, and request-check matches. |
+| Threshold-noop test never reached the `at / 10` saving filter | One tool result makes Rust `newest()` return `None` on exhaustion, so the filter was untested | Added `test_automatic_shortening_saving_filter_noop`: two tool outputs, pre-request snapshot asserted to have context above threshold and `newest` kept with savings below `at / 10`, no `Shortened` record, and request-check matches. |
+
+Follow-up Mistral re-review verified the fixes above and found two remaining
+issues, both fixed in `55e82d8`/follow-up:
+
+- Medium: Unicode-escaped object keys failed in `JSON-PARSE-LAST` because
+  `P-UNESCAPE` reused the global parser position `J-POS` for `P-HEX4`; added
+  `P-U-HEX4` using `J-U-IN` and added escaped-key strict and last-wins tests.
+- Low: the first saving-filter test's long task was reset by the model receipt
+  and never reached the threshold; the test now snapshots the journal before
+  the final request and asserts `context-usage` and `journal-newest` values
+  that force the filter. Detached duplicate-key nodes remain unreclaimed and
+  are documented as a resource-limit limitation.
 
 ## Demanding mock self-hosting workloads and benchmark (`7806b20`, `896cc15`)
 
@@ -584,11 +596,11 @@ State after this milestone:
 - **236 automated tests passing** (`python3 -B -m unittest discover -s tests
   -p 'test_*.py' -q`), including 56 worker acceptance tests and 5 self-hosting
   workload tests.
-- Production source: 35,725 COBOL lines + 1,899 C lines = 37,624 lines
+- Production source: 35,745 COBOL lines + 1,899 C lines = 37,644 lines
   (C shims 5.0%).
-- Tests/harness: 1,683 COBOL probe lines + 121 C shim probe lines, 15,890
+- Tests/harness: 1,683 COBOL probe lines + 121 C shim probe lines, 15,945
   Python test lines, 2,036 benchmark lines, 1,303 Rust differential harness
-  lines; total 21,033 lines.
+  lines; total 21,088 lines.
 - Worker benchmark (five repetitions, median): direct one-request 0.055 s /
   178.7 MiB; direct two-request tool loop 0.103 s / 178.9 MiB; lead + one
   worker 0.121 s / 178.9 MiB; lead + two read-only workers 0.130 s / 178.9
@@ -599,6 +611,6 @@ State after this milestone:
   intersection or shared batch budgets; upstream Rust 0.5.2 `still_running`
   incomplete-termination reporting is not ported; inherited 4 MiB/8192-record
   journal limits and fixed worker buffers (~179 MiB RSS).
-- Cumulative development-session spend snapshot at 2026-12-31T13:03:59Z:
+- Cumulative development-session spend snapshot at 2026-12-31T13:09:20Z:
   initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
-  recovery/context/self-hosting $5.582933 = **$8.194796**.
+  recovery/context/self-hosting $5.662628 = **$8.274491**.

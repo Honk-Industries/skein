@@ -96,8 +96,11 @@ job's own limits.
   Rust. It does not emit user-requested shortening (`Shortened { kept: null }`).
   Shortened JSON reserialization replaces and removes only top-level `output`
   and `omitted_bytes` and uses a duplicate-key-tolerant parse where the last
-  value wins; numeric lexemes are preserved verbatim, so non-integer numbers
-  (for example `1e2`) are not normalized to `serde_json`'s float formatting.
+  value wins; detached earlier duplicate entries are not reclaimed, so inputs
+  with thousands of duplicate keys can reach the 32,768-node or 1 MiB key-pool
+  limit and skip shortening where Rust succeeds. Numeric lexemes are preserved
+  verbatim, so non-integer numbers (for example `1e2`) are not normalized to
+  `serde_json`'s float formatting.
   History omits pictures before the shortening boundary with the V3 omitted
   images notice, but ignores attached image content after the boundary,
   `Undone`, offers, reasoning items, delegate `for_model` rewriting, and
