@@ -8,6 +8,8 @@ Imperative sentences in this document are instructions. Only uppercase MUST,
 MUST NOT, SHOULD, SHOULD NOT, and MAY have the meanings defined in BCP 14.
 Examples and the [Sources](#sources) section add no requirements.
 
+Read AGENTS.md completely. Use bounded reads that cannot truncate its contents.
+
 Skein is a personal Unix application. Assume one user, one machine, and a
 functioning operating system.
 
@@ -32,8 +34,8 @@ Ask the owner before you do any of the following.
 - Make a live model request, including a subscription request or a model review.
 - Read or use credentials or account sign-ins.
 - Add a dependency, weaken a guarantee, or raise a default spending limit.
-- Commit an executable file without its source, or a file under a license that
-  `scripts/check_deps.py` does not accept.
+- Commit an executable file without its source, or a file under a license whose
+  SPDX identifier is not in `ALLOWED_SPDX_TOKENS` in `scripts/check_deps.py`.
 - Start an unrequested goal from DESIGN.md.
 - Delete user data, remove untracked files or branches you did not create, or
   discard another session's work. You can remove obsolete tracked code within
@@ -66,17 +68,22 @@ document.
    worktrees keep concurrent sessions from editing the same uncommitted files.
 2. Keep changes focused. Preserve unrelated work. Do not edit or commit another
    session's uncommitted changes without the owner's approval.
-3. Run the [checks](#verification) for each affected area, and commit the work
-   to the branch of the task.
-4. Fetch and merge `origin/main`. If the merge changes the inputs of a check,
-   repeat that check on the combined result. Correct a failure before you
-   continue.
+3. Run the [checks](#verification) for each affected area. Commit the work to
+   the branch of the task, and then run the checks that require the committed
+   result.
+4. Fetch and merge `origin/main`, whether or not the change requires review. If
+   the merge changes the inputs of a check, repeat that check on the combined
+   result. Correct a failure and commit the correction before you continue.
 5. Obtain an [independent review](#independent-review) if the change requires
    one. After the review, do not rebase, because the reviewed commits must stay
-   unchanged. If `origin/main` changes before the push, repeat step 4, and have
-   the reviewer examine the merge if it changes a reviewed area.
-6. After verification and any required review, commit and push your own work
-   without asking, including to `main`.
+   unchanged. Commit corrections to the task branch. A substantive correction
+   requires independent re-review; a purely mechanical correction needs
+   verification but not another model review. If `origin/main` changes before
+   the push, repeat step 4. Repeat affected checks and reviews when the change
+   invalidates their results.
+6. After verification and any required review, push your work to `main` without
+   asking. The task branch contains `origin/main`, so the push does not rewrite
+   reviewed commits.
 7. After pushing from another worktree, run `git pull --ff-only` in the primary
    checkout only if it is clean and on `main`.
 8. After your commits are on `main`, remove your own worktree and branch if the
@@ -95,9 +102,12 @@ routine work needs no independent review.
 A human or a model approved for this task can review the changes. The reviewer
 must be independent of the authors and examine the accumulated diff since the
 last relevant review. A review is complete when the reviewer states a result.
-Lack of a response is not a result.
+Lack of a response is not a result. A stated result completes the review; it is
+not an approval.
 
-Resolve material findings, recheck fixes, and report remaining limitations.
+Resolve material findings. The author rechecks fixes. A substantive correction
+requires independent re-review; a purely mechanical correction needs
+verification but not another model review. Report remaining limitations.
 
 ## Engineering
 
@@ -144,8 +154,10 @@ the reason.
 
 ## Repository
 
-Keep files in the directories listed here. Pay particular attention to the
-following security boundaries and ownership areas.
+Keep the kinds of files listed here in these places. Other files, including root
+manifests, follow established Cargo and Unix conventions. Git worktrees follow
+the [Workflow](#workflow). Pay particular attention to the following security
+boundaries and ownership areas.
 
 - `src/` contains the engine and CLI. Check `role.rs` for authority, `sandbox/`
   for confinement, `provider/` and `credential.rs` for credentials, `mcp.rs` and
@@ -211,7 +223,7 @@ has no direct equivalent.
   error-reporting functions instead of writing new ones.
 - Check numeric arguments for valid values.
 - Exit with 0 on success and a nonzero status on failure. An advisory script
-  exits with 0 in both cases.
+  exits with 0 whatever it finds, and with a nonzero status if it cannot run.
 - Add optimization attributes such as `#[inline]` or `#[cold]` only when a
   measurement shows a benefit.
 
@@ -268,7 +280,9 @@ Put tests and their support files in these places.
 Before a push or milestone, run the checks for each affected area. For ordinary
 pushes, choose equivalent checks if needed and reuse results only for unchanged
 inputs. Report exact commands and outcomes. If you substitute a check, name the
-original check and give the reason. Fix failures and repeat affected checks.
+original check and give the reason. Fix failures and repeat affected checks. Run
+checks that do not require the committed result before the commit, and run
+checks that require the committed result after the commit.
 
 Non-normative prose edits need no code tests. Changes to guarantees require
 their tests, and interface changes require the manual checks.
@@ -277,7 +291,7 @@ their tests, and interface changes require the manual checks.
 | --- | --- |
 | `skein.1` | `mandoc -T lint skein.1` and `python3 -B -W ignore -m unittest scripts/test_terminal.py` |
 | `scripts/` | `python3 -m py_compile` with changed Python paths, `sh -n scripts/check.sh scripts/publish.sh scripts/measure.sh`, `python3 -B -m unittest scripts/test_deps.py`, and `python3 -B -m unittest scripts/test_release.py` |
-| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and `sh scripts/publish.sh --dry-run` on committed changes |
+| Packaging, formula, or workspace manifests | Also run `python3 scripts/check_deps.py` and the dry run in [Releases, Procedure step 2](#procedure) on committed changes |
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 
@@ -316,8 +330,8 @@ python3 scripts/check_language.py
 | `scripts/publish.sh` | Order of the publication steps. | `0` pass, non-zero on failure |
 | `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
 | `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
-| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. | `0` |
-| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` |
+| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. Required as the baseline when optimizing the behavior it covers. | `0` when it completes, nonzero if it cannot run |
+| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` when it completes, nonzero if it cannot run |
 
 Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
 `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit statuses.
@@ -334,8 +348,12 @@ documentation with behavior changes.
 
 Skein follows the principles of the [sources](#sources) without claiming formal
 compliance. It uses neither a restricted vocabulary nor fixed word counts. The
-rules for sentences, words, and structure apply to technical documentation and
-comments.
+rules for sentences, words, and structure apply to technical documentation,
+comments, and commit messages. Commit-specific conventions take precedence over
+general prose conventions in commit messages.
+
+Preserve intentional humor and the voices of Gossamer, Frank, and Wayne in all
+text. Avoid personification elsewhere.
 
 ### Sentences
 
@@ -420,8 +438,6 @@ BCP 14 takes precedence over other drafting conventions for requirement levels.
 - Use structured data for machine interfaces. Keep machine-readable fields
   independent of display text.
 - Review model-facing prompt changes separately.
-- Preserve intentional humor and the voices of Gossamer, Frank, and Wayne. Avoid
-  personification elsewhere.
 
 ## Manual pages
 
@@ -437,8 +453,10 @@ BCP 14 takes precedence over other drafting conventions for requirement levels.
   sections, such as FILES, SETTINGS, and CAVEATS, where `mandoc -T lint` accepts
   them.
 - List options in alphabetical order.
-- Mark literal commands and inline fragments with `.Ql`. Do not style the parts
-  of a literal command with other macros.
+- Mark complete literal commands and quoted literal strings with `.Ql`. Outside
+  a complete literal command, use the semantic macros for individual commands,
+  options, arguments, and paths. Do not style the parts of a literal command
+  with other macros.
 - Format each example as an item of a `.Bl -tag -width 0n` list with the heading
   `.It Sy Example N\&: Title`.
 - Set the `-width` of any other list to its longest item, or to `indent` if that
@@ -570,7 +588,7 @@ Skein differs from its sources in these points.
 - Skein has no limits on sentence length or paragraph length. ASD-STE100 does.
 - Skein requires review for the changes named in its review rules. The
   Committer's Guide recommends it for all non-trivial changes.
-- ASD-STE100 principles apply to technical documentation only, not to interface
-  text or commit messages.
+- ASD-STE100 principles apply to technical documentation and commit messages,
+  not to interface text.
 - Interface text can use contractions and humor. The Documentation Project
   avoids both.
