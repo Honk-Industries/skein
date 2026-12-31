@@ -15,7 +15,7 @@ delegation policy, history rendering, sandboxed tool execution, a multi-turn
 COBOL worker engine, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 202 automated tests, including differential tests against
+shims in C. It passes 203 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
 sandbox confinement/validation/termination, configuration validation, role
@@ -77,10 +77,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 1,595 |
 | `tests/osshim_probe.c` | 83 |
-| `tests/test_*.py` | 12,429 |
+| `tests/test_*.py` | 12,580 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 991 |
 | `diff/src/main.rs` differential harness | 1,266 |
-| **Test/harness total** | **16,364** |
+| **Test/harness total** | **16,515** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
@@ -232,10 +232,10 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   `docs/orchestrator-benchmark.md`.
 - Multi-turn worker against a deterministic loopback mock (five repetitions,
   median, macOS `/usr/bin/time -l` max RSS across the process and waited-for
-  children): direct COBOL worker one request 0.048 s and 174.6 MiB; direct
-  two-request tool loop 0.089 s and 174.9 MiB; COBOL lead plus one COBOL
-  worker 0.090 s and 174.8 MiB; COBOL lead plus two concurrent read-only COBOL
-  workers (four requests) 0.108 s and 174.8 MiB. The fixed
+  children): direct COBOL worker one request 0.049 s and 174.7 MiB; direct
+  two-request tool loop 0.091 s and 174.9 MiB; COBOL lead plus one COBOL
+  worker 0.091 s and 174.9 MiB; COBOL lead plus two concurrent read-only COBOL
+  workers (four requests) 0.110 s and 174.9 MiB. The fixed
   multi-megabyte buffers in the worker (JSON, provider, history, tool, sandbox,
   role policy, journal) dominate memory. Mock accounting was `$0.000001` per
   request (`$0.000002` per two-turn worker, `$0.000004` for two workers); real

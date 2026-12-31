@@ -48,12 +48,13 @@ budgets are not a shared batch pool.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 50 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 51 deterministic, loopback-only
 tests:
 
 | Area | Tests |
 | --- | --- |
 | Multi-turn delegation | `test_multi_turn_delegation_builder_and_reviewer` (writable builder runs alone per `SUB-02`; read-only reviewer runs in a separate batch) |
+| Self-hosting mock development | `test_self_hosting_lead_workers_develop_and_compile_cobol` (COBOL builder edits/compiles/runs `hello.cob` with `cobc`; read-only COBOL reviewer verifies source; Rust journals/request-check) |
 | Dispatch policy | `test_orchestrator_rejects_multiple_jobs_with_writable_subagent` |
 | Cancellation | `test_orchestrator_cancellation_stops_worker_and_tool`, `test_direct_worker_cancellation_while_waiting_for_model` |
 | Failed tools | `test_failed_tool_invalid_arguments_and_unsupported_continue`, `test_failed_tool_nonzero_exit_and_resource_usage_continue`, `test_failed_tool_timeout_continues`, `test_failed_tool_call_limit_continues` |

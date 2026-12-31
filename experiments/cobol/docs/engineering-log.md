@@ -327,6 +327,45 @@ State after redirect fix and coverage follow-up (`f28faab` + follow-up):
   `timeout_ms/1000`; `pid <= 1` synthetic placeholder; DNS outside deadline;
   context shortening, lead-terms intersection, shared budgets, non-`exec`
   tools, and other documented gaps.
+
+## Self-hosting mock verification milestone (2026-12-31, `534a064`)
+
+- Fixed the sandbox `SDKROOT`/`DEVELOPER_DIR` environment lengths (51/35 bytes,
+  previously 55/38 so `sp_is_dir` never matched). Sandboxed commands can now
+  compile and run GnuCOBOL programs with `cobc`; differential environment test
+  includes `SDKROOT`.
+- Added `test_self_hosting_lead_workers_develop_and_compile_cobol`: a COBOL
+  lead delegates to a writable COBOL builder that edits `hello.cob`, compiles
+  it with `cobc`, and runs the binary (`hello-cobol-developed`), then a
+  read-only COBOL reviewer verifies the source in a separate batch. Both
+  journals are Rust-readable/clean/finished, and all model request bodies match
+  Rust `request-check`.
+- Redirect responses now follow Rust refused-cost billing/HTTP status
+  (`failed`, HTTP 302, `unknown/http_error_302`).
+- Sandbox probe covers cancelled-before-spawn `endval=0`; acceptance
+  cancellation test accepts either pre-spawn refusal (`ran:false`) or active
+  cancellation (`ran:true`) depending on signal timing.
+
+State after `534a064`:
+
+- **203 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 79.596 s), including 51 acceptance tests.
+- Production source: 33,502 COBOL lines + 1,784 C lines = 35,286 lines
+  (C shims 5.1%).
+- Tests/harness: 1,595 COBOL probe lines + 83 C shim probe lines, 12,580
+  Python test lines, 991 benchmark lines, 1,266 Rust differential harness
+  lines; total 16,515 lines.
+- Worker benchmark (five repetitions, median): direct one-request 0.049 s /
+  174.7 MiB; direct two-request tool loop 0.091 s / 174.9 MiB; lead + one
+  worker 0.091 s / 174.9 MiB; lead + two read-only workers 0.110 s / 174.9
+  MiB. Mock cost `$0.000001` per request; real paid cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T11:57:13Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle
+  $4.096890 = **$6.708753**.
+- Demonstrated in the mock environment: COBOL lead + COBOL workers can edit,
+  compile, and verify a COBOL program (self-development workflow). This is a
+  deterministic mock-provider demonstration, not a claim that the COBOL
+  implementation has full Skein feature parity.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP
