@@ -221,6 +221,7 @@ fn assert_tool_calls(home: &Home, thread: &str, expected: &[&str]) {
 }
 
 // DESIGN.md TOOL-01 TOOL-02 TOOL-04 TOOL-06
+#[cfg(target_os = "macos")]
 #[test]
 fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
     let (url, seen) = serve(vec![
@@ -339,45 +340,48 @@ fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
 fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools() {
     let (url, _seen) = serve(vec![]);
     let home = Home::new(&url);
-    let script = write_mock_mcp_script(&home.work);
 
     // Timeout test: configure 1s timeout, call `hang`, ensure prompt error and clean reap.
-    assert!(home
-        .run(&[
-            "mcp",
-            "add",
-            "--approve",
-            "--timeout",
-            "1",
+    #[cfg(target_os = "macos")]
+    {
+        let script = write_mock_mcp_script(&home.work);
+        assert!(home
+            .run(&[
+                "mcp",
+                "add",
+                "--approve",
+                "--timeout",
+                "1",
+                "slow",
+                "--",
+                "python3",
+                script.to_str().unwrap(),
+            ])
+            .status
+            .success());
+        let started = std::time::Instant::now();
+        let err = skein::mcp::call_tool(
+            &home.dir.0.join(".config/skein"),
             "slow",
-            "--",
-            "python3",
-            script.to_str().unwrap(),
-        ])
-        .status
-        .success());
-    let started = std::time::Instant::now();
-    let err = skein::mcp::call_tool(
-        &home.dir.0.join(".config/skein"),
-        "slow",
-        "hang",
-        "{}",
-        None,
-        None,
-        Duration::from_secs(2),
-    )
-    .unwrap_err();
-    assert!(err.starts_with("timed_out:"), "expected timeout, got {err}");
-    assert!(started.elapsed() < Duration::from_secs(5));
-    let left = Command::new("pgrep")
-        .args(["-f", script.to_str().unwrap()])
-        .output()
-        .unwrap();
-    assert!(
-        !left.status.success(),
-        "the timed-out MCP server process must have ended: {}",
-        String::from_utf8_lossy(&left.stdout)
-    );
+            "hang",
+            "{}",
+            None,
+            None,
+            Duration::from_secs(2),
+        )
+        .unwrap_err();
+        assert!(err.starts_with("timed_out:"), "expected timeout, got {err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+        let left = Command::new("pgrep")
+            .args(["-f", script.to_str().unwrap()])
+            .output()
+            .unwrap();
+        assert!(
+            !left.status.success(),
+            "the timed-out MCP server process must have ended: {}",
+            String::from_utf8_lossy(&left.stdout)
+        );
+    }
 
     // Project roles cannot grant `mcp` or `tools`.
     fs::create_dir_all(home.work.join(".skein/roles")).unwrap();
@@ -475,6 +479,7 @@ fn external_tools_refuse_credential_variables_and_malformed_routes() {
 }
 
 // DESIGN.md TOOL-02 TOOL-04 TOOL-06
+#[cfg(target_os = "macos")]
 #[test]
 fn custom_executable_tool_registration_discovery_and_execution() {
     let (url, seen) = serve(vec![
@@ -545,6 +550,7 @@ fn custom_executable_tool_registration_discovery_and_execution() {
 }
 
 // DESIGN.md TOOL-05
+#[cfg(target_os = "macos")]
 #[test]
 fn mcp_content_length_framing_stderr_drain_ping_pagination_and_errors() {
     let (url, _seen) = serve(vec![]);

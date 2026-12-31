@@ -143,6 +143,7 @@ fn exec(command: &str) -> Value {
 }
 
 // DESIGN.md CC-02
+#[cfg(target_os = "macos")]
 #[test]
 fn skein_stores_the_conversation_and_runs_all_commands() {
     let home = Home::new(json!([
@@ -218,6 +219,7 @@ fn skein_stores_the_conversation_and_runs_all_commands() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn claude_code_subagent_runs_in_a_separate_process() {
     let send = json!({"name": "mcp__skein__delegate", "input": {"subagents": [{"name": "one", "task": "Read a.txt"}]}});
@@ -269,6 +271,7 @@ fn claude_code_subagent_runs_in_a_separate_process() {
 }
 
 // DESIGN.md CTX-03
+#[cfg(target_os = "macos")]
 #[test]
 fn compacted_conversation_is_rejected() {
     let home = Home::new(json!([{"compacts": true, "text": "As we said."}]));
@@ -306,6 +309,7 @@ fn kind(r: &Record) -> char {
 }
 
 // DESIGN.md CC-01 CC-04
+#[cfg(target_os = "macos")]
 #[test]
 fn claude_code_runs_only_on_the_subscription() {
     std::thread::scope(|s| {
@@ -408,6 +412,7 @@ fn claude_code_runs_only_on_the_subscription() {
 }
 
 // DESIGN.md CC-02 CC-03
+#[cfg(target_os = "macos")]
 #[test]
 fn builtin_claude_code_tools_are_rejected() {
     let home = Home::new(json!([{"text": "Hm."}]));
@@ -459,6 +464,7 @@ fn builtin_claude_code_tools_are_rejected() {
     assert_eq!(out, "ran false read false wrote false\n", "{err}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn incomplete_claude_code_response_is_rejected() {
     // The configured path is a script that cannot be run, and the error explains what to change.
@@ -529,6 +535,7 @@ fn incomplete_claude_code_response_is_rejected() {
 }
 
 // DESIGN.md WORK-02
+#[cfg(target_os = "macos")]
 #[test]
 fn stop_ends_claude_code_and_keeps_partial_text() {
     let home = Home::new(json!([{"text": "Well, ", "hang": true}, {"text": "Now."}]));
@@ -567,6 +574,7 @@ fn stop_ends_claude_code_and_keeps_partial_text() {
 }
 
 /// Claude discloses a summary or an empty block. The summary is displayed and never returned.
+#[cfg(target_os = "macos")]
 #[test]
 fn thinking_is_recorded_as_a_summary_and_not_returned() {
     let home = Home::new(json!([
@@ -608,6 +616,7 @@ fn thinking_is_recorded_as_a_summary_and_not_returned() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn stop_after_the_last_word_is_not_a_failure() {
     let home = Home::new(json!([{"text": "Well.", "hang": "before the result"}, {"text": "Now."}]));
@@ -644,6 +653,7 @@ fn stop_after_the_last_word_is_not_a_failure() {
     assert!(failed.iter().all(|e| e["stopped"] == true), "{failed:?}");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn text_cannot_close_the_tags_of_the_conversation() {
     let home =
@@ -713,6 +723,7 @@ fn claude_code_route_rejects_unsupported_settings() {
 /// The process accepts only tool results, so with a new message it has to be restarted with the
 /// whole conversation.
 // DESIGN.md WORK-04
+#[cfg(target_os = "macos")]
 #[test]
 fn queued_messages_reach_claude_code() {
     let home = Home::new(
@@ -737,6 +748,7 @@ fn queued_messages_reach_claude_code() {
     assert_eq!(order, "otsMmTtsMm");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn image_is_passed_to_claude_code_as_an_image() {
     let home = Home::new(json!([{"text": "A window."}]));
@@ -763,6 +775,7 @@ fn image_is_passed_to_claude_code_as_an_image() {
 }
 
 /// Two refreshes that run at the same time keep each other's results.
+#[cfg(target_os = "macos")]
 #[test]
 fn concurrent_model_refreshes_keep_each_result() {
     let home = Home::new(json!([]));
@@ -859,6 +872,7 @@ fn concurrent_model_refreshes_keep_each_result() {
 
 /// A refresh asks only for the list of models. It changes neither routes nor roles, and a failure
 /// keeps the previous list.
+#[cfg(target_os = "macos")]
 #[test]
 fn refreshing_models_updates_only_the_saved_list() {
     let home = Home::new(json!([]));
@@ -1024,4 +1038,22 @@ fn claude_route_readiness_is_local_and_never_contacts_claude() {
         skein::role::RouteReadiness::NotReady(note) if note.contains("extra usage is turned off")
     ));
     assert!(home.handed().is_empty() && home.steps_begun() == 0);
+}
+
+/// Claude Code transport requires the macOS sandbox. Other platforms refuse it before starting.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn claude_code_routes_require_macos() {
+    let home = Home::new(json!([{"text": "Hi."}]));
+    let (ok, out, err) = home.skein(&["ask", "-r", "talk", "-n", "t", "?"]);
+    assert!(
+        !ok && out.is_empty() && err.contains("routes through Claude Code currently require macOS"),
+        "{out}{err}"
+    );
+    assert!(home.handed().is_empty(), "no message may reach Claude Code");
+    let (ok, out, err) = home.skein(&["refresh", "--models"]);
+    assert!(
+        !ok && out.is_empty() && err.contains("routes through Claude Code currently require macOS"),
+        "{out}{err}"
+    );
 }

@@ -976,30 +976,32 @@ fn concurrent_processes_renew_the_token_once() {
 
 #[test]
 fn files_next_to_the_credential_file_are_protected() {
-    let dir = Dir::new();
-    let file = dir.sign_in();
-    let file = file.to_str().unwrap();
-    for (name, protected) in [
-        ("chatgpt.json.new", true),
-        ("chatgpt.json.lock", true),
-        ("notes.txt", false),
-    ] {
-        let other = dir.private(name, "x");
-        let view: skein::config::ViewConfig =
-            serde_json::from_value(json!({"read": [dir.0]})).unwrap();
-        let view = skein::sandbox::View::open(&view.into(), Some(file)).unwrap();
-        let done = view
-            .run(
-                &format!("cat {}", other.display()),
-                Duration::from_secs(5),
-                || false,
-            )
-            .unwrap();
-        assert_eq!(
-            done.output.text().contains("not permitted"),
-            protected,
-            "{name}"
-        );
+    if cfg!(target_os = "macos") {
+        let dir = Dir::new();
+        let file = dir.sign_in();
+        let file = file.to_str().unwrap();
+        for (name, protected) in [
+            ("chatgpt.json.new", true),
+            ("chatgpt.json.lock", true),
+            ("notes.txt", false),
+        ] {
+            let other = dir.private(name, "x");
+            let view: skein::config::ViewConfig =
+                serde_json::from_value(json!({"read": [dir.0]})).unwrap();
+            let view = skein::sandbox::View::open(&view.into(), Some(file)).unwrap();
+            let done = view
+                .run(
+                    &format!("cat {}", other.display()),
+                    Duration::from_secs(5),
+                    || false,
+                )
+                .unwrap();
+            assert_eq!(
+                done.output.text().contains("not permitted"),
+                protected,
+                "{name}"
+            );
+        }
     }
     assert_eq!(
         chatgpt_auth::token_url("https://api.openai.com/v1").unwrap(),

@@ -183,17 +183,20 @@ fn recorded(dir: &Dir) -> (PathBuf, RunConfig, Arc<Mutex<Vec<Value>>>) {
     fs::write(ws.join("notes.txt"), "the notes").unwrap();
     let good = json!({"command": "cat notes.txt"}).to_string();
     let missing = json!({"command": "cat nope.txt"}).to_string();
-    let (url, seen) = serve(vec![
-        says("hello"),
-        calls(&[("c1", "exec", &good), ("c2", "exec", &missing)]),
-        says("done"),
-    ]);
+    let replies = if cfg!(target_os = "macos") {
+        vec![
+            says("hello"),
+            calls(&[("c1", "exec", &good), ("c2", "exec", &missing)]),
+            says("done"),
+        ]
+    } else {
+        vec![says("hello"), says("done")]
+    };
+    let (url, seen) = serve(replies);
     let cfg = config(&url, &ws);
     let thread = dir.0.join("thread");
     run(&cfg, "a", "hi", &thread).unwrap();
-    if cfg!(target_os = "macos") {
-        run(&cfg, "b", &"long ".repeat(9000), &thread).unwrap();
-    }
+    run(&cfg, "b", &"long ".repeat(9000), &thread).unwrap();
     (thread, cfg, seen)
 }
 
@@ -352,11 +355,11 @@ fn requests_are_rebuilt_exactly_and_tool_errors_reach_the_model() {
     let (thread, _, seen) = recorded(&dir);
     let sent = seen.lock().unwrap().clone();
     assert_eq!(assert_rebuilds(&thread), sent.len());
+    assert!(
+        fs::read_dir(thread.join("blobs")).unwrap().count() > 0,
+        "a large record must be stored as a blob"
+    );
     if cfg!(target_os = "macos") {
-        assert!(
-            fs::read_dir(thread.join("blobs")).unwrap().count() > 0,
-            "a large record must be stored as a blob"
-        );
         let messages = sent.last().unwrap()["messages"].as_array().unwrap();
         let answers: Vec<&str> = messages
             .iter()
