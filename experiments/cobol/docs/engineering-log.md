@@ -196,6 +196,52 @@ Final verified state after `6f5dff8`:
   initial COBOL session $2.173135 + native worker/role session tree $0.438728 +
   multi-turn session tree $2.678348 = **$5.290211**. These are local
   OpenCode-recorded model API charges, not runtime cost of the COBOL program.
+- This verified milestone was committed and pushed to `origin/experiment/cobol`
+  at `394f49f` (with all review fixes, docs, log, and benchmark results
+  included). `main` was not modified and no release was published.
+
+## Worker lifecycle milestone (2026-12-31, `5a5917e`)
+
+Implemented in `5a5917e` on top of the pushed milestone:
+
+- `SUB-09` lead-death watcher via kqueue for job `pid > 1` (synthetic
+  `pid <= 1` placeholder deliberately unwatched): dead lead fails before journal
+  creation; lead exit during a turn appends `End stopped` with detail
+  `its lead is no longer running`.
+- Bounded busy retry for verified-zero 429/503 replies using `Retry-After` or
+  `[2,5,15]` defaults, capped at 60 s, bounded by remaining wall time and
+  request limits, with cancellation/lead-loss checks during interruptible
+  sleeps.
+- Final-answer instruction injection (`answer_now` / `params["last"]`) with
+  Rust-identical `tell_last` history rendering (final and historical last),
+  tool refusal after the instruction, and counted limit `End` records.
+- Tests added for lead death, busy retry/cancellation, answer-now injection
+  and refusal, wall-time reserve, and history `tell_last`; acceptance suite is
+  now 42 tests, total suite 187 tests.
+
+State after `5a5917e`:
+
+- **187 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 62.974 s).
+- Production source: 33,096 COBOL lines + 1,723 C lines = 34,819 lines
+  (C shims 4.9%).
+- Tests/harness: 1,581 COBOL probe lines + 83 C shim probe lines, 11,174
+  Python test lines, 991 benchmark lines, 1,263 Rust differential harness
+  lines; total 15,092 lines.
+- Worker benchmark (five repetitions, median, macOS `/usr/bin/time -l` max RSS
+  across process and waited-for children): direct one-request 0.047 s / 174.6
+  MiB; direct two-request tool loop 0.085 s / 174.8 MiB; lead + one worker
+  0.089 s / 174.8 MiB; lead + two read-only workers 0.108 s / 174.8 MiB. Mock
+  cost `$0.000001` per request; real paid cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T10:54:21Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle
+  $2.996727 = **$5.608590**.
+- Remaining limitations: busy-retry route timeout derived from
+  `timeout_ms/1000`; `pid <= 1` unwatched synthetic placeholder; answer-now
+  refusal stops immediately rather than allowing one extra spare instruction;
+  non-retryable busy stops without `End`; context shortening, lead-terms
+  intersection, shared batch budgets, non-`exec` tools, and other documented
+  gaps remain.
 - Residual limitations are explicit in [limitations.md](limitations.md) and
   [parity-matrix.md](parity-matrix.md), including synchronous DNS outside the
   HTTP deadline, synthetic job API/shared budgets, bounded diagnostic

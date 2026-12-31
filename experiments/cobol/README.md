@@ -29,14 +29,18 @@ Implemented and tested:
   provider client in-process with an exact Rust-compatible request body and
   `request_sha256`, executes authorized `exec` tool calls through the sandbox,
   handles tool results and failures, continues the conversation across model
-  turns, enforces request/tool/time limits and cancellation, and appends Open,
-  Terms, Say, Intent, Receipt and End records through the COBOL journal writer.
-  Acceptance tests launch the COBOL lead with one or two COBOL workers against
-  a deterministic loopback mock provider and verify the journals with the
-  production Rust journal reader, ending derivation, and request reconstruction.
+  turns, enforces request/tool/time limits and cancellation, watches its lead's
+  process (`SUB-09`), retries bounded busy replies, injects the final-answer
+  instruction and `params["last"]` on the reserved request, refuses tools after
+  that instruction, and appends Open, Terms, Say, Intent, Receipt and End
+  records through the COBOL journal writer. Acceptance tests launch the COBOL
+  lead with one or two COBOL workers against a deterministic loopback mock
+  provider and verify the journals with the production Rust journal reader,
+  ending derivation, and request reconstruction.
 - History rendering (`src/history.cob`): renders journal records into the exact
   Rust Chat Completions message history, including assistant tool calls,
-  tool results, `not_run`/`outcome_unknown` fallbacks, and piped input framing.
+  tool results, `not_run`/`outcome_unknown` fallbacks, piped input framing, and
+  `tell_last` final/historical `params["last"]` instruction injection.
 - Tool execution (`src/tool.cob`): byte-exact Rust `exec` tool schema and
   sandboxed tool result construction with strict argument validation, output
   truncation reporting, exit/signal/timeout/cancel outcomes, protected-file
@@ -73,8 +77,7 @@ Implemented and tested:
 Partial or not ported: role `settings` assembly, route file loading/selection,
 offers/specialists, route readiness (see
 [docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
-tools, web/search, full thread navigation/CLI, worker final-answer injection,
-busy retry, context shortening, lead-death watching (`SUB-09`), and full
+tools, web/search, full thread navigation/CLI, context shortening, and full
 feature parity. See [docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 

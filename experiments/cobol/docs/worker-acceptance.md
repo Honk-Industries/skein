@@ -48,7 +48,7 @@ budgets are not a shared batch pool.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 34 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 42 deterministic, loopback-only
 tests:
 
 | Area | Tests |
@@ -63,6 +63,9 @@ tests:
 | Single writer | `test_run_lock_rejects_second_worker_and_preserves_journal` |
 | Continuation validation | `test_continuation_rejects_wrong_role_before_say`, `test_continuation_rejects_changed_route_before_say`, `test_continuation_route_stream_setting_revalidated`, `test_continuation_writable_thread_keeps_writes`, `test_continuation_rejects_writable_thread_changes_false`, `test_continuation_write_access_bypass_cannot_escape_sub02`, `test_continuation_read_only_thread_stays_read_only`, `test_continuation_rejects_read_only_thread_changes_true`, `test_continuation_uses_recorded_system_and_folder`, `test_continuation_rejects_recorded_view_no_longer_allowed`, `test_continuation_without_view_keeps_tools_disabled` |
 | Limits and IDs | `test_direct_worker_rejects_oversized_stdin`, `test_concurrent_workers_have_distinct_intent_ids` (collision-resistant IDs: pid, wall time, record count, full thread hash) |
+| Lead death (`SUB-09`) | `test_lead_death_stops_worker_after_model_response`, `test_lead_death_dead_pid_fails_before_journal` |
+| Busy retry | `test_busy_retry_after_retries_then_finishes`, `test_worker_cancellation_during_busy_retry` |
+| Final-answer instruction | `test_answer_now_injects_final_instruction_on_last_request`, `test_answer_now_tool_refusal_and_request_limit_end`, `test_answer_now_tool_refusal_wall_time_limit_detail`, `test_answer_now_by_wall_time_reserve` |
 
 `tests/test_cobol_worker.py` adds 10 worker smoke tests for single-turn,
 continuation, provider error/busy, missing route, unicode round-trips,
@@ -79,9 +82,9 @@ accepted by production Rust Skein.
 ## Limits of this milestone
 
 The milestone is a deterministic mock-provider demonstration, not feature
-parity. Only the `exec` tool is implemented. The worker does not inject the
-Rust `answer_now` final-request instruction, does not retry busy replies, does
-not shorten context, does not intersect the lead's recorded journal terms, and
-does not watch for lead death (`SUB-09`). Shared batch request/time budgets are
-not modeled. See [limitations.md](limitations.md) and
+parity. Only the `exec` tool is implemented. The worker does not shorten
+context or intersect the lead's recorded journal terms; shared batch
+request/time budgets are not modeled. Lead-death watching (`SUB-09`), bounded
+busy retry, and final-answer instruction injection/refusal are implemented and
+covered by the acceptance tests. See [limitations.md](limitations.md) and
 [parity-matrix.md](parity-matrix.md).

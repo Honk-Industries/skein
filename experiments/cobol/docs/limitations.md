@@ -71,37 +71,43 @@ job's own limits.
   writer. The Rust reader and request reconstruction validate the journals.
 - The COBOL worker is not the full Rust worker engine. It only supports the
   `exec` tool (no MCP, custom, web, search, clarify, or subagent delegation
-  tools). It does not inject the Rust `answer_now` final-request instruction,
-  retry busy responses, shorten context, intersect the lead's recorded journal
-  terms, or watch its lead's death (`SUB-09`). It uses a fixed tool-time
-  reserve similar to Rust, but does not implement every `answer_now` refusal
-  path. Its job JSON extends the Rust `SubagentJob` shape with an object
-  `route` plus optional `folder`, `system`, `timeout_ms` and `config_dir`
-  fields for direct mock routing. On continuation it revalidates recorded
-  role/route (including `stream` settings)/write access/terms and keeps the
-  thread's access/system/folder; request IDs are collision-resistant using
-  pid, wall time, record count, and the full thread hash (not a mathematical
-  global uniqueness guarantee); provider timeouts are capped by remaining turn
-  time and cancellation is checked in the transport. Continuation of a thread
-  whose recorded route has other settings not modeled by the job schema
-  (`prompt_cache`, `max_tokens`, `request`, etc.) is rejected as a route
-  mismatch rather than matched.
+  tools). It does not shorten context or intersect the lead's recorded journal
+  terms. It watches its lead's death (`SUB-09`) using kqueue for `pid > 1`
+  (synthetic jobs with `pid <= 1` are deliberately unwatched placeholders),
+  retries bounded busy responses using `Retry-After` or `[2,5,15]` delays,
+  injects the Rust `answer_now` instruction and `params["last"]` on the
+  reserved request, and refuses tools after that instruction. On a final-step
+  tool refusal it stops immediately with a limit `End`; Rust can occasionally
+  send one more instruction when spare requests exist. Its job JSON extends
+  the Rust `SubagentJob` shape with an object `route` plus optional `folder`,
+  `system`, `timeout_ms` and `config_dir` fields for direct mock routing. On
+  continuation it revalidates recorded role/route (including `stream`
+  settings)/write access/terms and keeps the thread's access/system/folder;
+  request IDs are collision-resistant using pid, wall time, record count, and
+  the full thread hash (not a mathematical global uniqueness guarantee);
+  provider timeouts are capped by remaining turn time and cancellation is
+  checked in the transport. Busy-retry remaining-time checks derive the route
+  timeout from `timeout_ms / 1000` because the synthetic route object has no
+  `timeout_seconds` field. Continuation of a thread whose recorded route has
+  other settings not modeled by the job schema (`prompt_cache`, `max_tokens`,
+  `request`, etc.) is rejected as a route mismatch rather than matched.
 - The synthetic orchestrator job API does not run production `Lead::prepare`:
   request/time limits are per worker job rather than divided from a shared
   batch pool, and jobs with one request or one second are unit cases even
   though production requires minimums. `SUB-02` (a writable subagent must be
   dispatched alone) is enforced by the orchestrator.
-- `SUB-09` worker-side lead-death watching is not implemented in COBOL. The
-  orchestrator does implement the renewal exception check during SIGKILL
-  escalation, but that path is not covered by an automated test.
+- `SUB-09` worker-side lead-death watching is implemented for `pid > 1`; the
+  orchestrator renewal exception check during SIGKILL escalation remains not
+  covered by an automated timed test.
 - The wait-limit fallback path is implemented but not covered by a timed
   differential test; cancellation and SIGKILL escalation are covered.
 - Worker stdout is drained into a bounded buffer but not reported in results,
   matching the Rust subagent path that sends stdout to `/dev/null`.
-- History rendering ignores pictures/offers, `Shortened`/`Undone`, reasoning
-  `items`/`reasoning_content`, delegate `for_model` rewriting, `params["last"]`,
-  and `ask_user` crash-recovery fallback. The worker emits no such records in
-  the mock environment.
+- History rendering now handles final and historical `params["last"]`
+  (`tell_last`); it still ignores pictures/offers, `Shortened`/`Undone`,
+  reasoning `items`/`reasoning_content`, delegate `for_model` rewriting, and
+  `ask_user` crash-recovery fallback. The worker emits no such records in the
+  mock environment.
 
 ## Provider gaps
 
@@ -111,9 +117,9 @@ job's own limits.
 - TLS uses macOS SecureTransport and compiles, but the offline test suite only
   exercises plain HTTP loopback mocks. Certificate validation and real HTTPS
   endpoints were not exercised without network approval.
-- Retry policy is not implemented inside the provider. HTTP 429/503 returns a
-  `busy` reply with `again_in` parsed from `Retry-After`, leaving retry
-  decisions to a caller.
+- The provider itself does not retry; HTTP 429/503 returns a `busy` reply with
+  `again_in` parsed from `Retry-After`, and the worker performs bounded
+  cancellation-aware retries for verified-zero replies.
 - Streaming tool call deltas are not accumulated; non-streaming tool calls are
   passed through as JSON. Responses require complete Content-Length/SSE
   framing, matching named model (or `only_as`, with OpenRouter `-YYYYMMDD`
