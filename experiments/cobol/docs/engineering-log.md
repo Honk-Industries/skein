@@ -521,3 +521,84 @@ Failed approaches / lessons recorded during this milestone:
 - Provider bounds checks alone cannot be reached through the CLI profile limit
   in ordinary use, so an explicit probe exercises the final-body-copy overflow
   path; the bounds remain enforced as defense in depth.
+
+## Upstream Rust 0.5.2 merge and POSIX writer lock
+
+`origin/main` advanced to Rust Skein 0.5.2 (production binaries rebuilt as
+`skein 0.5.2`). The merge brought a writer-lock change: Rust now uses a POSIX
+`fcntl(F_SETLK)` record lock through `durability::hold_path`, and on Linux also
+holds `flock` alongside it. COBOL still used `flock` only, which is independent
+on Linux and did not match Rust's fork non-inheritance guarantee. Updated the
+C shim and callers:
+
+- `sp_flock_hold` and `sp_flock_exclusive` now acquire a whole-file POSIX
+  record lock (`F_WRLCK` via `F_SETLK`), mapping `EAGAIN`/`EACCES` to the
+  existing `35` contention sentinel, and also hold `flock` on Linux. Same-file
+  run-lock detection compares `(dev, ino)` instead of path bytes.
+- Lock error prefix changed from `flock error:` to Rust's `lock error:`; the
+  existing numeric-errno wording limitation remains.
+- Tests cover both `flock` and POSIX `lockf` contention, cross-process Rust and
+  COBOL recovery lock refusal, and a forked child not retaining the parent's
+  lock after release.
+
+## Context usage and automatic shortening (`8cc5bf9` + review fixes)
+
+Added `src/context_usage.cob` (`CONTEXT-OF-THREAD`, `CONTEXT-NEWEST`,
+`CONTEXT-SHORTENED`), `Shortened` record application in `src/history.cob`,
+route `context_tokens`/`shorten_at` validation and automatic `Shortened`
+emission in `src/worker.cob`, Rust `context-usage` and `journal-newest`
+differential commands, probes, differential tests, and acceptance tests.
+
+Mistral 5 Flash reviewed the increment and reported findings; fixes:
+
+| Finding | Reproduction | Fix |
+| --- | --- | --- |
+| Nested `output`/`omitted_bytes` replaced or removed at every object depth | Nested `output:"KEEP"` replaced and nested `omitted_bytes` deleted while Rust changes only top-level fields | Serializer applies replacement/removal only at root depth (`CT-SS-DEPTH = 1`); regression test asserts nested fields preserved. |
+| Duplicate keys rejected by strict JSON parser while `serde_json` keeps last value | `{"metric":1,"metric":2,...}` stayed unshortened in COBOL while Rust shortened with `metric:2` | Added `JSON-PARSE-LAST` mode that detaches earlier duplicate entries so last value wins; used for tool-content shortening; test covers top-level and nested duplicate keys. Raw numeric lexemes (for example `1e2`) remain verbatim and are documented as a limitation; the supported `exec` content schema uses integer-only fields. |
+| Shortening ran after wall-limit/`answer_now` decisions | Shortening could cross the deadline and still send a request without the final-answer instruction | `WK-MODEL-REQUEST` now shortens, rechecks wall time, then computes `answer_now`, matching Rust `engine.rs` order. |
+| Pictures counted in context accounting but no omitted-images notice | User-requested shortening with `a.png` rendered only text in COBOL while Rust added the V3 notice | `HS-SAY-OMITTED-IMAGES` appends the exact V3 omitted-images notice with `the user`/`Skein` actor and comma-separated names before the boundary; tests cover both wordings. Attached image content after the boundary remains documented as not rendered. |
+| Threshold-noop test never reached the `at / 10` saving filter | One tool result makes Rust `newest()` return `None` on exhaustion, so the filter was untested | Added `test_automatic_shortening_saving_filter_noop`: long task, two tool outputs, context above threshold, `newest` kept with savings below `at / 10`, no `Shortened` record, and request-check matches. |
+
+## Demanding mock self-hosting workloads and benchmark (`7806b20`, `896cc15`)
+
+Added `tests/test_self_hosting_workloads.py` (5 tests) and
+`bench/bench_self_hosting.py`:
+
+- Multi-file COBOL builder creates, compiles, and runs two COBOL files; a
+  read-only reviewer checks source and binary behavior.
+- Failed `cobc` compile is observed as a failed tool receipt, repaired, and
+  compiled/run successfully.
+- Builder compiles a COBOL program, then two read-only reviewers verify source
+  and binary concurrently with a barrier proving overlap.
+- Role `max_tool_calls` and `max_requests` limits are enforced during real
+  COBOL compile/run self-hosting work with settled accounting and Rust
+  request-check.
+- Self-hosting benchmark (5 repetitions, median): single builder
+  0.240 s / 179.1 MiB (2 requests, `$0.000002`); builder then reviewer
+  0.363 s / 179.1 MiB (4 requests, `$0.000004`); failure-and-repair
+  0.312 s / 179.2 MiB (3 requests, `$0.000003`); builder then two concurrent
+  read-only reviewers 0.376 s / 179.1 MiB (6 requests, `$0.000006`).
+
+State after this milestone:
+
+- **236 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`), including 56 worker acceptance tests and 5 self-hosting
+  workload tests.
+- Production source: 35,725 COBOL lines + 1,899 C lines = 37,624 lines
+  (C shims 5.0%).
+- Tests/harness: 1,683 COBOL probe lines + 121 C shim probe lines, 15,890
+  Python test lines, 2,036 benchmark lines, 1,303 Rust differential harness
+  lines; total 21,033 lines.
+- Worker benchmark (five repetitions, median): direct one-request 0.055 s /
+  178.7 MiB; direct two-request tool loop 0.103 s / 178.9 MiB; lead + one
+  worker 0.121 s / 178.9 MiB; lead + two read-only workers 0.130 s / 178.9
+  MiB. Mock cost `$0.000001` per request; real paid cost `$0`.
+- Residual limitations: raw numeric lexeme serialization in shortened tool
+  content; no user-requested shortening (`kept: null`); no attached image
+  content rendering after the shortening boundary; no lead journal-terms
+  intersection or shared batch budgets; upstream Rust 0.5.2 `still_running`
+  incomplete-termination reporting is not ported; inherited 4 MiB/8192-record
+  journal limits and fixed worker buffers (~179 MiB RSS).
+- Cumulative development-session spend snapshot at 2026-12-31T13:03:59Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
+  recovery/context/self-hosting $5.582933 = **$8.194796**.

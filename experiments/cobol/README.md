@@ -17,7 +17,8 @@ Implemented and tested:
 - Journal reader (`src/journal.cob`): framing, hash chain, torn/corrupt tail
   classification, blobs, record decoding and `Thread::check` semantics.
 - Journal writer (`src/journal_write.cob`): timestamped hash-chained appends,
-  large-record blobs, exclusive writer lock and durable append.
+  large-record blobs, POSIX record writer lock compatible with Rust Skein 0.5.2
+  (with `flock` alongside on Linux) and durable append.
 - Journal recovery (`src/recover.cob`): torn-tail recovery with exclusive
   writer lock, full verification before truncation, durable truncate, corrupt
   tail refusal, and differential tests against Rust `journal::recover`.
@@ -42,8 +43,14 @@ Implemented and tested:
   ending derivation, and request reconstruction.
 - History rendering (`src/history.cob`): renders journal records into the exact
   Rust Chat Completions message history, including assistant tool calls,
-  tool results, `not_run`/`outcome_unknown` fallbacks, piped input framing, and
-  `tell_last` final/historical `params["last"]` instruction injection.
+  tool results, `not_run`/`outcome_unknown` fallbacks, piped input framing,
+  `Shortened` record application to older tool output, and `tell_last`
+  final/historical `params["last"]` instruction injection.
+- Context usage and automatic shortening (`src/context_usage.cob`,
+  `src/worker.cob`): differential `Context` accounting (`of_thread`),
+  `journal::newest` output selection, V3 shortened-output notice, `Shortened`
+  journal records before model requests, and route `context_tokens`/
+  `shorten_at` validation and threshold enforcement.
 - Tool execution (`src/tool.cob`): byte-exact Rust `exec` tool schema and
   sandboxed tool result construction with strict argument validation, output
   truncation reporting, exit/signal/timeout/cancel outcomes, protected-file
@@ -80,8 +87,9 @@ Implemented and tested:
 Partial or not ported: role `settings` assembly, route file loading/selection,
 offers/specialists, route readiness (see
 [docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
-tools, web/search, full thread navigation/CLI, context shortening, and full
-feature parity. See [docs/parity-matrix.md](docs/parity-matrix.md) and
+tools, web/search, full thread navigation/CLI, user-requested shortening
+(`Shortened { kept: null }`), and full feature parity. See
+[docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 
 ## Build

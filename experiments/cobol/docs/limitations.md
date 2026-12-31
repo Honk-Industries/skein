@@ -20,6 +20,10 @@ uses fixed working-storage tables with explicit errors:
   command text 1 MiB; output limit 256..=262144 bytes.
 - History rendering: built message content 3 MiB, output/escape buffers 4 MiB,
   4096 tool calls per model reply, 4 MiB tool-call pool.
+- Context usage/shortening: journal record payloads and shortened-output
+  serialization buffers 4 MiB, JSON key pool 1 MiB, 1024-byte key names;
+  shortening input larger than 1 MiB remains outside history's current caps.
+  The extra fixed buffers raise worker RSS to roughly 179 MiB.
 - Tool execution: arguments 4 MiB, content 2 MiB, error 8 KiB; worker bounds
   tool calls to 1024 per reply and 2 MiB of decoded tool-call data.
 - Role policy: 32 view paths per role, 64 route/delegate/allow/subagent list
@@ -47,8 +51,11 @@ job's own limits.
   It does not validate record semantics before writing; callers must provide
   valid records. The worker holds a run-level `writer.lock` for its whole turn
   (journal appends in the same process use the `-2` sentinel and skip
-  re-locking), preventing concurrent worker interleaving. Continuation write
-  access must match the recorded thread (`SUB-02` bypass closed).
+  re-locking), preventing concurrent worker interleaving. The lock uses a POSIX
+  `fcntl(F_SETLK)` record lock matching Rust 0.5.2 (not inherited across
+  `fork`), with `flock` held alongside on Linux; same-file detection uses
+  `(dev, ino)` and the shim tracks one held run lock per process. Continuation
+  write access must match the recorded thread (`SUB-02` bypass closed).
 - `src/recover.cob` implements torn-tail recovery (`JOURNAL-RECOVER`) matching
   Rust `journal::recover`: v1 refusal, exclusive writer lock, full journal read
   before truncation, durable truncate via narrow `sp_truncate_sync`, clean
@@ -56,7 +63,7 @@ job's own limits.
   enforce `O_NOFOLLOW`, regular-file, link-count <=1, and owner-uid checks like
   Rust `own_file`; hard-linked/symlinked journals and locks are refused and
   left unchanged. It inherits `journal.cob` limits (4 MiB log, 8192 records,
-  partial nested validation); truncate/flock error wording uses numeric errno
+  partial nested validation); truncate/lock error wording uses numeric errno
   rather than OS display text. It does not implement fork, export, anchors, or
   v1 migration.
 - `src/result.cob` does not populate `sources` for web answers. `searched`
@@ -80,8 +87,22 @@ job's own limits.
   writer. The Rust reader and request reconstruction validate the journals.
 - The COBOL worker is not the full Rust worker engine. It only supports the
   `exec` tool (no MCP, custom, web, search, clarify, or subagent delegation
-  tools). It does not shorten context or intersect the lead's recorded journal
-  terms. It watches its lead's death (`SUB-09`) for `pid > 1` after verifying
+  tools). It does not intersect the lead's recorded journal terms. It computes
+  context usage and automatically appends `Shortened` records before model
+  requests when route `context_tokens`/`shorten_at` thresholds are reached,
+  using differential `journal::newest` selection, the `at / 10` output filter,
+  and exact V3 shortened-output notices in history. Shortening occurs before
+  the post-shortening wall-time recheck and `answer_now` decision, matching
+  Rust. It does not emit user-requested shortening (`Shortened { kept: null }`).
+  Shortened JSON reserialization replaces and removes only top-level `output`
+  and `omitted_bytes` and uses a duplicate-key-tolerant parse where the last
+  value wins; numeric lexemes are preserved verbatim, so non-integer numbers
+  (for example `1e2`) are not normalized to `serde_json`'s float formatting.
+  History omits pictures before the shortening boundary with the V3 omitted
+  images notice, but ignores attached image content after the boundary,
+  `Undone`, offers, reasoning items, delegate `for_model` rewriting, and
+  `ask_user` crash recovery. It watches its
+  lead's death (`SUB-09`) for `pid > 1` after verifying
   `getppid() == pid` (synthetic jobs with `pid <= 1` are deliberately
   unwatched placeholders), and async lead loss interrupts active HTTP and
   sandboxed command execution. It retries bounded busy responses only for

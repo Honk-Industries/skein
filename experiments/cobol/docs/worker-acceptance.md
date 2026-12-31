@@ -48,7 +48,7 @@ budgets are not a shared batch pool.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 52 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 56 deterministic, loopback-only
 tests:
 
 | Area | Tests |
@@ -68,6 +68,22 @@ tests:
 | Lead death (`SUB-09`) | `test_lead_death_stops_worker_during_model_response` (asserts `no_reply` + `unknown/http_transport_error`), `test_lead_death_stops_active_tool` (writable view; delayed side effect prevented), `test_lead_death_during_model_response_prevents_tool_call`, `test_lead_death_dead_or_nonparent_pid_fails_before_journal` |
 | Busy retry | `test_busy_retry_after_retries_then_finishes`, `test_local_and_metered_busy_not_retried`, `test_busy_retry_header_policy_not_retried`, `test_busy_retry_after_61_clears_again_in_with_error`, `test_busy_retry_limit_clears_again_in_on_fourth_receipt`, `test_worker_cancellation_during_busy_retry` |
 | Final-answer instruction | `test_answer_now_injects_final_instruction_on_last_request`, `test_answer_now_tool_refusal_and_request_limit_end`, `test_answer_now_spare_request_with_tool_choice_none`, `test_answer_now_spare_request_tool_calls_again_request_limit`, `test_answer_now_tool_refusal_wall_time_limit_detail`, `test_answer_now_by_wall_time_reserve` |
+| Context shortening | `test_automatic_context_shortening_shortens_older_tool_output`, `test_automatic_shortening_threshold_noop`, `test_automatic_shortening_saving_filter_noop`, `test_route_context_fields_validation` |
+
+`tests/test_self_hosting_workloads.py` adds 5 deterministic mock self-hosting
+workloads:
+
+- `test_self_hosting_multi_file_cobol_builder_and_reviewer`: writable builder
+  creates and compiles two COBOL files and runs the binary; read-only reviewer
+  checks source and behavior.
+- `test_self_hosting_failed_compile_then_repair`: failed `cobc` compile is
+  observed as a failed tool receipt, then repaired and run successfully.
+- `test_self_hosting_concurrent_read_only_reviewers`: builder compiles a COBOL
+  program, then two read-only reviewers verify source and binary concurrently.
+- `test_self_hosting_role_tool_call_limit_and_accounting`: `max_tool_calls`
+  refusal during self-hosting preserves accounting and journal history.
+- `test_self_hosting_role_request_limit_after_cobol_work`: `max_requests`
+  ending after real COBOL compile/run preserves accounting and request history.
 
 `tests/test_cobol_worker.py` adds 10 worker smoke tests for single-turn,
 continuation, provider error/busy, missing route, unicode round-trips,
@@ -84,9 +100,10 @@ accepted by production Rust Skein.
 ## Limits of this milestone
 
 The milestone is a deterministic mock-provider demonstration, not feature
-parity. Only the `exec` tool is implemented. The worker does not shorten
-context or intersect the lead's recorded journal terms; shared batch
-request/time budgets are not modeled. Lead-death watching (`SUB-09`), bounded
-busy retry, and final-answer instruction injection/refusal are implemented and
-covered by the acceptance tests. See [limitations.md](limitations.md) and
+parity. Only the `exec` tool is implemented. The worker does not intersect the
+lead's recorded journal terms; shared batch request/time budgets are not
+modeled, and user-requested shortening is not implemented. Lead-death watching
+(`SUB-09`), bounded busy retry, final-answer instruction injection/refusal, and
+automatic context shortening are implemented and covered by the acceptance
+tests. See [limitations.md](limitations.md) and
 [parity-matrix.md](parity-matrix.md).
