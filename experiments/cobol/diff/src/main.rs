@@ -764,14 +764,17 @@ fn main() {
         }
         Some("journal-render") => {
             if args.len() < 3 {
-                println!("{}", json!({"ok": false, "error": "usage: journal-render DIR [SYSTEM|-]"}));
+                println!("{}", json!({"ok": false, "error": "usage: journal-render DIR [SYSTEM|-] [LAST|-]"}));
                 std::process::exit(2);
             }
             let dir = Path::new(&args[2]);
             let system = args.get(3).map(String::as_str).filter(|s| *s != "-");
             let out = match journal::read(dir) {
                 Ok((thread, _tail)) => {
-                    let params = json!({"model": "mock", "prompt_version": 3});
+                    let mut params = json!({"model": "mock", "prompt_version": 3});
+                    if let Some(last) = args.get(4).map(String::as_str).filter(|s| *s != "-") {
+                        params["last"] = json!(last);
+                    }
                     let messages = skein::provider::chat::render(
                         "http://127.0.0.1:9/v1",
                         system,
@@ -1253,7 +1256,7 @@ fn main() {
             }));
         }
         _ => {
-            eprintln!("usage: journal-read DIR | journal-render DIR [SYSTEM|-] | request-check DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");
+            eprintln!("usage: journal-read DIR | journal-render DIR [SYSTEM|-] [LAST|-] | request-check DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");
             std::process::exit(2);
         }
     }

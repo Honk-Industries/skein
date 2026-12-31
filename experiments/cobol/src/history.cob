@@ -102,6 +102,13 @@
        01 HS-STDIN-CLOSE PIC X(9)
           VALUE X"0A3C2F737464696E3E".
        01 HS-ESCAPED-CLOSE PIC X(3) VALUE X"3C5C2F".
+       01 HS-LAST-BUF PIC X(1048576).
+       01 HS-LAST-LEN PIC S9(9) COMP-5.
+       01 HS-LAST-USER PIC S9(4) COMP-5.
+       01 HS-NL-ESC PIC X(4) VALUE X"5C6E5C6E".
+       01 HS-SCAN-INTENT PIC S9(9) COMP-5.
+       01 HS-INTENT-DONE PIC S9(4) COMP-5.
+       01 HS-INTENT-KIND PIC S9(4) COMP-5.
        LINKAGE SECTION.
        01 L-DIR PIC X(4096).
        01 L-DIRLEN PIC S9(9) COMP-5.
@@ -112,12 +119,16 @@
        01 L-OUTMAX PIC S9(9) COMP-5.
        01 L-OUTLEN PIC S9(9) COMP-5.
        01 L-ERR PIC X(512).
+       01 L-LAST PIC X(1048576).
+       01 L-LASTLEN PIC S9(9) COMP-5.
+       01 L-LAST-PRESENT PIC S9(4) COMP-5.
        PROCEDURE DIVISION.
        ENTRY "HISTORY-RENDER" USING L-DIR L-DIRLEN L-SYSTEM
              L-SYSTEMLEN L-SYSTEM-PRESENT L-OUT L-OUTMAX L-OUTLEN
-             L-ERR.
+             L-ERR L-LAST L-LASTLEN L-LAST-PRESENT.
            MOVE SPACES TO L-ERR HS-ERR HS-JERR
            MOVE 0 TO L-OUTLEN HS-OUTLEN HS-FAIL HS-NEED-COMMA
+           MOVE 0 TO HS-LAST-USER HS-LAST-LEN
            IF L-OUTMAX < 0 OR L-OUTMAX > HS-MAX-OUT
               MOVE "resource_limit: output capacity" TO HS-ERR
               MOVE 1 TO HS-FAIL
@@ -129,6 +140,22 @@
               MOVE 1 TO HS-FAIL
               PERFORM HS-FINISH
               GOBACK
+           END-IF
+           IF L-LAST-PRESENT = 1
+              IF L-LASTLEN < 0 OR L-LASTLEN > HS-MAX-STR
+                 MOVE "resource_limit: last instruction too large"
+                   TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 PERFORM HS-FINISH
+                 GOBACK
+              END-IF
+           ELSE
+              IF L-LAST-PRESENT NOT = 0
+                 MOVE "invalid last_present flag" TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 PERFORM HS-FINISH
+                 GOBACK
+              END-IF
            END-IF
            CALL "JOURNAL-READ" USING L-DIR L-DIRLEN L-ERR
              HS-TAILCODE HS-TAILOFF HS-TAILDETAIL
@@ -168,6 +195,16 @@
                     PERFORM HS-RENDER-RECEIPT
               END-EVALUATE
            END-PERFORM
+           IF HS-FAIL = 0
+              IF L-LAST-PRESENT = 1
+                 IF L-LASTLEN > 0
+                    MOVE L-LAST(1:L-LASTLEN)
+                      TO HS-LAST-BUF(1:L-LASTLEN)
+                 END-IF
+                 MOVE L-LASTLEN TO HS-LAST-LEN
+                 PERFORM HS-TELL-LAST
+              END-IF
+           END-IF
            IF HS-FAIL = 0
               MOVE "]" TO HS-LIT
               PERFORM HS-PUT-LIT
@@ -384,6 +421,122 @@
            PERFORM HS-ESCAPE-SYSTEM
            MOVE '","role":"system"}' TO HS-LIT
            PERFORM HS-PUT-LIT
+           MOVE 0 TO HS-LAST-USER
+           EXIT.
+
+       HS-TELL-LAST.
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO HS-JERR
+           CALL "JSON-ESCAPE" USING HS-LAST-BUF HS-LAST-LEN
+             HS-ESC HS-ESC-MAX HS-ESCLEN HS-JERR
+           IF HS-JERR NOT = SPACES
+              MOVE "resource_limit: output exceeds capacity"
+                TO HS-ERR
+              MOVE 1 TO HS-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           IF HS-LAST-USER = 1
+              IF HS-OUTLEN < 16
+                 MOVE "invalid rendered history" TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 EXIT PARAGRAPH
+              END-IF
+              SUBTRACT 16 FROM HS-OUTLEN
+              MOVE HS-NL-ESC TO HS-LIT
+              PERFORM HS-PUT-LIT
+              PERFORM HS-APPEND-ESC
+              MOVE '","role":"user"}' TO HS-LIT
+              PERFORM HS-PUT-LIT
+           ELSE
+              PERFORM HS-BEGIN-MESSAGE
+              MOVE '{"content":"' TO HS-LIT
+              PERFORM HS-PUT-LIT
+              PERFORM HS-APPEND-ESC
+              MOVE '","role":"user"}' TO HS-LIT
+              PERFORM HS-PUT-LIT
+              MOVE 1 TO HS-LAST-USER
+           END-IF
+           EXIT.
+
+       HS-APPLY-ASKED-LAST.
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO HS-INTENT-DONE
+           COMPUTE HS-SCAN-INTENT = HS-IDX - 1
+           PERFORM UNTIL HS-SCAN-INTENT < 1 OR HS-INTENT-DONE = 1
+                         OR HS-FAIL = 1
+              CALL "JOURNAL-RECORD-KIND" USING HS-SCAN-INTENT
+                HS-INTENT-KIND
+              IF HS-INTENT-KIND = 4
+                 PERFORM HS-ASKED-LAST-FROM-INTENT
+              END-IF
+              SUBTRACT 1 FROM HS-SCAN-INTENT
+           END-PERFORM
+           EXIT.
+
+       HS-ASKED-LAST-FROM-INTENT.
+           IF HS-FAIL = 1 OR HS-INTENT-DONE = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-SCAN-INTENT TO HS-LOAD-IDX
+           PERFORM HS-LOAD-PAYLOAD
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-ROOT TO HS-NODE
+           MOVE "effect" TO HS-KEY
+           MOVE 6 TO HS-KEYLEN
+           PERFORM HS-FIND-REQ-OBJ
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-CHILD TO HS-EFFECT-NODE
+           MOVE HS-EFFECT-NODE TO HS-NODE
+           MOVE "effect" TO HS-KEY
+           MOVE 6 TO HS-KEYLEN
+           PERFORM HS-FIND-REQ-STR
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF HS-STRLEN NOT = 5 OR HS-STR(1:5) NOT = "model"
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO HS-INTENT-DONE
+           MOVE HS-EFFECT-NODE TO HS-NODE
+           MOVE "params" TO HS-KEY
+           MOVE 6 TO HS-KEYLEN
+           PERFORM HS-LOOKUP
+           IF HS-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING HS-CHILD HS-TYPE
+           IF HS-TYPE NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-CHILD TO HS-NODE
+           MOVE "last" TO HS-KEY
+           MOVE 4 TO HS-KEYLEN
+           PERFORM HS-LOOKUP
+           IF HS-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING HS-CHILD HS-TYPE
+           IF HS-TYPE NOT = 3
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO HS-JERR
+           MOVE 0 TO HS-LAST-LEN
+           CALL "JSON-GET-STRING" USING HS-CHILD HS-LAST-BUF
+             HS-STRMAX HS-LAST-LEN HS-JERR
+           IF HS-JERR NOT = SPACES
+              MOVE "invalid record: string too long" TO HS-ERR
+              MOVE 1 TO HS-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM HS-TELL-LAST
            EXIT.
 
        HS-LOAD-PAYLOAD.
@@ -580,6 +733,7 @@
            PERFORM HS-ESCAPE-CONTENT
            MOVE '","role":"user"}' TO HS-LIT
            PERFORM HS-PUT-LIT
+           MOVE 1 TO HS-LAST-USER
            EXIT.
 
        HS-RENDER-RECEIPT.
@@ -640,6 +794,10 @@
            MOVE HS-CHILD TO HS-CALLS-NODE
            CALL "JSON-ARRAY-COUNT" USING HS-CALLS-NODE HS-CALL-COUNT
            IF HS-CALL-COUNT = 0
+              PERFORM HS-APPLY-ASKED-LAST
+              IF HS-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
               PERFORM HS-EMIT-ASSISTANT-TEXT
               EXIT PARAGRAPH
            END-IF
@@ -664,6 +822,10 @@
            IF HS-FAIL = 1
               EXIT PARAGRAPH
            END-IF
+           PERFORM HS-APPLY-ASKED-LAST
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM HS-EMIT-ASSISTANT-CALLS
            IF HS-FAIL = 1
               EXIT PARAGRAPH
@@ -681,6 +843,7 @@
            PERFORM HS-ESCAPE-CONTENT
            MOVE '","role":"assistant"}' TO HS-LIT
            PERFORM HS-PUT-LIT
+           MOVE 0 TO HS-LAST-USER
            EXIT.
 
        HS-POOL-APPEND.
@@ -839,6 +1002,7 @@
            END-IF
            MOVE ']}' TO HS-LIT
            PERFORM HS-PUT-LIT
+           MOVE 0 TO HS-LAST-USER
            EXIT.
 
       * Each tool call scans the model receipt's bounded after-window
@@ -918,6 +1082,7 @@
            PERFORM HS-PUT-POOL-ESC
            MOVE '"}' TO HS-LIT
            PERFORM HS-PUT-LIT
+           MOVE 0 TO HS-LAST-USER
            EXIT.
 
        HS-SCAN-STEP-INTENT.

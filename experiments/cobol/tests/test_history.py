@@ -168,20 +168,28 @@ class HistoryTests(unittest.TestCase):
         )
         return d
 
-    def rust_render(self, dir_path, system=None):
+    def rust_render(self, dir_path, system=None, last=None):
         cmd = [str(DIFF), "journal-render", str(dir_path)]
-        if system is not None:
+        if last is not None:
+            cmd.append(system if system is not None else "-")
+            cmd.append(last)
+        elif system is not None:
             cmd.append(system)
         out = subprocess.run(cmd, capture_output=True, text=True, check=True).stdout
         return out.rstrip("\n")
 
-    def cobol_render(self, dir_path, system=None, outmax=None, check=True):
+    def cobol_render(self, dir_path, system=None, outmax=None, last=None,
+                     check=True):
         env = dict(os.environ)
         env["HISTORY_DIR"] = str(dir_path)
         if system is not None:
             sys_file = self.temp_dir() / "system.txt"
             sys_file.write_bytes(system.encode("utf-8"))
             env["HISTORY_SYSTEM_FILE"] = str(sys_file)
+        if last is not None:
+            last_file = self.temp_dir() / "last.txt"
+            last_file.write_bytes(last.encode("utf-8"))
+            env["HISTORY_LAST_FILE"] = str(last_file)
         if outmax is not None:
             env["HISTORY_OUTMAX"] = str(outmax)
         out = subprocess.run([str(PROBE)], env=env, capture_output=True, text=True)
@@ -189,11 +197,14 @@ class HistoryTests(unittest.TestCase):
             self.fail(f"probe failed: {out.stdout!r} {out.stderr!r}")
         return out.stdout.rstrip("\n")
 
-    def assert_same(self, records, system=None, expected=None):
+    def assert_same(self, records, system=None, expected=None, last=None):
         d = self.make_records(records)
-        rust = self.rust_render(d, system)
-        cobol = self.cobol_render(d, system)
-        self.assertEqual(cobol, rust, f"records={records!r} system={system!r}")
+        rust = self.rust_render(d, system, last)
+        cobol = self.cobol_render(d, system, last=last)
+        self.assertEqual(
+            cobol, rust,
+            f"records={records!r} system={system!r} last={last!r}",
+        )
         if expected is not None:
             self.assertEqual(json.loads(cobol), expected)
         return d, rust, cobol
@@ -437,6 +448,128 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(
             roles,
             ["user", "assistant", "tool", "assistant", "user", "assistant", "tool", "assistant"],
+        )
+
+    def test_last_instruction_injection(self):
+        last = 'answer now\n"quoted" é'
+        # Ending in a user message appends to that message's content.
+        records = [say("do it", "owner")]
+        _, _, cobol = self.assert_same(
+            records,
+            last=last,
+            expected=[{"content": "do it\n\n" + last, "role": "user"}],
+        )
+        # Ending in an assistant message adds a new user message.
+        records = [
+            say("do it", "owner"),
+            model_intent("m1"),
+            model_receipt("m1", "answer"),
+        ]
+        self.assert_same(
+            records,
+            last=last,
+            expected=[
+                {"content": "do it", "role": "user"},
+                {"content": "answer", "role": "assistant"},
+                {"content": last, "role": "user"},
+            ],
+        )
+        # Ending in a tool result adds a new user message after the tool.
+        call = tool_call("call_1", "exec", "{}")
+        records = [
+            say("run", "owner"),
+            model_intent("m1"),
+            model_receipt("m1", "", [call]),
+            tool_intent("t1", call),
+            tool_receipt("t1", '{"exit_code":0}'),
+        ]
+        self.assert_same(
+            records,
+            last=last,
+            expected=[
+                {"content": "run", "role": "user"},
+                {
+                    "role": "assistant",
+                    "tool_calls": [
+                        {
+                            "function": {"arguments": "{}", "name": "exec"},
+                            "id": "call_1",
+                            "type": "function",
+                        }
+                    ],
+                },
+                {
+                    "content": '{"exit_code":0}',
+                    "name": "exec",
+                    "role": "tool",
+                    "tool_call_id": "call_1",
+                },
+                {"content": last, "role": "user"},
+            ],
+        )
+        # Present but empty matches Rust's tell_last for an empty string.
+        self.assert_same(
+            [say("do it", "owner")], last="",
+            expected=[{"content": "do it\n\n", "role": "user"}],
+        )
+        self.assert_same(
+            [say("do it", "owner"), model_intent("m1"),
+             model_receipt("m1", "answer")],
+            last="",
+            expected=[
+                {"content": "do it", "role": "user"},
+                {"content": "answer", "role": "assistant"},
+                {"content": "", "role": "user"},
+            ],
+        )
+        # Probe also accepts the instruction through HISTORY_LAST.
+        d = self.make_records([say("do it", "owner")])
+        env = dict(os.environ, HISTORY_DIR=str(d), HISTORY_LAST="inline")
+        out = subprocess.run([str(PROBE)], env=env, capture_output=True,
+                             text=True).stdout.rstrip("\n")
+        self.assertEqual(out, self.rust_render(d, last="inline"))
+        self.assertEqual(
+            json.loads(out), [{"content": "do it\n\ninline", "role": "user"}]
+        )
+
+    def test_historical_last_instruction_in_params(self):
+        records = [
+            say("do it", "owner"),
+            model_intent(
+                "m1",
+                params={"model": "mock", "prompt_version": 3,
+                        "last": "HISTORICAL"},
+            ),
+            model_receipt("m1", "answer"),
+        ]
+        self.assert_same(
+            records,
+            expected=[
+                {"content": "do it\n\nHISTORICAL", "role": "user"},
+                {"content": "answer", "role": "assistant"},
+            ],
+        )
+        self.assert_same(
+            records,
+            last="FINAL",
+            expected=[
+                {"content": "do it\n\nHISTORICAL", "role": "user"},
+                {"content": "answer", "role": "assistant"},
+                {"content": "FINAL", "role": "user"},
+            ],
+        )
+        # A request with params["last"] hashes the injected instruction.
+        d = self.make_records(records)
+        out = subprocess.run(
+            [str(DIFF), "request-check", str(d)],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        result = json.loads(out)
+        self.assertTrue(result["ok"], result)
+        body = json.loads(result["checks"][0]["body"])
+        self.assertEqual(
+            body["messages"],
+            [{"content": "do it\n\nHISTORICAL", "role": "user"}],
         )
 
     def test_output_capacity_and_journal_errors(self):

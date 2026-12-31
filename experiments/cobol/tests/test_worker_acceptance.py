@@ -54,6 +54,16 @@ OUTCOME_UNKNOWN = (
     '{"error":"outcome_unknown: the run stopped during this call; '
     'it was not repeated"}'
 )
+ANSWER_NOW = (
+    "[from Skein, not from the user: this turn has reached its request or "
+    "time limit; no further tool calls will run. Provide your final answer "
+    "now based on the evidence gathered, and state what remains unverified "
+    "or incomplete.]"
+)
+TOOL_REFUSED_ANSWER_NOW = (
+    "not_run: turn has reached its final answer step; "
+    "no further tool calls are allowed"
+)
 
 
 def build():
@@ -210,6 +220,10 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 content = message.get("content")
                 if isinstance(content, str):
+                    if content.endswith("\n\n" + ANSWER_NOW):
+                        content = content[: -(len(ANSWER_NOW) + 2)]
+                    if content == ANSWER_NOW:
+                        continue
                     task = content
                 elif isinstance(content, list):
                     parts = [
@@ -259,6 +273,21 @@ class Handler(BaseHTTPRequestHandler):
         delay = spec.get("delay")
         if delay:
             time.sleep(delay)
+        status = spec.get("status", 200)
+        if status != 200:
+            headers = dict(spec.get("headers", {}))
+            if spec.get("retry_after") is not None:
+                headers["Retry-After"] = str(spec["retry_after"])
+            try:
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header("Content-Length", "0")
+                self.send_header("Connection", "close")
+                self.end_headers()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            return
         message = spec["message"]
         if callable(message):
             message = message(request, body)
@@ -291,6 +320,12 @@ class Handler(BaseHTTPRequestHandler):
 
 def final(text, cost="0.000001", **extra):
     spec = {"message": {"role": "assistant", "content": text}, "cost": cost}
+    spec.update(extra)
+    return spec
+
+
+def busy(retry_after=1, status=429, **extra):
+    spec = {"status": status, "retry_after": retry_after, "message": None}
     spec.update(extra)
     return spec
 
@@ -344,10 +379,11 @@ def job(
     seconds=60,
     timeout_ms=3000,
     max_concurrency=None,
+    pid=1,
 ):
     return {
         "lead": str(lead),
-        "pid": 1,
+        "pid": pid,
         "role": role,
         "lead_role": role if lead_role is None else lead_role,
         "name": name,
@@ -589,6 +625,30 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         for check, request in zip(checked["checks"], seen):
             self.assertEqual(request["text"], check["body"])
         return checked
+
+    def snapshot_render(self, records, system=None, last=None):
+        tmp = Path(tempfile.mkdtemp(prefix="skein-cobol-snapshot-"))
+        self.addCleanup(lambda: shutil.rmtree(tmp, ignore_errors=True))
+        journal_dir = tmp / "journal"
+        journal_dir.mkdir()
+        recs = [r for r in records if r.get("kind") != "open"]
+        path = tmp / "records.json"
+        path.write_text(json.dumps(recs))
+        subprocess.run(
+            [str(DIFF), "make-records", str(journal_dir), str(path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+        cmd = [str(DIFF), "journal-render", str(journal_dir)]
+        if last is not None:
+            cmd.append(system if system is not None else "-")
+            cmd.append(last)
+        elif system is not None:
+            cmd.append(system)
+        out = subprocess.run(
+            cmd, capture_output=True, text=True, check=True
+        ).stdout
+        return json.loads(out)
 
     # ---- 1. multi-turn software engineering delegation ----
 
@@ -3877,6 +3937,624 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 and rec["effect"]["effect"] == "model"
             ),
         )
+
+    # ---- 8. worker lifecycle: lead death, busy retry, answer_now ----
+
+    def test_lead_death_stops_worker_after_model_response(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "lead dies during model request"
+        marker = "skeinlead-" + uuid.uuid4().hex
+        dummy = subprocess.Popen(["sh", "-c", f"sleep 10 # {marker}"])
+
+        def stop_dummy():
+            if dummy.poll() is None:
+                dummy.kill()
+            dummy.wait(timeout=5)
+
+        self.addCleanup(stop_dummy)
+        arrived = threading.Event()
+        self.addCleanup(arrived.set)
+        Handler.reset(
+            {
+                task: [
+                    final(
+                        "late answer from dead lead",
+                        cost="0.000001",
+                        delay=1.0,
+                        on_request=lambda request, body: arrived.set(),
+                    )
+                ]
+            }
+        )
+        job_obj = job(
+            lead,
+            "one",
+            task,
+            self.route(),
+            role="look",
+            lead_role="look",
+            config_dir=config,
+            timeout_ms=5000,
+            pid=dummy.pid,
+        )
+        proc = self.start_worker(job_obj)
+        self.assertTrue(arrived.wait(5.0), "mock did not receive request")
+        thread_dir = lead / "helpers" / "one"
+        self.wait_for_journal(
+            thread_dir,
+            lambda r: self.has_intent(r, "model"),
+            timeout=5.0,
+        )
+        began = time.monotonic()
+        dummy.kill()
+        dummy.wait(timeout=5)
+        out, err = proc.communicate(timeout=5)
+        elapsed = time.monotonic() - began
+        self.assertLess(elapsed, 3.0, "worker did not stop promptly")
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(out), {"ok": True})
+        self.assertEqual(err, "")
+        self.assertNotIn(marker, self.ps_text())
+        self.assertEqual(len(Handler.seen_for(task)), 1)
+
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            ["open", "terms", "say", "intent", "receipt", "end"],
+        )
+        self.assertEqual(
+            r["ending"],
+            {
+                "state": "stopped",
+                "why": "its lead is no longer running",
+                "by_user": False,
+            },
+        )
+        end = r["records"][-1]
+        self.assertEqual(end["why"], "stopped")
+        self.assertEqual(end["detail"], "its lead is no longer running")
+        self.assert_request_checks(thread_dir, 1)
+
+    def test_lead_death_dead_pid_fails_before_journal(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        dead = subprocess.Popen(["sh", "-c", "exit 0"])
+        dead.wait(timeout=5)
+        Handler.reset({})
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    "must not run with a dead lead",
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    pid=dead.pid,
+                )
+            ],
+        )
+        self.assertFalse(result["ran"], result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "not sent", sub)
+        self.assertIn(
+            "the lead of this subagent is no longer running", sub["why"]
+        )
+        self.assertFalse(
+            (lead / "helpers" / "one" / "journal.hlog").exists()
+        )
+        self.assertEqual(Handler.seen, [])
+
+    def test_busy_retry_after_retries_then_finishes(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "busy retry then answer"
+        Handler.reset(
+            {
+                task: [
+                    busy(retry_after=1),
+                    final("answer after retry", cost="0.000001"),
+                ]
+            }
+        )
+        began = time.monotonic()
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=5,
+                    seconds=60,
+                )
+            ],
+        )
+        elapsed = time.monotonic() - began
+        self.assertGreaterEqual(elapsed, 0.8)
+        self.assertLess(elapsed, 5.0)
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 2, result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "answer after retry", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        self.assertEqual(sub["cost"], "$0.000001", sub)
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            [
+                "open",
+                "terms",
+                "say",
+                "intent",
+                "receipt",
+                "intent",
+                "receipt",
+            ],
+        )
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        model_receipts = [
+            record["outcome"]
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "model"
+        ]
+        self.assertEqual(len(model_receipts), 2)
+        first, second = model_receipts
+        self.assertEqual(first["status"], "failed")
+        self.assertEqual(first["http_status"], 429)
+        self.assertEqual(first["again_in"], 1)
+        self.assertEqual(first["billing"]["status"], "verified_zero")
+        self.assertIsNone(first["error"])
+        self.assertEqual(second["status"], "completed")
+        self.assertEqual(second["text"], "answer after retry")
+        self.assert_bodies_match(thread_dir, [task])
+
+    def test_worker_cancellation_during_busy_retry(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "cancel during busy retry"
+        Handler.reset({task: [busy(retry_after=5)]})
+        job_obj = job(
+            lead,
+            "one",
+            task,
+            self.route(),
+            role="look",
+            lead_role="look",
+            config_dir=config,
+            timeout_ms=3000,
+            seconds=60,
+        )
+        proc = self.start_worker(job_obj)
+        thread_dir = lead / "helpers" / "one"
+        self.wait_for_journal(
+            thread_dir,
+            lambda r: any(
+                rec["kind"] == "receipt"
+                and rec["outcome"]["outcome"] == "model"
+                and rec["outcome"]["status"] == "failed"
+                and rec["outcome"].get("again_in") == 5
+                for rec in r["records"]
+            ),
+            timeout=5.0,
+        )
+        began = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=3)
+        elapsed = time.monotonic() - began
+        self.assertLess(elapsed, 2.0, "worker did not cancel promptly")
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(out), {"ok": True})
+        self.assertEqual(err, "")
+        self.assertEqual(len(Handler.seen_for(task)), 1)
+
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            ["open", "terms", "say", "intent", "receipt", "end"],
+        )
+        self.assertEqual(r["ending"]["state"], "stopped")
+        self.assertTrue(r["ending"]["by_user"])
+        end = r["records"][-1]
+        self.assertEqual(end["why"], "stopped")
+        self.assertEqual(end["detail"], "stopped_by_owner: you stopped it")
+        self.assert_request_checks(thread_dir, 1)
+
+    def test_answer_now_injects_final_instruction_on_last_request(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "use a tool then answer with limit"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_1", "true")], cost="0.000001"
+                    ),
+                    final("final answer now", cost="0.000002"),
+                ]
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=2,
+                )
+            ],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 2, result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "final answer now", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        self.assertEqual(sub["cost"], "$0.000003", sub)
+
+        requests = Handler.seen_for(task)
+        self.assertEqual(len(requests), 2)
+        first_msgs = requests[0]["request"]["messages"]
+        self.assertEqual(first_msgs, [{"content": task, "role": "user"}])
+        self.assertNotIn(ANSWER_NOW, json.dumps(first_msgs))
+        second_msgs = requests[1]["request"]["messages"]
+        self.assertEqual(
+            [m["role"] for m in second_msgs],
+            ["user", "assistant", "tool", "user"],
+        )
+        self.assertEqual(
+            second_msgs[-1], {"content": ANSWER_NOW, "role": "user"}
+        )
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            [
+                "open",
+                "terms",
+                "say",
+                "intent",
+                "receipt",
+                "intent",
+                "receipt",
+                "intent",
+                "receipt",
+            ],
+        )
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        model_intents = [
+            record
+            for record in r["records"]
+            if record["kind"] == "intent"
+            and record["effect"]["effect"] == "model"
+        ]
+        self.assertEqual(len(model_intents), 2)
+        self.assertNotIn("last", model_intents[0]["effect"]["params"])
+        params = model_intents[1]["effect"]["params"]
+        self.assertEqual(params["last"], ANSWER_NOW)
+        self.assertEqual(
+            list(params.keys()),
+            ["last", "model", "prompt_version", "stream", "tools"],
+        )
+        self.assert_bodies_match(thread_dir, [task])
+
+        second_intent_index = next(
+            index
+            for index, record in enumerate(r["records"])
+            if record["kind"] == "intent"
+            and record["effect"]["effect"] == "model"
+            and record["effect"]["params"].get("last") == ANSWER_NOW
+        )
+        rendered = self.snapshot_render(
+            r["records"][:second_intent_index], last=ANSWER_NOW
+        )
+        self.assertEqual(rendered, second_msgs)
+
+    def test_answer_now_tool_refusal_and_request_limit_end(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "answer now tool refusal"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_1", "true")], cost="0.000001"
+                    ),
+                    tool_response(
+                        [exec_call("call_2", "printf bad > refused.txt")],
+                        cost="0.000002",
+                    ),
+                ]
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=True,
+                    requests=2,
+                )
+            ],
+        )
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "stopped", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        self.assertFalse((work / "refused.txt").exists())
+        self.assertEqual(len(Handler.seen_for(task)), 2)
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        tool_receipts = [
+            record
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tool_receipts), 2)
+        self.assertTrue(tool_receipts[0]["outcome"]["ran"])
+        refused = tool_receipts[1]
+        self.assertEqual(refused["duration_ms"], 0)
+        outcome = refused["outcome"]
+        self.assertFalse(outcome["ran"])
+        self.assertEqual(outcome["error"], TOOL_REFUSED_ANSWER_NOW)
+        self.assertEqual(
+            json.loads(outcome["content"]),
+            {"error": TOOL_REFUSED_ANSWER_NOW},
+        )
+        self.assertNotIn("used", outcome)
+        end = r["records"][-1]
+        self.assertEqual(end["kind"], "end")
+        self.assertEqual(end["why"], "limit")
+        self.assertEqual(
+            end["detail"],
+            "request_limit_exceeded: the role allows 2 requests for one "
+            "turn (max_requests in its file)",
+        )
+        self.assertEqual(r["ending"]["state"], "stopped")
+        self.assert_bodies_match(thread_dir, [task])
+
+    def test_answer_now_tool_refusal_wall_time_limit_detail(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "answer now wall time detail"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_1", "true")], cost="0.000001"
+                    ),
+                    tool_response(
+                        [exec_call("call_2", "true")], cost="0.000002"
+                    ),
+                ]
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=3,
+                    seconds=60,
+                )
+            ],
+        )
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "stopped", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        self.assertEqual(len(Handler.seen_for(task)), 2)
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        tool_receipts = [
+            record
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tool_receipts), 2)
+        self.assertTrue(tool_receipts[0]["outcome"]["ran"])
+        self.assertFalse(tool_receipts[1]["outcome"]["ran"])
+        self.assertEqual(
+            tool_receipts[1]["outcome"]["error"], TOOL_REFUSED_ANSWER_NOW
+        )
+        end = r["records"][-1]
+        self.assertEqual(end["kind"], "end")
+        self.assertEqual(end["why"], "limit")
+        self.assertEqual(
+            end["detail"],
+            "wall_time_exceeded: insufficient time remaining in the 60 "
+            "seconds turn limit (max_wall_seconds) to obtain a final answer",
+        )
+        self.assertEqual(r["ending"]["state"], "stopped")
+        self.assert_bodies_match(thread_dir, [task])
+
+    def test_answer_now_by_wall_time_reserve(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "answer now by wall time reserve"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_1", "true")],
+                        cost="0.000001",
+                        delay=4.0,
+                    ),
+                    final("answer in reserve", cost="0.000002"),
+                ]
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    self.route(),
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    requests=20,
+                    seconds=5,
+                    timeout_ms=5000,
+                )
+            ],
+            timeout=15,
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 2, result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "answer in reserve", sub)
+        requests = Handler.seen_for(task)
+        self.assertEqual(len(requests), 2)
+        second_msgs = requests[1]["request"]["messages"]
+        self.assertEqual(
+            second_msgs[-1], {"content": ANSWER_NOW, "role": "user"}
+        )
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        model_intents = [
+            record
+            for record in r["records"]
+            if record["kind"] == "intent"
+            and record["effect"]["effect"] == "model"
+        ]
+        self.assertNotIn("last", model_intents[0]["effect"]["params"])
+        self.assertEqual(
+            model_intents[1]["effect"]["params"]["last"], ANSWER_NOW
+        )
+        self.assert_bodies_match(thread_dir, [task])
 
     def test_orchestrator_rejects_multiple_jobs_with_writable_subagent(self):
         lead, dirs = self.new_lead(("work",))

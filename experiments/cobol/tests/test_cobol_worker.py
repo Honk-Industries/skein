@@ -185,11 +185,11 @@ def build():
 
 def job(
     lead, name, task, route, role="look", folder=None, config_dir=None,
-    changes=False, requests=10,
+    changes=False, requests=10, seconds=60, pid=1,
 ):
     return {
         "lead": str(lead),
-        "pid": 1,
+        "pid": pid,
         "role": role,
         "lead_role": role,
         "name": name,
@@ -205,7 +205,7 @@ def job(
         "requests": requests,
         "tool_calls": None,
         "max_concurrency": None,
-        "seconds": 60,
+        "seconds": seconds,
         "accept_unknown_cost": False,
         "by_user": True,
         "route_explicit": False,
@@ -432,7 +432,7 @@ class CobolWorkerTests(unittest.TestCase):
                 result = self.run_lead(
                     lead,
                     [job(lead, "one", "task", route,
-                         config_dir=config)],
+                         config_dir=config, seconds=2)],
                 )
                 sub = json.loads(result["content"])["subagents"][0]
                 # A busy reply has again_in and is not an ending event, so Rust
