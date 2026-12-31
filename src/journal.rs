@@ -10,8 +10,8 @@
 use crate::changes::Change;
 use crate::config::{Billing, PriceConfig};
 use crate::durability::{
-    durable_sync_dir, is_locked, plain_file, publish_blob, random_hex, sha256_hex, stage_blob,
-    verify_blob_readonly, ExclusiveLock,
+    durable_sync_dir, held_here, hold_path, is_locked, plain_file, publish_blob, random_hex,
+    sha256_hex, stage_blob, verify_blob_readonly, PosixLock,
 };
 use crate::frame::{self, Layout, Log, Tail};
 use crate::money::PicoUsd;
@@ -1536,7 +1536,13 @@ impl Reader {
 
 /// Whether a process is working on this thread. The check does not acquire or create the lock.
 pub fn in_use(dir: &Path) -> Result<bool, String> {
-    is_locked(&dir.join(LOCK))
+    let path = dir.join(LOCK);
+    // Opening a file releases this process's POSIX record lock on it, so check the in-process
+    // registry before opening the lock file.
+    if held_here(&path).is_some() {
+        return Ok(true);
+    }
+    is_locked(&path)
         .map_err(|e| format!("can't determine whether the thread is in use: {LOCK}: {e}"))
 }
 
@@ -1545,18 +1551,23 @@ pub const COPY: &str = "this is a duplicate or outdated copy of the thread";
 
 pub const OTHER_WRITER: &str = "writer_locked: another process is using this thread";
 
-/// Acquire the single writer's lock of a thread.
-fn lock(dir: &Path) -> Result<ExclusiveLock, String> {
-    ExclusiveLock::try_acquire(&dir.join(LOCK))
-        .map_err(|e| format!("flock error: {e}"))?
-        .ok_or_else(|| OTHER_WRITER.to_string())
+/// Acquire the single writer's lock of a thread. A POSIX record lock is not inherited by child
+/// processes, so starting a program while this lock is held cannot keep the lock after the journal
+/// releases it.
+fn lock(dir: &Path) -> Result<PosixLock, String> {
+    let mut how = OpenOptions::new();
+    how.create(true).truncate(false).read(true).write(true);
+    hold_path(&dir.join(LOCK), &mut how, false).map_err(|e| match e.raw_os_error() {
+        Some(libc::EAGAIN | libc::EACCES) => OTHER_WRITER.to_string(),
+        _ => format!("lock error: {e}"),
+    })
 }
 
 /// The single writer of a thread, or a thread that exists only in memory.
 pub struct Journal {
     thread: Thread,
     /// The directory, log and lock of a stored thread.
-    store: Option<(PathBuf, Log, ExclusiveLock)>,
+    store: Option<(PathBuf, Log, PosixLock)>,
     /// Stored outside the thread: the last action this computer started in it.
     anchor: Option<(PathBuf, String)>,
     /// Called with each record after it has been stored.

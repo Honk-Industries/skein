@@ -463,6 +463,30 @@ fn only_one_writer_and_reading_is_side_effect_free() {
         .contains("writer_locked"));
 }
 
+// DESIGN.md JRN-03
+#[test]
+fn writer_lock_is_not_inherited_by_a_child_process() {
+    let dir = Dir::new();
+    let path = dir.0.join("t");
+    let writer = Journal::open(&path).unwrap();
+    let child = unsafe { libc::fork() };
+    assert!(child >= 0, "fork failed");
+    if child == 0 {
+        loop {
+            unsafe { libc::pause() };
+        }
+    }
+    // The child holds copies of every open descriptor, including the writer lock file. The POSIX
+    // record lock must still end when the parent releases it.
+    drop(writer);
+    let reopened = Journal::open(&path).unwrap();
+    unsafe {
+        libc::kill(child, libc::SIGKILL);
+        libc::waitpid(child, std::ptr::null_mut(), 0);
+    }
+    drop(reopened);
+}
+
 #[test]
 fn oversized_record_is_rejected_before_writing() {
     let dir = Dir::new();

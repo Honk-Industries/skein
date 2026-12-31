@@ -229,7 +229,7 @@ pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
         .filter(|&pid| pid > 0))
 }
 
-/// On Linux, `flock` and POSIX locks are independent, so a `flock` is detected by reading
+/// On Linux, `flock` and POSIX locks are independent, so both are detected by reading
 /// `/proc/locks`.
 #[cfg(target_os = "linux")]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
@@ -245,13 +245,16 @@ pub fn is_locked(path: &Path) -> io::Result<bool> {
     )
 }
 
-/// Parse a line such as `1: FLOCK ADVISORY WRITE 1234 08:01:5678 0 EOF`. Some file systems report a
-/// different device here than `stat` does, so a matching inode on another device is an error, not a
-/// match.
+/// Parse a line such as `1: FLOCK ADVISORY WRITE 1234 08:01:5678 0 EOF` or
+/// `2: POSIX ADVISORY WRITE 1234 08:01:5678 0 EOF`. Some file systems report a different device
+/// here than `stat` does, so a matching inode on another device is an error, not a match.
 #[cfg(any(test, target_os = "linux"))]
 fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
     let mut elsewhere = false;
-    for line in locks.lines().filter(|l| l.contains(" FLOCK ")) {
+    for line in locks
+        .lines()
+        .filter(|l| l.contains(" FLOCK ") || l.contains(" POSIX "))
+    {
         let Some(file) = line
             .split_whitespace()
             .find(|w| w.matches(':').count() == 2)
@@ -488,10 +491,11 @@ mod tests {
 
     #[test]
     fn lock_listing_matches_device_and_inode() {
-        let list = "1: POSIX  ADVISORY  WRITE 11 08:01:77 0 EOF\n2: FLOCK  ADVISORY  WRITE 12 fd:0a:5678 0 EOF\n";
+        let list = "1: POSIX  ADVISORY  WRITE 11 08:01:77 0 EOF\n2: FLOCK  ADVISORY  WRITE 12 fd:0a:5678 0 EOF\n3: OFDLCK ADVISORY WRITE 13 08:01:88 0 EOF\n";
+        assert!(listed(list, 0x08, 0x01, 77).unwrap());
         assert!(listed(list, 0xfd, 0x0a, 5678).unwrap());
         assert!(
-            !listed(list, 0x08, 0x01, 77).unwrap(),
+            !listed(list, 0x08, 0x01, 88).unwrap(),
             "a different type of lock"
         );
         assert!(!listed(list, 0xfd, 0x0a, 567).unwrap());
