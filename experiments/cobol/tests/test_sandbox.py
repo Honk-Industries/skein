@@ -397,7 +397,7 @@ class SandboxTests(unittest.TestCase):
 
     def test_temp_cleanup_and_environment(self):
         self.write_cfg()
-        self.write_cmd("echo x > \"$TMPDIR/file\"; cat \"$TMPDIR/file\"; echo $HOME; echo $TMPDIR")
+        self.write_cmd("echo x > \"$TMPDIR/file\"; cat \"$TMPDIR/file\"; echo $HOME; echo $TMPDIR; echo \"$SDKROOT\"")
         self.assert_same_run()
         self.assertEqual(list(self.tmp.iterdir()), [], "private temporary directories were not removed")
 

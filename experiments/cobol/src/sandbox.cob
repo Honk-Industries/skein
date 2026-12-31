@@ -376,10 +376,10 @@
        01 SB-ANC PIC S9(9) COMP-5.
        01 SB-SDK PIC X(64) VALUE
           "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk".
-       01 SB-SDK-LEN PIC S9(9) COMP-5 VALUE 55.
+       01 SB-SDK-LEN PIC S9(9) COMP-5 VALUE 51.
        01 SB-DEVELOPER PIC X(64) VALUE
           "/Library/Developer/CommandLineTools".
-       01 SB-DEVELOPER-LEN PIC S9(9) COMP-5 VALUE 38.
+       01 SB-DEVELOPER-LEN PIC S9(9) COMP-5 VALUE 35.
        01 SB-PFDS.
           05 SB-PFD PIC S9(9) COMP-5 OCCURS 4.
        01 SB-PEVS.

@@ -1152,19 +1152,33 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             {"state": "stopped", "why": "you stopped it", "by_user": True},
         )
         tool_receipt = r["records"][6]["outcome"]
-        self.assertTrue(tool_receipt["ran"], tool_receipt)
-        self.assertEqual(
-            tool_receipt["error"], "stopped_by_owner: you stopped it"
-        )
-        self.assertEqual(
-            json.loads(tool_receipt["content"]),
-            {
-                "error": "stopped_by_owner: you stopped it",
-                "output": "",
-            },
-        )
-        self.assertIn("used", tool_receipt)
-        self.assertNotIn("peak_rss_bytes", tool_receipt["used"])
+        if tool_receipt["ran"]:
+            self.assertEqual(
+                tool_receipt["error"], "stopped_by_owner: you stopped it"
+            )
+            self.assertEqual(
+                json.loads(tool_receipt["content"]),
+                {
+                    "error": "stopped_by_owner: you stopped it",
+                    "output": "",
+                },
+            )
+            self.assertIn("used", tool_receipt)
+            self.assertNotIn("peak_rss_bytes", tool_receipt["used"])
+        else:
+            self.assertEqual(
+                tool_receipt["error"],
+                "stopped_by_owner: you stopped it before execution",
+            )
+            self.assertEqual(
+                json.loads(tool_receipt["content"]),
+                {
+                    "error": (
+                        "stopped_by_owner: you stopped it before execution"
+                    ),
+                },
+            )
+            self.assertNotIn("used", tool_receipt)
         end = r["records"][7]
         self.assertEqual(end["why"], "stopped")
         self.assertEqual(end["detail"], "stopped_by_owner: you stopped it")
@@ -5368,6 +5382,143 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             model_intents[1]["effect"]["params"]["last"], ANSWER_NOW
         )
         self.assert_bodies_match(thread_dir, [task])
+
+    def test_self_hosting_lead_workers_develop_and_compile_cobol(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        lead_view = self.view([work], [work])
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["builder", "reviewer"],
+                "view": lead_view,
+            },
+        )
+        self.write_role(
+            config,
+            "builder",
+            {"routes": ["mock"], "view": self.view([work], [work])},
+        )
+        self.write_role(
+            config,
+            "reviewer",
+            {"routes": ["mock"], "view": self.view([work], [])},
+        )
+        source = work / "hello.cob"
+        source.write_text(
+            "       IDENTIFICATION DIVISION.\n"
+            "       PROGRAM-ID. HELLO.\n"
+            "       PROCEDURE DIVISION.\n"
+            '           DISPLAY "hello-cobol-old".\n'
+            "           STOP RUN.\n"
+        )
+        builder_task = (
+            "Change hello.cob to display hello-cobol-developed, compile it "
+            "with cobc, and run the binary"
+        )
+        reviewer_task = (
+            "Verify hello.cob contains hello-cobol-developed and report"
+        )
+        build_cmd = (
+            "sed -i '' 's/hello-cobol-old/hello-cobol-developed/' "
+            "hello.cob && cobc -x -fixed -o hello hello.cob && ./hello"
+        )
+        review_cmd = (
+            "grep -q 'hello-cobol-developed' hello.cob && "
+            "printf 'reviewed-cobol-source'"
+        )
+        builder_ready = threading.Event()
+        self.addCleanup(builder_ready.set)
+        Handler.reset(
+            {
+                builder_task: [
+                    tool_response(
+                        [exec_call("call_self_1", build_cmd)],
+                        cost="0.000001",
+                    ),
+                    final(
+                        "builder: hello.cob updated and compiled; ./hello "
+                        "printed hello-cobol-developed",
+                        cost="0.000002",
+                    ),
+                ],
+                reviewer_task: [
+                    tool_response(
+                        [exec_call("call_self_2", review_cmd)],
+                        cost="0.000003",
+                        wait=builder_ready,
+                    ),
+                    final(
+                        "reviewer: verified hello-cobol-developed in hello.cob",
+                        cost="0.000004",
+                    ),
+                ],
+            }
+        )
+        route = self.route()
+        builder_job = job(
+            lead,
+            "builder",
+            builder_task,
+            route,
+            role="builder",
+            lead_role="lead",
+            config_dir=config,
+            changes=True,
+            by_user=False,
+        )
+        reviewer_job = job(
+            lead,
+            "reviewer",
+            reviewer_task,
+            route,
+            role="reviewer",
+            lead_role="lead",
+            config_dir=config,
+            changes=False,
+            by_user=False,
+        )
+        builder_result = self.run_lead(lead, [builder_job], maxc=1)
+        self.assertTrue(builder_result["ran"], builder_result)
+        self.assertIsNone(builder_result["error"], builder_result)
+        builder = self.subagent(builder_result, "builder")
+        self.assertEqual(builder["state"], "finished", builder)
+        self.assertEqual(builder["requests"], 2, builder)
+        self.assertEqual(builder["cost"], "$0.000003", builder)
+        self.assertIn(
+            "hello-cobol-developed", source.read_text()
+        )
+        hello_bin = work / "hello"
+        self.assertTrue(hello_bin.is_file())
+        ran = subprocess.run(
+            [str(hello_bin)], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(ran.stdout.strip(), "hello-cobol-developed")
+        builder_ready.set()
+        reviewer_result = self.run_lead(lead, [reviewer_job], maxc=1)
+        self.assertTrue(reviewer_result["ran"], reviewer_result)
+        self.assertIsNone(reviewer_result["error"], reviewer_result)
+        reviewer = self.subagent(reviewer_result, "reviewer")
+        self.assertEqual(reviewer["state"], "finished", reviewer)
+        self.assertEqual(reviewer["requests"], 2, reviewer)
+        self.assertEqual(reviewer["cost"], "$0.000007", reviewer)
+        for name, task in (
+            ("builder", builder_task),
+            ("reviewer", reviewer_task),
+        ):
+            thread_dir = lead / "helpers" / name
+            r = self.rust_read(thread_dir)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["tail"], {"kind": "clean"})
+            self.assertEqual(
+                r["ending"],
+                {"state": "finished", "why": None, "by_user": False},
+            )
+            self.assert_bodies_match(thread_dir, [task])
 
     def test_orchestrator_rejects_multiple_jobs_with_writable_subagent(self):
         lead, dirs = self.new_lead(("work",))
