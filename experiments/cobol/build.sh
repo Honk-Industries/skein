@@ -12,6 +12,9 @@ cobc -x -fixed -Wcolumn-overflow -o build/journal_probe \
   tests/journal_probe.cob src/journal.cob src/json.cob src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/result_probe \
   tests/result_probe.cob src/result.cob src/journal.cob src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/history_probe \
+  tests/history_probe.cob src/history.cob src/journal.cob src/json.cob \
+  src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/journal_write_probe \
   tests/journal_write_probe.cob src/journal_write.cob src/journal.cob \
   src/json.cob src/osshim.c

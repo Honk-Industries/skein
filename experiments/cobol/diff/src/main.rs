@@ -439,6 +439,93 @@ fn main() {
             drop(j);
             println!("{}", json!({"ok": true}));
         }
+        Some("journal-render") => {
+            if args.len() < 3 {
+                println!("{}", json!({"ok": false, "error": "usage: journal-render DIR [SYSTEM|-]"}));
+                std::process::exit(2);
+            }
+            let dir = Path::new(&args[2]);
+            let system = args.get(3).map(String::as_str).filter(|s| *s != "-");
+            let out = match journal::read(dir) {
+                Ok((thread, _tail)) => {
+                    let params = json!({"model": "mock", "prompt_version": 3});
+                    let messages = skein::provider::chat::render(
+                        "http://127.0.0.1:9/v1",
+                        system,
+                        &params,
+                        &thread.records,
+                    );
+                    match serde_json::to_string(&messages) {
+                        Ok(text) => {
+                            println!("{}", text);
+                            return;
+                        }
+                        Err(e) => json!({"ok": false, "error": format!("encode messages: {e}")}),
+                    }
+                }
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+            println!("{}", out);
+            std::process::exit(1);
+        }
+        Some("request-check") => {
+            if args.len() < 3 {
+                println!("{}", json!({"ok": false, "error": "usage: request-check DIR"}));
+                std::process::exit(2);
+            }
+            let dir = Path::new(&args[2]);
+            match journal::read(dir) {
+                Err(e) => {
+                    println!("{}", json!({"ok": false, "error": e}));
+                    std::process::exit(1);
+                }
+                Ok((thread, _tail)) => {
+                    let mut checks = Vec::new();
+                    for (index, record) in thread.records.iter().enumerate() {
+                        let Record::Intent {
+                            effect: Effect::Model(m),
+                            ..
+                        } = record
+                        else {
+                            continue;
+                        };
+                        let body = match journal::rebuild_request(&thread.records, index) {
+                            Ok(body) => body,
+                            Err(e) => {
+                                println!(
+                                    "{}",
+                                    json!({"ok": false, "index": index, "error": e})
+                                );
+                                std::process::exit(1);
+                            }
+                        };
+                        let computed_sha256 = skein::durability::sha256_hex(&body);
+                        let text = match String::from_utf8(body) {
+                            Ok(text) => text,
+                            Err(e) => {
+                                println!(
+                                    "{}",
+                                    json!({
+                                        "ok": false,
+                                        "index": index,
+                                        "error": format!("request body is not UTF-8: {e}"),
+                                    })
+                                );
+                                std::process::exit(1);
+                            }
+                        };
+                        checks.push(json!({
+                            "index": index,
+                            "body": text,
+                            "computed_sha256": computed_sha256,
+                            "recorded_sha256": m.request_sha256,
+                            "matches": computed_sha256 == m.request_sha256,
+                        }));
+                    }
+                    println!("{}", json!({"ok": true, "checks": checks}));
+                }
+            }
+        }
         Some("--subagent") => {
             let mut raw = String::new();
             std::io::stdin().read_to_string(&mut raw).unwrap();
@@ -838,7 +925,7 @@ fn main() {
             }));
         }
         _ => {
-            eprintln!("usage: journal-read DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");
+            eprintln!("usage: journal-read DIR | journal-render DIR [SYSTEM|-] | request-check DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");
             std::process::exit(2);
         }
     }
