@@ -5,6 +5,25 @@ findings, reproductions, fixes, failed approaches, and superseded conclusions
 for the COBOL experiment. Earlier numbers are kept with their date/commit so
 later changes do not erase the record.
 
+## Working rules from owner steering
+
+- **Bounded review rounds:** repeat independent review only for unresolved
+  material findings or regressions; avoid perpetual polishing.
+- **Evidence-based parity:** mark a guarantee complete only when supported by
+  executable tests. Distinguish mock-verified behavior (loopback deterministic
+  mocks), differentially verified behavior (compared against the production
+  Rust `skein` crate), and live-unverified behavior (for example real TLS,
+  credentials, or network endpoints not exercised).
+- **Controlled interface changes:** frozen interfaces may change when evidence
+  demonstrates a correctness problem, but not merely because another
+  implementation looks cleaner.
+- **Next focus after context shortening:** integrated lead/worker execution and
+  increasingly demanding mock self-hosting workloads. CLI and TUI parity wait.
+- Keep one narrowly scoped component per subagent with relevant Rust reference
+  tests; preserve the engineering log and parity matrix as the durable handoff.
+- Keep existing boundaries: no changes to `main`, no releases, and no paid or
+  live application requests.
+
 ## Baseline inherited from earlier sessions (`b142bb1`)
 
 State at the start of the multi-turn worker milestone:
