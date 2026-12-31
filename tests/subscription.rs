@@ -761,17 +761,19 @@ fn token_expiring_during_a_turn_is_renewed() {
     };
     // Each new token is valid for one request but not for the one after the next command.
     let short = |n: u8| {
-        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 3});
+        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 5});
         (200, new.to_string())
     };
     // Start with an expired token so setup latency cannot decide whether the first request renews.
-    // Each short token lasts three seconds; a 1.5-second command leaves less than the two seconds
-    // required for the next request, so every subsequent request renews.
+    // Renewal saves the token with F_FULLFSYNC before the post-save validity check. With a
+    // two-second request requirement, five seconds leaves enough headroom for the save to cross
+    // second boundaries. A 3.5-second command leaves less than the two seconds required for the
+    // next request, so every subsequent request renews.
     let replies = vec![
         short(1),
-        asks("a", "sleep 1.5"),
+        asks("a", "sleep 3.5"),
         short(2),
-        asks("b", "sleep 1.5"),
+        asks("b", "sleep 3.5"),
         short(3),
         answer("done"),
     ];

@@ -65,7 +65,12 @@ pub(super) fn load_sign_in(path: &str) -> Result<Map<String, Value>, String> {
 
 /// The access token, if it remains valid for the required time.
 fn valid_token(record: &Map<String, Value>, needed_for: Duration) -> Option<String> {
-    let lasts = record["expires_at"].as_u64()? > now() + needed_for.as_secs();
+    valid_token_at(record, needed_for, now())
+}
+
+/// The access token, if it remains valid for the required time at `at`.
+fn valid_token_at(record: &Map<String, Value>, needed_for: Duration, at: u64) -> Option<String> {
+    let lasts = record["expires_at"].as_u64()? > at + needed_for.as_secs();
     lasts
         .then(|| record["access_token"].as_str().map(str::to_string))
         .flatten()
@@ -249,4 +254,24 @@ pub(super) fn error_code(body: &str) -> String {
     let like_a_code = (1..=64).contains(&code.len())
         && code.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     if like_a_code { code } else { "no error code" }.to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_must_outlast_the_needed_request_time() {
+        let record = json!({"access_token": "access", "expires_at": 103});
+        let record = record.as_object().unwrap();
+        assert_eq!(
+            valid_token_at(record, Duration::from_secs(2), 100).as_deref(),
+            Some("access")
+        );
+        assert_eq!(
+            valid_token_at(record, Duration::from_secs(2), 101),
+            None,
+            "a token with only the needed time left must be rejected"
+        );
+    }
 }
