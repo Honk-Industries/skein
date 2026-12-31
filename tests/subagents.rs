@@ -1422,6 +1422,31 @@ fn subagent_results_are_delivered_regardless_of_earlier_messages() {
     assert_eq!(again["messages"][0]["content"], asked);
 }
 
+// DESIGN.md SUB-06 COST-04
+#[test]
+fn subagent_time_limit_is_shared_with_the_lead() {
+    let (url, _seen) = serve();
+    let home = Home::new(&url);
+    // 21 seconds leaves less than the 20 seconds a subagent needs after the answer reserve.
+    home.role(
+        "look",
+        json!({"limits": {"max_requests": 50, "max_wall_seconds": 21}}),
+    );
+    assert!(home
+        .send(json!([{"name": "one", "task": "Look"}]))
+        .status
+        .success());
+    assert!(!home.dir("t/one").exists(), "no subagent may start");
+    let back = home.back();
+    assert!(
+        back["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("insufficient time remaining"),
+        "{back}"
+    );
+}
+
 // DESIGN.md SUB-06
 #[test]
 fn thread_and_subagents_share_one_spending_threshold() {

@@ -558,6 +558,13 @@ fn resource_usage_is_shown_to_the_user_but_not_the_model() {
         sent.contains("done") && !sent.contains("_us") && !sent.contains("peak_rss"),
         "{sent}"
     );
+    assert!(
+        !notes.to_lowercase().contains("energy")
+            && !notes.to_lowercase().contains("joule")
+            && !sent.to_lowercase().contains("energy")
+            && !sent.to_lowercase().contains("joule"),
+        "energy use must not be inferred: {notes}\n{sent}"
+    );
 }
 
 /// In a real run, a model claimed to have read every line of a file although the output had been
@@ -2258,6 +2265,10 @@ fn metered_run_stops_at_the_threshold_before_sending() {
     };
     let err = run("a").unwrap_err();
     assert!(err.contains("stop line $5"), "{err}");
+    assert!(
+        !err.to_lowercase().contains("cap"),
+        "a spending threshold must not be described as a cap: {err}"
+    );
     let (t, _) = journal::read(&dir).unwrap();
     assert!(!t.has_effect("a"), "no engine may be started");
 }
