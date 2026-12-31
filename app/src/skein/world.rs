@@ -809,8 +809,68 @@ impl World for Skein {
             followers: followers.iter().map(some).collect::<Result<_, String>>()?,
             is_user_role: document["user"] == true,
             project: document["project"] == true,
+            thread: false,
             inherits: document["inherits"].as_str().map(str::to_string),
             prompt_source: document["prompt_source"].as_str().unwrap_or("").to_string(),
+        })
+    }
+
+    fn thread_page(&self, name: &str, who: &str, folder: Option<&str>) -> Result<RolePage, String> {
+        // A thread keeps its recorded settings even when its role file is gone.
+        let mut page = self
+            .role_page(name, folder)
+            .or_else(|_| self.role_page("look", folder))?;
+        let all = ask_in(folder, &self.program, &["set", "-j", who])?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_set"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let fields = document["fields"].as_array().ok_or(OTHER_VERSION)?;
+        let mut values = std::collections::BTreeMap::new();
+        for field in fields {
+            let key = field["key"].as_str().ok_or(OTHER_VERSION)?;
+            let value = field["value"].as_str().ok_or(OTHER_VERSION)?;
+            values.insert(key.to_string(), value.to_string());
+        }
+        overlay_thread_page(&mut page, who, &values);
+        Ok(page)
+    }
+
+    fn preview_set(
+        &self,
+        who: &str,
+        changes: &[String],
+        after: Option<u64>,
+    ) -> Result<SetPreview, String> {
+        let after = after.map(|n| n.to_string());
+        let mut args: Vec<&str> = vec!["set", "--preview", "-j"];
+        if let Some(after) = after.as_deref() {
+            args.extend(["--after", after]);
+        }
+        args.push(who);
+        args.extend(changes.iter().map(String::as_str));
+        let all = ask_in(None, &self.program, &args)?;
+        let document = all
+            .first()
+            .filter(|v| v["skein_set_preview"] == 1)
+            .ok_or(OTHER_VERSION)?;
+        let list = |key: &str| -> Result<Vec<String>, String> {
+            document[key]
+                .as_array()
+                .ok_or(OTHER_VERSION)?
+                .iter()
+                .map(|v| {
+                    v.as_str()
+                        .map(str::to_string)
+                        .ok_or(OTHER_VERSION.to_string())
+                })
+                .collect()
+        };
+        Ok(SetPreview {
+            changed: document["changed"] == true,
+            adds_permissions: list("adds_permissions")?,
+            extras: list("extras")?,
+            consent: list("consent")?,
         })
     }
 
@@ -1448,6 +1508,188 @@ fn read_page(program: &Path, who: &str, file: &str) -> Result<Option<(String, St
 }
 
 /// Run a `skein role --preview` command and read its document.
+/// Replace a role page's current values with the recorded settings of one thread.
+fn overlay_thread_page(
+    page: &mut RolePage,
+    who: &str,
+    values: &std::collections::BTreeMap<String, String>,
+) {
+    const KEYS: &[&str] = &[
+        "default",
+        "files",
+        "web",
+        "search",
+        "subagents",
+        "mcp",
+        "requests",
+        "commands",
+        "minutes",
+        "concurrency",
+        "warn",
+        "stop",
+    ];
+    page.thread = true;
+    page.prompt.clear();
+    page.prompt_source.clear();
+    page.followers.clear();
+    page.is_user_role = false;
+    page.project = false;
+    page.facts = vec![(
+        "for".into(),
+        format!("The recorded settings of thread {who}. Changes apply to this thread only."),
+    )];
+    page.settings.retain(|s| KEYS.contains(&s.key.as_str()));
+    let list = |key: &str| -> Vec<String> {
+        values
+            .get(key)
+            .map(|v| {
+                v.split(',')
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty() && *v != "none")
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let mark = |setting: &mut Setting, on: &str| {
+        for choice in &mut setting.choices {
+            choice.on = choice.value == on;
+        }
+    };
+    let folder = values.get("folder").cloned().unwrap_or_default();
+    for setting in &mut page.settings {
+        match setting.key.as_str() {
+            "default" => {
+                if let Some(model) = values.get("model") {
+                    setting.current_value = model.clone();
+                    mark(setting, model);
+                }
+            }
+            "files" => {
+                let writes = list("writes");
+                let reads = list("reads");
+                let on = if writes.contains(&folder) {
+                    "change"
+                } else if reads.contains(&folder) {
+                    "read"
+                } else {
+                    "none"
+                };
+                mark(setting, on);
+                if let Some(choice) = setting.choices.iter().find(|c| c.value == on) {
+                    setting.current_value = choice.description.clone();
+                }
+            }
+            "web" => {
+                let on = values
+                    .get("subagent_web")
+                    .or_else(|| values.get("web"))
+                    .is_some_and(|v| v == "on");
+                mark(setting, if on { "on" } else { "off" });
+                setting.current_value = if on {
+                    "on, for subagents".into()
+                } else {
+                    "off".into()
+                };
+            }
+            "search" => {
+                let who = values
+                    .get("subagent_search")
+                    .or_else(|| values.get("search"))
+                    .cloned()
+                    .unwrap_or_else(|| "off".into());
+                setting.current_value = if who == "off" {
+                    "off".into()
+                } else {
+                    format!("{who}, for subagents")
+                };
+                for choice in &mut setting.choices {
+                    choice.on = choice.value == who
+                        || choice.value.eq_ignore_ascii_case(&who)
+                        || (!who.eq_ignore_ascii_case("off")
+                            && choice
+                                .description
+                                .to_ascii_lowercase()
+                                .contains(&who.to_ascii_lowercase()));
+                }
+            }
+            "subagents" => {
+                let models = list("subagents");
+                setting.current_value = if models.is_empty() {
+                    "none".into()
+                } else {
+                    format!("only {}", models.join(", "))
+                };
+                for choice in &mut setting.choices {
+                    choice.on = if models.is_empty() {
+                        choice.value == "none"
+                    } else {
+                        choice.value != "auto"
+                            && choice.value != "none"
+                            && models.contains(&choice.value)
+                    };
+                }
+            }
+            "mcp" => {
+                let servers = list("mcp");
+                setting.current_value = if servers.is_empty() {
+                    "none".into()
+                } else {
+                    servers.join(", ")
+                };
+                for choice in &mut setting.choices {
+                    choice.on = if servers.is_empty() {
+                        choice.value == "none"
+                    } else {
+                        servers.contains(&choice.value)
+                    };
+                }
+            }
+            "requests" => {
+                if let Some(n) = values.get("requests") {
+                    setting.current_value = format!("{n} requests");
+                    mark(setting, n);
+                }
+            }
+            "commands" => {
+                if let Some(n) = values.get("commands") {
+                    setting.current_value = format!("{n} commands");
+                    mark(setting, n);
+                }
+            }
+            "minutes" => {
+                if let Some(seconds) = values.get("seconds").and_then(|v| v.parse::<u64>().ok()) {
+                    setting.current_value = if seconds % 60 == 0 {
+                        format!("{} minutes", seconds / 60)
+                    } else {
+                        format!("{seconds} seconds")
+                    };
+                    for choice in &mut setting.choices {
+                        choice.on = choice
+                            .value
+                            .parse::<u64>()
+                            .ok()
+                            .is_some_and(|m| m * 60 == seconds);
+                    }
+                }
+            }
+            "concurrency" => {
+                if let Some(n) = values.get("concurrency") {
+                    setting.current_value = n.clone();
+                    mark(setting, n);
+                }
+            }
+            "warn" | "stop" => {
+                if let Some(n) = values.get(&setting.key) {
+                    setting.current_value = format!("at ${n}");
+                    mark(setting, n);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn role_preview(
     program: &Path,
     folder: Option<&str>,
@@ -1475,4 +1717,84 @@ fn role_preview(
         pruned: list("pruned")?,
         is_user_role: document["user"] == true,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn choice(value: &str, on: bool) -> SettingChoice {
+        SettingChoice {
+            value: value.into(),
+            description: format!("uses {value}"),
+            on,
+            ..SettingChoice::default()
+        }
+    }
+
+    #[test]
+    fn thread_page_shows_recorded_values() {
+        let mut page = RolePage {
+            settings: vec![
+                Setting {
+                    key: "files".into(),
+                    current_value: "read".into(),
+                    choices: vec![
+                        choice("none", false),
+                        choice("read", true),
+                        choice("change", false),
+                    ],
+                    ..Setting::default()
+                },
+                Setting {
+                    key: "default".into(),
+                    current_value: "mock".into(),
+                    choices: vec![choice("mock", true), choice("neon", false)],
+                    ..Setting::default()
+                },
+                Setting {
+                    key: "requests".into(),
+                    current_value: "20 requests".into(),
+                    choices: vec![choice("20", true), choice("40", false)],
+                    ..Setting::default()
+                },
+                Setting {
+                    key: "effort".into(),
+                    current_value: "high".into(),
+                    ..Setting::default()
+                },
+            ],
+            ..RolePage::default()
+        };
+        let values: std::collections::BTreeMap<String, String> = [
+            ("folder", "~/work"),
+            ("reads", "~/work"),
+            ("writes", "~/work"),
+            ("model", "neon"),
+            ("requests", "40"),
+            ("commands", "20"),
+            ("seconds", "600"),
+            ("concurrency", "2"),
+            ("warn", "0.50"),
+            ("stop", "5.00"),
+            ("subagent_web", "on"),
+            ("subagent_search", "off"),
+            ("subagents", "none"),
+            ("mcp", "none"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect();
+        overlay_thread_page(&mut page, "t", &values);
+        assert!(page.thread);
+        assert!(page.settings.iter().all(|s| s.key != "effort"));
+        let files = page.settings.iter().find(|s| s.key == "files").unwrap();
+        assert!(files.choices.iter().any(|c| c.value == "change" && c.on));
+        let model = page.settings.iter().find(|s| s.key == "default").unwrap();
+        assert_eq!(model.current_value, "neon");
+        assert!(model.choices.iter().any(|c| c.value == "neon" && c.on));
+        let requests = page.settings.iter().find(|s| s.key == "requests").unwrap();
+        assert_eq!(requests.current_value, "40 requests");
+        assert!(requests.choices.iter().any(|c| c.value == "40" && c.on));
+    }
 }

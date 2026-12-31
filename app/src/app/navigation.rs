@@ -120,25 +120,38 @@ impl App {
                     return false;
                 }
             },
-            Destination::Role(who, name) => match self
-                .world
-                .role_page(name, self.folder_of(who.as_deref()).as_deref())
-            {
-                Ok(page) => {
-                    self.role = page;
-                    let target = (who.clone(), name.clone());
-                    if self.role_editor.target.as_ref() != Some(&target) {
-                        self.role_editor = RoleEditorState {
-                            target: Some(target),
-                            ..RoleEditorState::default()
-                        };
+            Destination::Role(who, name) => {
+                let folder = self.folder_of(who.as_deref());
+                let loaded = match who {
+                    Some(w) => self
+                        .world
+                        .thread_page(name, w, folder.as_deref())
+                        .map(|page| (page, self.world.fact(w).map(|f| f.records))),
+                    None => self
+                        .world
+                        .role_page(name, folder.as_deref())
+                        .map(|page| (page, None)),
+                };
+                match loaded {
+                    Ok((page, after)) => {
+                        self.role = page;
+                        let target = (who.clone(), name.clone());
+                        if self.role_editor.target.as_ref() != Some(&target) {
+                            self.role_editor = RoleEditorState {
+                                target: Some(target),
+                                thread_after: after,
+                                ..RoleEditorState::default()
+                            };
+                        } else {
+                            self.role_editor.thread_after = after;
+                        }
+                    }
+                    Err(error) => {
+                        self.note = Some(error);
+                        return false;
                     }
                 }
-                Err(error) => {
-                    self.note = Some(error);
-                    return false;
-                }
-            },
+            }
             Destination::Mcp(args) if args.is_empty() => match self.world.mcp_page() {
                 Ok(page) => self.mcp = page,
                 Err(error) => {
@@ -771,7 +784,7 @@ impl App {
             Destination::Cost(who) => view::cost_page(&self.m, lookup_agent(who)?, width),
             Destination::Costs => view::costs(&self.costs, width),
             Destination::Stats => view::stats(&self.stats, &self.m, width),
-            Destination::Role(_, name) => {
+            Destination::Role(who, name) => {
                 let editing = self
                     .role_editor
                     .editing
@@ -783,7 +796,7 @@ impl App {
                         note: edit.note.as_deref(),
                     });
                 view::role(
-                    name,
+                    who.as_deref().unwrap_or(name),
                     &self.role,
                     self.stack.last().and_then(|frame| frame.sel.as_ref()),
                     width,

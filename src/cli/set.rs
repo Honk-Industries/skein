@@ -180,6 +180,7 @@ fn resolve_dir(folder: &str, value: &str) -> Result<String, String> {
 /// `skein set`: show a thread's values, or change them in place.
 pub fn set(g: &Arguments) -> Result<i32, Fail> {
     let as_json = g.has_flag("-j");
+    let preview = g.has_flag("--preview");
     let name = g
         .operands
         .first()
@@ -218,14 +219,14 @@ pub fn set(g: &Arguments) -> Result<i32, Fail> {
         if !matches!(tail, skein::frame::Tail::Clean) {
             return Err(Fail::from("the thread is damaged"));
         }
-        return change(&location, &config, &again, changes, as_json, after);
+        return change(&location, &config, &again, changes, as_json, after, preview);
     }
     if let skein::frame::Tail::Corrupt { detail, .. } | skein::frame::Tail::Torn { detail, .. } =
         tail
     {
         return Err(Fail::from(format!("the thread is damaged: {detail}")));
     }
-    change(&location, &config, &t, changes, as_json, after)
+    change(&location, &config, &t, changes, as_json, after, preview)
 }
 
 fn change(
@@ -235,6 +236,7 @@ fn change(
     changes: &[String],
     as_json: bool,
     after: Option<u64>,
+    preview: bool,
 ) -> Result<i32, Fail> {
     if let Some(after) = after {
         if t.records.len() as u64 != after {
@@ -600,16 +602,44 @@ fn change(
         .access
         .diff_in(&old.access, Some(Path::new(&old.folder)));
     let extras = !extra_providers.is_empty() || extra_metered;
-    if extras {
-        let mut lines = Vec::new();
+    let mut extra_lines = Vec::new();
+    for who in &extra_providers {
+        extra_lines.push(format!(
+            "new provider {who} will receive the thread history"
+        ));
+    }
+    if extra_metered {
+        extra_lines.push("the change adds metered spending".to_string());
+    }
+    if preview {
+        let mut preview_terms = new_terms.clone();
         for who in &extra_providers {
-            lines.push(format!(
-                "new provider {who} will receive the thread history"
-            ));
+            if !preview_terms.confirmed_providers.contains(who) {
+                preview_terms.confirmed_providers.push(who.clone());
+            }
         }
+        let changed = preview_terms != old;
+        let mut consent: Vec<String> = extra_providers
+            .iter()
+            .map(|who| format!("provider={who}"))
+            .collect();
         if extra_metered {
-            lines.push("the change adds metered spending".to_string());
+            consent.push("metered=yes".to_string());
         }
+        write_stdout(&format!(
+            "{}\n",
+            json!({
+                "skein_set_preview": 1,
+                "thread": location.name,
+                "changed": changed,
+                "adds_permissions": increases,
+                "extras": extra_lines,
+                "consent": consent,
+            })
+        ))?;
+        return Ok(0);
+    }
+    if extras {
         if !is_interactive() {
             let mut all = original.clone();
             for who in &extra_providers {
@@ -628,10 +658,10 @@ fn change(
             );
             return Err(Fail::from(format!(
                 "not changed: {}; confirm with: {command}",
-                lines.join("; ")
+                extra_lines.join("; ")
             )));
         }
-        let question = format!("{}.\nApply this change?", lines.join("\n"));
+        let question = format!("{}.\nApply this change?", extra_lines.join("\n"));
         if !ask_to_confirm(&question)? {
             return Err(Fail::from("not changed: you did not confirm the change"));
         }

@@ -1149,16 +1149,21 @@ fn role_body(
         "" => "prompt".to_string(),
         other => format!("{other} prompt"),
     };
-    let rest = if role.project {
-        " · project role · read-only".to_string()
-    } else if let Some(parent) = &role.inherits {
-        format!(" · inherits {parent} ({source}) · applies to new threads")
-    } else if role.is_user_role {
-        format!(" · your role ({source}) · applies to new threads")
+    let (title, rest) = if role.thread {
+        (format!("Thread {name}"), " · recorded settings".to_string())
     } else {
-        format!(" · built-in role ({source}) · applies to new threads")
+        let rest = if role.project {
+            " · project role · read-only".to_string()
+        } else if let Some(parent) = &role.inherits {
+            format!(" · inherits {parent} ({source}) · applies to new threads")
+        } else if role.is_user_role {
+            format!(" · your role ({source}) · applies to new threads")
+        } else {
+            format!(" · built-in role ({source}) · applies to new threads")
+        };
+        (format!("Role {name}"), rest)
     };
-    let head = vec![p(S::Bold, format!("Role {name}")), p(S::Dim, rest)];
+    let head = vec![p(S::Bold, title), p(S::Dim, rest)];
     for row in wrap_row(&head, width) {
         put(&mut page, vec![row]);
     }
@@ -1247,7 +1252,7 @@ fn role_body(
             put(&mut page, labelled(what, &clean(is), S::Plain, left_width));
         }
     }
-    if !role.project {
+    if !role.project && !role.thread {
         gap(&mut page);
         put(&mut page, vec![vec![p(S::Bold, "  Source & Files")]]);
         for (label, file) in [
@@ -1303,8 +1308,10 @@ pub fn role(
     let (mut page, right_from) = role_body(name, role, pending, width, left_width, highlight);
     if !two {
         gap(&mut page);
-        put(&mut page, role_prompt(role, left_width));
-        gap(&mut page);
+        if !role.thread {
+            put(&mut page, role_prompt(role, left_width));
+            gap(&mut page);
+        }
         put(&mut page, role_details(role, left_width));
         return page;
     }
@@ -1325,6 +1332,7 @@ pub fn role(
                 .map_or(Vec::new(), |s| setting_details(s, pending, right_width)),
             Some(Target::Edit(RoleFile::Prompt)) => role_prompt(role, right_width),
             Some(Target::Edit(RoleFile::Settings)) => role_details(role, right_width),
+            _ if role.thread => Vec::new(),
             _ => [
                 role_prompt(role, right_width),
                 vec![Row::new()],

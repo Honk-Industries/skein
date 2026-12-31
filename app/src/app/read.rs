@@ -191,7 +191,7 @@ impl App {
             {
                 self.open_in_editor()
             }
-            "E" if matches!(self.destination(), Destination::Role(..)) => {
+            "E" if matches!(self.destination(), Destination::Role(None, _)) => {
                 if let Destination::Role(_, name) = self.destination().clone() {
                     self.write_role(name, RoleFile::Settings);
                 }

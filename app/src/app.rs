@@ -280,6 +280,8 @@ impl Editor {
 pub(super) struct RoleEditorState {
     /// The role page to which these edits belong: thread and role name.
     pub target: Option<(Option<String>, String)>,
+    /// The journal record count shown for a thread page.
+    pub thread_after: Option<u64>,
     /// Setting key to the value passed to `skein role -s`. An empty value resets the setting.
     pub pending: BTreeMap<String, String>,
     pub editing: Option<RoleInlineEdit>,
@@ -341,6 +343,11 @@ pub(super) struct RoleSaveConfirm {
     pub followers: Vec<String>,
     pub is_user_role: bool,
     pub project: bool,
+    /// The thread whose recorded settings are being changed, if any.
+    pub thread: Option<String>,
+    pub thread_after: Option<u64>,
+    /// Provider and metered spending disclosures shown with the confirmation.
+    pub extras: Vec<String>,
 }
 
 /// The action of Enter. The hint below the input line is derived from the same value, so that they
@@ -869,6 +876,8 @@ impl App {
             }
             self.drafts.remove(who);
             self.saved_drafts.remove(who);
+            self.pending_files
+                .retain(|name, _| name != who && !name.starts_with(&format!("{who}/")));
             self.printed.remove(who);
             self.last_thread = self.last_thread.take().filter(|last| last != who);
             self.persist_session();
@@ -919,6 +928,11 @@ impl App {
         if let Some(k) = self.saved_drafts.remove(old) {
             self.saved_drafts.insert(new.to_string(), k);
         }
+        if let Some(target) = self.pending_files.remove(old) {
+            self.pending_files.insert(new.to_string(), target);
+        }
+        self.pending_files
+            .retain(|name, _| !name.starts_with(&theirs));
         self.printed.remove(old);
         if let Some(printed_count) = printed {
             self.printed.insert(new.to_string(), printed_count);

@@ -636,7 +636,7 @@ impl App {
 
     /// Ctrl-G: open the displayed file, diff, role, or draft in the user's editor.
     pub(super) fn open_in_editor(&mut self) {
-        if let (Destination::Role(_, name), true) =
+        if let (Destination::Role(None, name), true) =
             (self.destination().clone(), self.line().is_empty())
         {
             return self.write_role(name, RoleFile::Prompt);

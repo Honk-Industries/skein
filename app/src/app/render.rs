@@ -440,7 +440,7 @@ impl App {
             return Vec::new();
         };
         let name = match self.destination() {
-            Destination::Role(_, name) => name.as_str(),
+            Destination::Role(who, name) => who.as_deref().unwrap_or(name),
             _ => return Vec::new(),
         };
         let room = width.saturating_sub(2).max(10);
@@ -452,35 +452,49 @@ impl App {
                 out.push(line);
             }
         };
-        say(
-            S::Need,
-            &format!("This gives role {name} additional permissions:"),
-        );
+        if let Some(thread) = &confirm.thread {
+            let head = if confirm.preview.adds_permissions.is_empty() {
+                format!("This changes thread {thread}:")
+            } else {
+                format!("This gives thread {thread} additional permissions:")
+            };
+            say(S::Need, &head);
+        } else {
+            say(
+                S::Need,
+                &format!("This gives role {name} additional permissions:"),
+            );
+        }
         for permission in &confirm.preview.adds_permissions {
             say(S::Need, &format!("  • {permission}"));
         }
-        if !confirm.preview.pruned.is_empty() {
-            say(
-                S::Dim,
-                &format!("Also pruned: {}", confirm.preview.pruned.join(", ")),
-            );
+        for extra in &confirm.extras {
+            say(S::Need, &format!("  • {extra}"));
         }
-        if !confirm.preview.followers.is_empty() {
-            say(
-                S::Dim,
-                &format!(
-                    "Also applies to inheriting roles: {}",
-                    confirm.preview.followers.join(", ")
-                ),
-            );
-        }
-        if !confirm.preview.is_user_role {
-            say(
-                S::Plain,
-                &format!(
-                    "Saving settings writes ~/.config/skein/roles/{name}.json. Skein keeps updating the built-in prompt until you edit the prompt itself."
-                ),
-            );
+        if confirm.thread.is_none() {
+            if !confirm.preview.pruned.is_empty() {
+                say(
+                    S::Dim,
+                    &format!("Also pruned: {}", confirm.preview.pruned.join(", ")),
+                );
+            }
+            if !confirm.preview.followers.is_empty() {
+                say(
+                    S::Dim,
+                    &format!(
+                        "Also applies to inheriting roles: {}",
+                        confirm.preview.followers.join(", ")
+                    ),
+                );
+            }
+            if !confirm.preview.is_user_role {
+                say(
+                    S::Plain,
+                    &format!(
+                        "Saving settings writes ~/.config/skein/roles/{name}.json. Skein keeps updating the built-in prompt until you edit the prompt itself."
+                    ),
+                );
+            }
         }
         say(S::Bold, "Enter saves all changes · Esc goes back");
         out

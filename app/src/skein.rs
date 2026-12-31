@@ -9,8 +9,8 @@ use crate::event::ForkPoint;
 use crate::event::{
     now, Act, Ask, Choice, CostRow, Costs, DelegationChoice, DelegationInfo, Diff, Ev, Event, Fact,
     Files, McpPage, McpServerView, McpToolView, Ms, PerformedAct, Readiness, Remedy, RoleFile,
-    RolePage, RolePreview, SavedView, SessionState, Setting, SettingChoice, SettingReset,
-    StartProblem, Stats, Sum, Usage, World,
+    RolePage, RolePreview, SavedView, SessionState, SetPreview, Setting, SettingChoice,
+    SettingReset, StartProblem, Stats, Sum, Usage, World,
 };
 use crate::picture;
 use crate::real::{self, ThreadHistory};

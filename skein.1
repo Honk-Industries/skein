@@ -132,6 +132,7 @@
 .Nm
 .Cm set
 .Op Fl j
+.Op Fl -preview
 .Ar thread Op Ar setting Ns = Ns Ar value
 .Nm
 .Cm shorten
@@ -721,6 +722,10 @@ and when each value was set, or change them in place.
 With
 .Fl j ,
 the listing writes a JSON document.
+With
+.Fl -preview ,
+Skein validates the changes, lists every permission increase and any provider
+or metered spending disclosure, and writes nothing.
 The settings include
 .Cm model , files , read , also_read , unread , web , search , subagents , mcp , tools ,
 .Cm requests , commands , seconds , command_seconds , output_bytes , subagent_requests ,

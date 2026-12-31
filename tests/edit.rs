@@ -1565,6 +1565,34 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
     assert!(seen.lock().unwrap().last().unwrap().contains("Files: read"));
 }
 
+// DESIGN.md PERM-09
+#[test]
+fn set_preview_lists_increases_without_recording_them() {
+    let (url, _) = serve(vec![says("one")]);
+    let home = Home::new(&url);
+    only_reads(&home, &["mock"]);
+    assert_eq!(home.skein(&["ask", "-n", "x", "q"]).0, 0);
+    let before = home.skein(&["set", "-j", "x"]).1;
+    let (code, out, err) = home.skein(&["set", "--preview", "-j", "x", "files=edit"]);
+    assert_eq!(code, 0, "{err}");
+    let preview: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(preview["skein_set_preview"], 1);
+    assert_eq!(preview["changed"], true);
+    assert!(
+        preview["adds_permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s.as_str().unwrap().contains("change")),
+        "{preview}"
+    );
+    assert_eq!(
+        home.skein(&["set", "-j", "x"]).1,
+        before,
+        "preview must not record anything"
+    );
+}
+
 // DESIGN.md PERM-06
 #[test]
 fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {

@@ -1763,9 +1763,13 @@ impl App {
     }
 
     fn queue_role_reset(&mut self, key: &str) {
-        let Some((_, name)) = self.role_destination() else {
+        let Some((who, name)) = self.role_destination() else {
             return;
         };
+        if who.is_some() {
+            self.note = Some("A thread setting cannot be reset; choose a value.".into());
+            return;
+        }
         if self.role.project {
             self.note = Some(format!(
                 "{name} is defined in this project and can only be changed in its files."
@@ -2130,8 +2134,8 @@ impl App {
             .collect()
     }
 
-    /// Save all pending changes to the displayed role, asking for confirmation of added
-    /// permissions first.
+    /// Save all pending changes to the displayed role or thread, asking for confirmation of
+    /// added permissions first.
     pub(super) fn save_role(&mut self) {
         let Some((who, name)) = self.role_destination() else {
             return;
@@ -2145,27 +2149,6 @@ impl App {
         if self.role_editor.pending.is_empty() {
             self.note = Some("No pending changes to save.".into());
             return;
-        }
-        let folder = self.folder_of(who.as_deref());
-        match self.world.role_page(&name, folder.as_deref()) {
-            Ok(page)
-                if page.settings != self.role.settings
-                    || page.followers != self.role.followers
-                    || page.is_user_role != self.role.is_user_role
-                    || page.project != self.role.project =>
-            {
-                self.role = page;
-                self.clear_role_editor();
-                self.note = Some(format!(
-                    "Role {name} was changed elsewhere and has been reloaded. Review it before saving again."
-                ));
-                return;
-            }
-            Err(error) => {
-                self.note = Some(error);
-                return;
-            }
-            Ok(_) => {}
         }
         let changes = self.role_pending_changes();
         if let Some(who) = &who {
@@ -2208,20 +2191,85 @@ impl App {
                 self.note = Some("No thread settings to change.".into());
                 return;
             }
-            let after = self.world.fact(who).map(|f| f.records);
-            let act = Act::SetThread {
-                who: who.clone(),
-                changes: mapped,
-                after,
-            };
-            if self.act(act).is_some() {
+            let after = self.role_editor.thread_after;
+            let current = self.world.fact(who).map(|f| f.records);
+            if after.is_some() && current != after {
+                self.note = Some(format!(
+                    "Thread {who} changed since it was displayed and was reloaded. Review it before saving again."
+                ));
+                let destination = Destination::Role(Some(who.clone()), name.clone());
                 self.clear_role_editor();
-                if let Ok(page) = self.world.role_page(&name, folder.as_deref()) {
-                    self.role = page;
-                }
-                self.note = Some(format!("Saved in thread {who}."));
+                self.load_page(&destination);
+                return;
             }
+            let preview = match self.world.preview_set(who, &mapped, after) {
+                Ok(preview) => preview,
+                Err(error) => {
+                    self.note = Some(error);
+                    return;
+                }
+            };
+            if !preview.changed {
+                self.note = Some("No thread settings to change.".into());
+                return;
+            }
+            let role_preview = RolePreview {
+                adds_permissions: preview.adds_permissions.clone(),
+                followers: Vec::new(),
+                pruned: Vec::new(),
+                is_user_role: false,
+            };
+            if role_preview.adds_permissions.is_empty() && preview.extras.is_empty() {
+                let act = Act::SetThread {
+                    who: who.clone(),
+                    changes: mapped,
+                    after,
+                };
+                if self.act(act).is_some() {
+                    self.finished_thread_save(who, &name);
+                }
+                return;
+            }
+            let mut changes = mapped;
+            changes.extend(preview.consent);
+            self.role_editor.editing = None;
+            self.role_editor.discard_warned = false;
+            self.role_editor.confirm = Some(RoleSaveConfirm {
+                preview: role_preview,
+                changes,
+                shown_at: Instant::now(),
+                fits: false,
+                snapshot: self.role.settings.clone(),
+                followers: Vec::new(),
+                is_user_role: false,
+                project: false,
+                thread: Some(who.clone()),
+                thread_after: after,
+                extras: preview.extras,
+            });
+            self.note = None;
             return;
+        }
+        let folder = self.folder_of(who.as_deref());
+        match self.world.role_page(&name, folder.as_deref()) {
+            Ok(page)
+                if page.settings != self.role.settings
+                    || page.followers != self.role.followers
+                    || page.is_user_role != self.role.is_user_role
+                    || page.project != self.role.project =>
+            {
+                self.role = page;
+                self.clear_role_editor();
+                self.note = Some(format!(
+                    "Role {name} was changed elsewhere and has been reloaded. Review it before saving again."
+                ));
+                return;
+            }
+            Err(error) => {
+                self.note = Some(error);
+                return;
+            }
+            Ok(_) => {}
         }
         let preview = match self
             .world
@@ -2254,6 +2302,9 @@ impl App {
             followers: self.role.followers.clone(),
             is_user_role: self.role.is_user_role,
             project: self.role.project,
+            thread: None,
+            thread_after: None,
+            extras: Vec::new(),
         });
         self.note = None;
     }
@@ -2272,6 +2323,29 @@ impl App {
             }
             self.note = Some("Check the confirmation, then press Enter again.".into());
             self.role_editor.confirm = Some(confirm);
+            return;
+        }
+        if let Some(thread) = confirm.thread.clone() {
+            let current = self.world.fact(&thread).map(|f| f.records);
+            if confirm.thread_after.is_some() && current != confirm.thread_after {
+                self.note = Some(format!(
+                    "Thread {thread} changed since this confirmation was shown and was reloaded. Review it before saving again."
+                ));
+                let destination = Destination::Role(Some(thread.clone()), name.clone());
+                self.clear_role_editor();
+                self.load_page(&destination);
+                return;
+            }
+            let act = Act::SetThread {
+                who: thread.clone(),
+                changes: confirm.changes.clone(),
+                after: confirm.thread_after,
+            };
+            if self.act(act).is_some() {
+                self.finished_thread_save(&thread, &name);
+            } else {
+                self.role_editor.confirm = Some(confirm);
+            }
             return;
         }
         let folder = self.folder_of(who.as_deref());
@@ -2306,6 +2380,19 @@ impl App {
                 self.role_editor.confirm = Some(confirm);
             }
         }
+    }
+
+    fn finished_thread_save(&mut self, who: &str, name: &str) {
+        let destination = Destination::Role(Some(who.to_string()), name.to_string());
+        self.clear_role_editor();
+        if !self.load_page(&destination) {
+            return;
+        }
+        if let Err(error) = self.world.need_routes(who) {
+            self.note = Some(error);
+            return;
+        }
+        self.note = Some(format!("Saved in thread {who}."));
     }
 
     fn finished_role_save(&mut self, who: &Option<String>, name: &str, preview: &RolePreview) {

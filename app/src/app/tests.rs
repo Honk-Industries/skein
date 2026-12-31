@@ -5,7 +5,8 @@
 use super::*;
 use crate::event::{
     Ask, Cost, DelegationInfo, Diff, Ev, How, Kind, McpPage, McpServerView, McpToolView,
-    PerformedAct, Readiness, RolePage, RolePreview, Sent, Setting, SettingChoice, SettingReset,
+    PerformedAct, Readiness, RolePage, RolePreview, Sent, SetPreview, Setting, SettingChoice,
+    SettingReset,
 };
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -20,6 +21,7 @@ struct SharedState {
     roles: Vec<Choice>,
     role_page: RolePage,
     role_preview: RolePreview,
+    set_preview: SetPreview,
     role_increases: Result<Vec<String>, String>,
     role_saves: Vec<(String, Vec<String>)>,
     allowed_grants: Vec<(String, String)>,
@@ -44,6 +46,7 @@ impl Default for SharedState {
             roles: Vec::new(),
             role_page: RolePage::default(),
             role_preview: RolePreview::default(),
+            set_preview: SetPreview::default(),
             role_increases: Ok(Vec::new()),
             role_saves: Vec::new(),
             allowed_grants: Vec::new(),
@@ -129,6 +132,26 @@ impl World for MockWorld {
 
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
         Ok(self.state.borrow().role_page.clone())
+    }
+
+    fn thread_page(
+        &self,
+        _name: &str,
+        _who: &str,
+        _folder: Option<&str>,
+    ) -> Result<RolePage, String> {
+        let mut page = self.state.borrow().role_page.clone();
+        page.thread = true;
+        Ok(page)
+    }
+
+    fn preview_set(
+        &self,
+        _who: &str,
+        _changes: &[String],
+        _after: Option<u64>,
+    ) -> Result<SetPreview, String> {
+        Ok(self.state.borrow().set_preview.clone())
     }
 
     fn preview_role(
@@ -700,6 +723,7 @@ fn editable_role_page(requests_val: &str) -> RolePage {
         prompt: "Be careful.".into(),
         is_user_role: true,
         project: false,
+        thread: false,
         inherits: Some("look".into()),
         prompt_source: "built-in".into(),
         followers: Vec::new(),
@@ -1851,6 +1875,11 @@ fn shared_page_saves_thread_settings_through_skein_set() {
         events: long_thread_events("look-thread"),
         roles: vec![role_choice_fixture("look", Files::Read, "reads files")],
         role_page: editable_role_page("20 requests"),
+        set_preview: SetPreview {
+            changed: true,
+            adds_permissions: vec!["commands can change this directory".into()],
+            ..SetPreview::default()
+        },
         ..SharedState::default()
     }));
     let mut app = App::headless(
@@ -1861,11 +1890,22 @@ fn shared_page_saves_thread_settings_through_skein_set() {
     );
     app.go(Destination::Role(Some("look-thread".into()), "look".into()));
     app.paint();
-    app.role_editor.target = Some((Some("look-thread".into()), "look".into()));
+    assert!(app.role.thread, "thread page must be marked as a thread");
     app.role_editor
         .pending
         .insert("files".into(), "change".into());
     send_text(&mut app, "s");
+    assert!(state.borrow().acts_seen.is_empty());
+    let screen = format!("{} {}", flat(&app), bottom_flat(&app));
+    assert!(
+        screen.contains("This gives thread look-thread additional permissions")
+            && screen.contains("commands can change this directory"),
+        "{screen}"
+    );
+    if let Some(confirm) = app.role_editor.confirm.as_mut() {
+        confirm.shown_at = Instant::now() - Duration::from_secs(1);
+    }
+    send_key(&mut app, Key::Enter);
     assert!(
         matches!(
             state.borrow().acts_seen.as_slice(),

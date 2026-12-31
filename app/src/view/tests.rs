@@ -1395,6 +1395,7 @@ fn role_fixture() -> crate::event::RolePage {
         followers: vec!["review".into()],
         is_user_role: true,
         project: false,
+        thread: false,
         inherits: Some("look".into()),
         prompt_source: "built-in".into(),
     }

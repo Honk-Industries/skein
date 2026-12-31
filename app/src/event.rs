@@ -688,10 +688,21 @@ pub struct RolePage {
     /// file, except for project roles, which cannot be changed.
     pub is_user_role: bool,
     pub project: bool,
+    /// Whether the page edits the recorded settings of one thread instead of a role.
+    pub thread: bool,
     /// The role whose settings this role inherits, if any.
     pub inherits: Option<String>,
     /// Where the prompt comes from: `built-in`, `user` or `project`.
     pub prompt_source: String,
+}
+
+/// What a set of thread changes would do, without applying it.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct SetPreview {
+    pub changed: bool,
+    pub adds_permissions: Vec<String>,
+    pub extras: Vec<String>,
+    pub consent: Vec<String>,
 }
 
 /// The effect of saving a set of changes to a role without changing it.
@@ -896,6 +907,24 @@ pub trait World {
         Err("This information is not available here.".into())
     }
     fn role_page(&self, _name: &str, _folder: Option<&str>) -> Result<RolePage, String> {
+        Err("This information is not available here.".into())
+    }
+    /// The recorded settings of one thread, shown with the same editor as a role.
+    fn thread_page(
+        &self,
+        name: &str,
+        _who: &str,
+        folder: Option<&str>,
+    ) -> Result<RolePage, String> {
+        self.role_page(name, folder)
+    }
+    /// What a set of thread changes would do, without applying it.
+    fn preview_set(
+        &self,
+        _who: &str,
+        _changes: &[String],
+        _after: Option<u64>,
+    ) -> Result<SetPreview, String> {
         Err("This information is not available here.".into())
     }
     /// Determine what a set of changes would do without changing the role.

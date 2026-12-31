@@ -28,6 +28,7 @@ readers MUST ignore unknown fields.
 | `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 1` |
 | `skein set -j THREAD` | `skein_set: 1` |
 | `skein set -j THREAD setting=value...` | `skein_set: 1` |
+| `skein set --preview THREAD setting=value...` | `skein_set_preview: 1` |
 | `skein role -j` | `skein_role: 1` |
 | `skein role -j NAME` | `skein_role: 3` |
 | `skein role --preview [-j] [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
@@ -320,6 +321,22 @@ Change form, `skein set -j THREAD setting=value...`:
 | `changed` | `boolean` | required |
 | `[adds_permissions]` | `array<string>` | optional when changed is true |
 | `[access]` | `Access` | optional when changed is true |
+
+## `skein_set_preview` (version 1)
+
+Preview form, `skein set --preview THREAD setting=value...` (emits JSON even without `-j`):
+
+| Field | Type | Presence |
+|---|---|---|
+| `skein_set_preview` | integer `1` | required |
+| `thread` | `string` | required |
+| `changed` | `boolean` | required |
+| `adds_permissions` | `array<string>` | required |
+| `extras` | `array<string>` | required; provider or metered spending disclosures |
+| `consent` | `array<string>` | required; arguments that name the disclosures when applying |
+
+The preview validates the same changes as the change form, checks `--after` when given, and writes
+nothing.
 
 ## `skein_model` (version 1)
 
