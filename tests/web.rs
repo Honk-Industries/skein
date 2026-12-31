@@ -716,6 +716,21 @@ fn unreadable_page_content_is_reported() {
     );
 }
 
+// DESIGN.md WEB-07
+#[test]
+fn truncated_page_notice_is_reported() {
+    let (url, _) = models();
+    let (at, _) = sites(|_, _| page(&format!("<p>{}</p>", "word ".repeat(900_000))));
+    let home = Home::new(&url, &at, json!({}));
+    home.send("https://a.example/large", "open 1; say done");
+    let r = home.results("t/w");
+    assert!(
+        text(&r[0]["truncation"]).contains("response truncated after 4194304 bytes"),
+        "{}",
+        r[0]
+    );
+}
+
 // DESIGN.md WEB-04
 #[test]
 fn page_cannot_forge_link_numbers_and_model_cannot_write_addresses() {

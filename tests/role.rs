@@ -268,6 +268,12 @@ fn user_roles_override_project_roles_which_override_builtin_roles() {
         "{}",
         err(&out)
     );
+    let out = home.skein(&["ask", "-r", "look", "-n", "y", "q"]);
+    assert!(
+        !out.status.success() && err(&out).contains("role \"look\" doesn't exist"),
+        "a project role must not replace the role the user named: {}",
+        err(&out)
+    );
     assert_eq!(home.about("look"), "none");
 }
 

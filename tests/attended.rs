@@ -2521,6 +2521,20 @@ fn image_is_sent_and_stored_with_the_thread() {
         r#""pictures":[{"bytes":5,"name":"a window.png"},{"bytes":90003,"name":"large.jpg"}]"#
     ));
     assert!(!told.contains("base64") && told.len() < 20_000, "{told}");
+
+    // A picture in the directory is not sent unless the user names it.
+    fs::write(h.0.join("one/unused.png"), b"\x89PNG1").unwrap();
+    let before = m.asked();
+    assert!(h
+        .skein("one", &["ask", "-n", "no-picture", "Describe"])
+        .status
+        .success());
+    h.until("no-picture", "finished");
+    let body = m.body(before);
+    assert!(
+        !body.to_string().contains("image_url") && !body.to_string().contains("unused.png"),
+        "{body}"
+    );
 }
 
 #[test]
