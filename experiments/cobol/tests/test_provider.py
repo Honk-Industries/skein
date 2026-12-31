@@ -583,7 +583,12 @@ class ProviderTests(unittest.TestCase):
 
     def test_redirect_refused_without_following(self):
         r = self.run_provider("redirect")
-        self.assertEqual(r["status"], "no_reply")
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["http_status"], 302)
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_error_302"},
+        )
         self.assertIn("redirect refused", r["error"])
         self.assertEqual(len(Handler.seen), 1)
         self.assertEqual(Handler.seen[0][0], "/v1/chat/completions")
@@ -1054,7 +1059,12 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(int(data["REQLEN"]), 0)
         self.assertEqual(data["REQBODY"], b"")
         reply = json.loads(data["OUT"])
-        self.assertEqual(reply["status"], "no_reply")
+        self.assertEqual(reply["status"], "failed")
+        self.assertEqual(reply["http_status"], 302)
+        self.assertEqual(
+            reply["billing"],
+            {"status": "unknown", "reason": "http_error_302"},
+        )
         self.assertIn("redirect refused", reply["error"])
 
     def test_missing_model_and_malformed_choices(self):

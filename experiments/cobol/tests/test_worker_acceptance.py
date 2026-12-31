@@ -4124,7 +4124,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(end["detail"], "its lead is no longer running")
         self.assert_request_checks(thread_dir, 1)
 
-    def test_lead_death_before_tool_call_prevents_side_effect(self):
+    def test_lead_death_during_model_response_prevents_tool_call(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
         config = lead / "config"

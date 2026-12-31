@@ -1263,8 +1263,16 @@
               EXIT PARAGRAPH
            END-IF
            IF PR-STATUS >= 300 AND PR-STATUS < 400
-              MOVE "redirect refused" TO PR-ERR
-              MOVE 1 TO PR-FAIL
+              MOVE "failed" TO PR-REPLY-STATUS
+              MOVE 6 TO PR-REPLY-STATUSLEN
+              MOVE PR-STATUS TO PR-HTTP-STATUS
+              MOVE "redirect refused" TO PR-ERROR-STR
+              MOVE 16 TO PR-ERROR-LEN
+              MOVE 1 TO PR-ERROR-PRESENT
+              PERFORM PR-SET-REFUSED-BILLING
+              IF PR-CALL-MODE = 1
+                 MOVE 0 TO L-REQBODYLEN
+              END-IF
               EXIT PARAGRAPH
            END-IF
            IF PR-STATUS = 429 OR PR-STATUS = 503

@@ -362,6 +362,26 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(cobol["end"], {"kind": "timed_out"})
         self.assertFalse(cobol["used"]["rss_present"], cobol["used"])
 
+    def test_cancelled_before_spawn_reports_endval_zero(self):
+        self.write_cfg()
+        self.write_cmd("printf x > marker.txt")
+        env = dict(
+            os.environ,
+            TMPDIR=str(self.tmp),
+            SANDBOX_CFG=str(self.cfg),
+            SANDBOX_CMD=str(self.cmd),
+            SANDBOX_LIMIT_MS="5000",
+            SANDBOX_CANCEL_BEFORE="1",
+        )
+        out = subprocess.run(
+            [str(PROBE)], env=env, capture_output=True, text=True, check=True
+        ).stdout
+        lines = out.splitlines()
+        self.assertIn("OPENOK", lines[0])
+        end = next(line for line in lines if line.startswith("END "))
+        self.assertEqual(end.split(), ["END", "+00003", "+0000000000"])
+        self.assertFalse((self.work / "marker.txt").exists())
+
     def test_cancellation(self):
         self.write_cfg(timeout_seconds=5)
         self.write_cmd("sleep 5")

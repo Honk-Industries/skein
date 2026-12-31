@@ -296,33 +296,37 @@ sandbox-race gaps, fixed in `27622ba`:
 | Pre-spawn lead loss journaled `ran:true` | Early cancelled sandbox returns had no child but tool reported ran true. | Tool checks cancel/lead-loss before `SANDBOX-RUN`; sandbox cancelled `endval=0` becomes `ran:false`; tests added. |
 | Repeated `Retry-After` fields failed open | `garbage` then `1` or `61` then `1` accepted last value. | First `Retry-After` header wins; repeated tests added. |
 | Docs inaccurate on write-failure `not_sent` | Limitations generalized not_sent to write failures. | Limitations/parity updated to distinguish connect-only `not_sent` vs post-send `no_reply`/unknown. |
+| Redirects bypassed refused-cost billing/HTTP status | 302 returned no_reply with no billing/http status. | Redirects now emit failed/HTTP 302 + `unknown/http_error_302` billing; provider tests updated. |
+| Pre-spawn lead-loss/sandbox `endval=0` coverage | Acceptance test killed lead during model response; tool self-signal exited before `SANDBOX-RUN`. | Sandbox probe test covers cancelled-before-spawn `endval=0`; acceptance test renamed to its actual model-response path; residual tool-race mapping noted as inspected, not deterministically injected. |
 
-State after `27622ba`:
+State after redirect fix and coverage follow-up (`f28faab` + follow-up):
 
-- **201 automated tests passing** (`python3 -B -m unittest discover -s tests -p
-  'test_*.py' -q`, 81.885 s), including 50 acceptance tests, 34 provider tests,
-  and 15 tool tests.
-- Production source: 33,494 COBOL lines + 1,784 C lines = 35,278 lines
+- **202 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 73.462 s), including 50 acceptance tests, 34 provider tests,
+  15 tool tests, and 15 sandbox tests.
+- Production source: 33,502 COBOL lines + 1,784 C lines = 35,286 lines
   (C shims 5.1%).
-- Tests/harness: 1,581 COBOL probe lines + 83 C shim probe lines, 12,399
+- Tests/harness: 1,595 COBOL probe lines + 83 C shim probe lines, 12,429
   Python test lines, 991 benchmark lines, 1,266 Rust differential harness
-  lines; total 16,320 lines.
+  lines; total 16,364 lines.
 - Worker benchmark (five repetitions, median, macOS `/usr/bin/time -l` max RSS
-  across process and waited-for children): direct one-request 0.048 s / 174.7
-  MiB; direct two-request tool loop 0.086 s / 174.9 MiB; lead + one worker
-  0.090 s / 174.9 MiB; lead + two read-only workers 0.107 s / 174.9 MiB. Mock
+  across process and waited-for children): direct one-request 0.048 s / 174.6
+  MiB; direct two-request tool loop 0.089 s / 174.9 MiB; lead + one worker
+  0.090 s / 174.8 MiB; lead + two read-only workers 0.108 s / 174.8 MiB. Mock
   cost `$0.000001` per request; real paid cost `$0`.
-- Cumulative development-session spend snapshot at 2026-12-31T11:44:23Z:
+- Cumulative development-session spend snapshot at 2026-12-31T11:52:35Z:
   initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle
-  $3.931566 = **$6.543429**.
+  $4.036196 = **$6.648059**.
 - Residual limitations: narrow OS-level race between final pre-spawn check and
   `posix_spawn` (post-spawn kill/reap mitigates but immediate side effect could
-  race); narrow sandbox `endval=0` path exercised via tool pre-check not direct
-  injection; provider parse/validation missing billing defaults to unknown
-  `missing_usage_cost` rather than Rust's specific reason; `X-RateLimit-Reset`
-  fallback absent; busy timeout term from `timeout_ms/1000`; `pid <= 1`
-  synthetic placeholder; DNS outside deadline; context shortening, lead-terms
-  intersection, shared budgets, non-`exec` tools, and other documented gaps.
+  race); sandbox cancelled-before-spawn `endval=0` covered by `sandbox_probe`,
+  while the narrow sandbox-to-tool `endval=0` race mapping is verified by code
+  inspection rather than deterministic injection; provider parse/validation
+  missing billing defaults to unknown `missing_usage_cost` rather than Rust's
+  specific reason; `X-RateLimit-Reset` fallback absent; busy timeout term from
+  `timeout_ms/1000`; `pid <= 1` synthetic placeholder; DNS outside deadline;
+  context shortening, lead-terms intersection, shared budgets, non-`exec`
+  tools, and other documented gaps.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP

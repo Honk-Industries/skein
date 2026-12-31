@@ -40,6 +40,10 @@
        01 HEXBUF PIC X(2097152).
        01 HEXMAX PIC S9(9) COMP-5 VALUE 2097152.
        01 HEXLEN PIC S9(9) COMP-5.
+       01 CANCEL-BEFORE PIC X(8).
+       01 SELF-PID PIC S9(9) COMP-5.
+       01 WKFD PIC S9(9) COMP-5.
+       01 SIG PIC S9(9) COMP-5.
        PROCEDURE DIVISION.
            ACCEPT CFG-FILE FROM ENVIRONMENT "SANDBOX_CFG"
            PERFORM TRIM-CFG
@@ -83,6 +87,16 @@
            IF RC NOT = 0
               DISPLAY "RUNERR cannot read command"
               STOP RUN
+           END-IF
+           MOVE SPACES TO CANCEL-BEFORE
+           ACCEPT CANCEL-BEFORE FROM ENVIRONMENT
+             "SANDBOX_CANCEL_BEFORE"
+           IF FUNCTION TRIM(CANCEL-BEFORE) = "1"
+              MOVE -1 TO WKFD
+              CALL "sp_install_signals" USING WKFD
+              CALL "sp_getpid" USING SELF-PID
+              MOVE 2 TO SIG
+              CALL "sp_kill" USING SELF-PID SIG
            END-IF
            CALL "SANDBOX-RUN" USING CMD CMDLEN LIMIT-MS
              ENDKIND ENDVAL OUTBUF OUTMAX OUTLEN OUT-OMITTED

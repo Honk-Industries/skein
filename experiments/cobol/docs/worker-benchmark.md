@@ -18,10 +18,10 @@ repetitions and records the median.
 
 | Scenario | Requests | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: |
-| `worker_direct_single_request` | 1 | 0.048 | 174.7 | `$0.000001` |
-| `worker_direct_multi_turn` | 2 | 0.086 | 174.9 | `$0.000001` per request |
-| `lead_one_worker_multi_turn` | 2 | 0.090 | 174.9 | `$0.000002` |
-| `lead_two_workers_multi_turn` | 4 | 0.107 | 174.9 | `$0.000002` per worker (`$0.000004` total) |
+| `worker_direct_single_request` | 1 | 0.048 | 174.6 | `$0.000001` |
+| `worker_direct_multi_turn` | 2 | 0.089 | 174.9 | `$0.000001` per request |
+| `lead_one_worker_multi_turn` | 2 | 0.090 | 174.8 | `$0.000002` |
+| `lead_two_workers_multi_turn` | 4 | 0.108 | 174.8 | `$0.000002` per worker (`$0.000004` total) |
 
 Raw repeated samples, including tool resource usage and output file lists, are
 in `bench/results/worker_bench.json`.
