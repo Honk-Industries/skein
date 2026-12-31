@@ -62,7 +62,9 @@ These requirements protect security, privacy, consent, accounting, and
 persistent data. Weakening a guarantee requires explicit owner approval.
 Only uppercase MUST, MUST NOT, and MAY have the meanings defined in IETF
 BCP 14 (RFC 2119 and RFC 8174). Terms and scope statements define the
-meaning of the guarantees. Explanations and limitations add no requirements.
+meaning of the guarantees. A term or scope statement that changes the meaning
+of a guarantee is part of that guarantee for approval, review, and testing.
+Explanations and limitations add no requirements.
 
 Every guarantee requires test coverage. Keep IDs stable when moving or
 rewording a rule. Never reuse a retired ID. Untested objectives belong in
@@ -99,8 +101,10 @@ HTTP exchanges. The remaining rules apply to all routes.
 
 - **REQ-07** After HTTP 503 from OpenRouter, Skein MUST delay and retry
   until the outcome changes, the retry limit is reached, or an exclusion
-  below applies. Skein MUST NOT retry another overload response, because it
-  cannot verify that the attempt was free.
+  below applies. Repeated HTTP 503 responses remain subject to this rule, the
+  retry limit, and REQ-08 through REQ-10. Skein MUST NOT retry an overload
+  response other than HTTP 503 from OpenRouter, because it cannot verify that
+  the attempt was free.
 - **REQ-08** Skein MUST verify that the failed attempt incurred no charge
   before retrying. A local address or a previous free response is insufficient.
   Skein MUST NOT retry if the provider forbids it, the delay is invalid or
@@ -525,8 +529,8 @@ limitations.
 
 ### Interactive clarification
 
-Skein can pause a turn to ask the user a question. Let a model also request
-permission. Preserve active work while the user considers a question.
+Skein can pause a turn to ask the user a question or to let a model request
+permission. Preserve active work while the user considers either.
 
 ### Independent evidence
 

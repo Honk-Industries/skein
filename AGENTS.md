@@ -68,14 +68,14 @@ document.
    worktrees keep concurrent sessions from editing the same uncommitted files.
 2. Keep changes focused. Preserve unrelated work. Do not edit or commit another
    session's uncommitted changes without the owner's approval.
-3. Run the checks that do not require the committed result for each affected
-   area. Commit the work to the branch of the task, and run the checks that
-   require the committed result. If a committed-result check fails, correct the
-   work and amend the unpublished task commit before you continue.
+3. Follow [Verification](#verification) to run the checks for each affected
+   area, and commit the work to the branch of the task. If a check that requires
+   the committed result fails, correct the work and amend the unpublished task
+   commit before you continue.
 4. Fetch and merge `origin/main`, whether or not the change requires review. If
    the merge changes the inputs of a check, repeat that check on the combined
-   result. If a committed-result check fails, correct the failure and amend the
-   unpublished merge commit before you continue.
+   result. If a check that requires the committed result fails, correct the
+   failure and amend the unpublished merge commit before you continue.
 5. Obtain an [independent review](#independent-review) if the change requires
    one. The review gates the push, not the task-branch commit. After the review,
    do not rebase, because the reviewed commits must stay unchanged. Commit
@@ -83,9 +83,10 @@ document.
    [Independent review](#independent-review). If `origin/main` changes before
    the push, repeat step 4. Repeat affected checks and reviews when the change
    invalidates their results.
-6. After verification and any required review, push your work to `main` without
-   asking. The task branch contains `origin/main`, so the push does not rewrite
-   reviewed commits.
+6. After verification and any required review, push your own work to `main`
+   without asking. The task branch contains `origin/main`, so the push does not
+   rewrite reviewed commits. Approval to edit or commit another session's work
+   does not include approval to push it.
 7. After pushing from another worktree, run `git pull --ff-only` in the primary
    checkout only if it is clean and on `main`.
 8. After your commits are on `main`, remove your own worktree and branch if the
@@ -284,9 +285,10 @@ Put tests and their support files in these places.
 Before a push or milestone, run the checks for each affected area. For ordinary
 pushes, choose equivalent checks if needed and reuse results only for unchanged
 inputs. Report exact commands and outcomes. If you substitute a check, name the
-original check and give the reason. Fix failures and repeat affected checks. Run
-checks that do not require the committed result before the commit, and run
-checks that require the committed result after the commit.
+original check and give the reason. Fix failures and repeat affected checks. A
+check that inspects the commit or a clean clone of it requires the committed
+result and runs after the commit; the packaging dry run is the only such check
+in the table. Other checks, including `scripts/check.sh`, run before the commit.
 
 Non-normative prose edits need no code tests. Changes to guarantees require
 their tests, and interface changes require the manual checks.
@@ -299,8 +301,8 @@ their tests, and interface changes require the manual checks.
 | Core, shared code, compiled prompts, manifests, or lockfile | Format, lint, and run affected Rust tests |
 | `app/` | Format, lint, run app unit tests, and run `scripts/test_terminal.py` |
 
-Run commands from the repository root. `scripts/check.sh` runs the complete
-mandatory sequence. The other commands are for targeted checks during
+Run commands from the repository root. `scripts/check.sh` is the authoritative
+complete mandatory sequence. The other commands are for targeted checks during
 development.
 
 ```sh
@@ -331,15 +333,15 @@ python3 scripts/check_language.py
 | `scripts/check.sh` | Runs the complete mandatory verification sequence: formatting, Clippy, `check_deps.py`, `mandoc -T lint skein.1`, workspace Rust tests (explicitly building examples, forbidding `#[ignore]` tests, requiring core invariant tests by exact name, and covering `shared/` and headless `app/` tests), Python unit tests (`test_deps.py`, `test_release.py`), release build, and real-terminal integration tests (`test_terminal.py`). Requires `python3`, `mandoc`, and `tmux`. | `0` pass, non-zero on first failure |
 | `scripts/check_deps.py` | Audits direct-dependency allowlists for every workspace member (`skein`, `skein-app`, `skein-shared`), crates.io-only sources across metadata and `Cargo.lock`, banned crates, and SPDX licenses across all external crates. Fails closed on violations, unsupported SPDX expressions, or unavailable offline metadata. | `0` pass, `1` failure |
 | `scripts/release.py` | Owns workspace version checks, reproducible archive construction, archive naming, SHA-256 parsing, required archive files, formula data, and GitHub release metadata. | `0` pass, non-zero on failure |
-| `scripts/publish.sh` | Order of the publication steps. | `0` pass, non-zero on failure |
+| `scripts/publish.sh` | Orchestrates publication by running the publication steps in order. | `0` pass, non-zero on failure |
 | `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
 | `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
 | `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Not part of `check.sh`. Required as the baseline when optimizing the behavior it covers. | `0` when it completes, nonzero if it cannot run |
-| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` when it completes, nonzero if it cannot run |
+| `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory findings do not fail verification; inability to run the script is a verification failure. | `0` when it completes, nonzero if it cannot run |
 
 Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
 `tmux`, and POSIX `sh`) with inherited standard I/O and ordinary exit statuses.
-Add a custom script only where standard tools do not cover the requirement.
+Custom scripts exist only where standard tools do not cover the requirement.
 
 Skein runs Claude Code as a provider. After Claude Code updates, obtain approval
 before manually checking the tool restrictions, process termination, session
@@ -356,8 +358,11 @@ rules for sentences, words, and structure apply to technical documentation,
 comments, and commit messages. Commit-specific conventions take precedence over
 general prose conventions in commit messages.
 
-Preserve intentional humor and the voices of Gossamer, Frank, and Wayne in all
-text. Avoid personification elsewhere.
+Preserve qualifications and uncertainty in all text, in particular about
+outcomes and charges. A qualification that states real uncertainty is not a word
+that suggests doubt about a known fact. Preserve intentional humor and the
+voices of Gossamer, Frank, and Wayne in all text. Avoid personification
+elsewhere.
 
 ### Sentences
 
@@ -437,8 +442,6 @@ BCP 14 takes precedence over other drafting conventions for requirement levels.
 
 - A diagnostic identifies the failed operation, gives the cause when known, and
   offers a corrective action when one exists.
-- Preserve qualifications and uncertainty, in particular about outcomes and
-  charges.
 - Use structured data for machine interfaces. Keep machine-readable fields
   independent of display text.
 - Review model-facing prompt changes separately.
@@ -467,7 +470,8 @@ BCP 14 takes precedence over other drafting conventions for requirement levels.
   item is too long to read well.
 - Do not put spaces around the `|` between alternatives in the synopsis.
 - Use `.Cm` for characters that modify a command, such as `,`, `@`, or `=`.
-- Quote with `.Dq`, and use `.Sq` for a quotation inside a quotation.
+- Quote ordinary nonliteral text with `.Dq`, and use `.Sq` for a quotation
+  inside a quotation.
 - Put an argument in angle brackets with `.Aq` when it adjoins text in a similar
   style.
 
