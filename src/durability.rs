@@ -200,10 +200,11 @@ pub fn hold_path(path: &Path, how: &mut OpenOptions, briefly: bool) -> io::Resul
     let file = own_file(path, how)?;
     let meta = file.metadata()?;
     let id = (meta.dev(), meta.ino());
-    if let Some(&(owner_fd, _)) = held.get(&id) {
-        // Closing `file` drops POSIX record locks on `id`; re-assert on `owner_fd` under the mutex.
-        drop(file);
-        unsafe { libc::fcntl(owner_fd, libc::F_SETLK, &whole()) };
+    if held.contains_key(&id) {
+        // Closing `file` would drop every POSIX record lock this process holds on `id`. This branch
+        // is unreachable while the registry mutex is held and the earlier check saw the same path,
+        // but keep the descriptor open rather than risk dropping the existing lock.
+        std::mem::forget(file);
         return Err(io::Error::from_raw_os_error(libc::EAGAIN));
     }
     let fd = file.as_raw_fd();

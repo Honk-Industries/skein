@@ -463,6 +463,17 @@ fn only_one_writer_and_reading_is_side_effect_free() {
         .contains("writer_locked"));
 }
 
+struct ChildGuard(libc::pid_t);
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        unsafe {
+            libc::kill(self.0, libc::SIGKILL);
+            libc::waitpid(self.0, std::ptr::null_mut(), 0);
+        }
+    }
+}
+
 // DESIGN.md JRN-03
 #[test]
 fn writer_lock_is_not_inherited_by_a_child_process() {
@@ -476,15 +487,30 @@ fn writer_lock_is_not_inherited_by_a_child_process() {
             unsafe { libc::pause() };
         }
     }
-    // The child holds copies of every open descriptor, including the writer lock file. The POSIX
-    // record lock must still end when the parent releases it.
+    let _guard = ChildGuard(child);
+    let lock_path = std::ffi::CString::new(path.join("writer.lock").to_str().unwrap()).unwrap();
+    // The child holds copies of every open descriptor, including the writer lock file. Another
+    // process must still be able to acquire the lock after the parent releases it.
     drop(writer);
-    let reopened = Journal::open(&path).unwrap();
-    unsafe {
-        libc::kill(child, libc::SIGKILL);
-        libc::waitpid(child, std::ptr::null_mut(), 0);
+    let probe = unsafe { libc::fork() };
+    assert!(probe >= 0, "fork failed");
+    if probe == 0 {
+        let fd = unsafe { libc::open(lock_path.as_ptr(), libc::O_RDWR) };
+        if fd < 0 {
+            unsafe { libc::_exit(2) };
+        }
+        let mut lock: libc::flock = unsafe { std::mem::zeroed() };
+        lock.l_type = libc::F_WRLCK as libc::c_short;
+        lock.l_whence = libc::SEEK_SET as libc::c_short;
+        let rc = unsafe { libc::fcntl(fd, libc::F_SETLK, &lock) };
+        unsafe { libc::_exit(if rc == 0 { 0 } else { 1 }) };
     }
-    drop(reopened);
+    let mut status = 0;
+    assert_eq!(unsafe { libc::waitpid(probe, &mut status, 0) }, probe);
+    assert!(
+        libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+        "another process could not acquire the released writer lock: status {status}"
+    );
 }
 
 #[test]

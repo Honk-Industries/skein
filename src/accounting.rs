@@ -366,6 +366,7 @@ pub fn retained_files() -> Result<Vec<PathBuf>, String> {
 
 /// Delete the retained usage records after the caller has obtained confirmation.
 pub fn delete_retained_files(files: &[PathBuf]) -> Result<(), String> {
+    let mut directories: Vec<&Path> = Vec::new();
     for file in files {
         match fs::remove_file(file) {
             // Another process may have just completed or deleted it.
@@ -374,14 +375,19 @@ pub fn delete_retained_files(files: &[PathBuf]) -> Result<(), String> {
             }
             _ => {}
         }
+        if let Some(dir) = file.parent() {
+            if !directories.contains(&dir) {
+                directories.push(dir);
+            }
+        }
     }
-    // Synchronize the directory that held the files, which a test can place outside the user's home.
-    match files.first().and_then(|file| file.parent()) {
-        Some(dir) => durable_sync_dir(dir)
+    // Synchronize every directory that held deleted files, which a test can place outside the home.
+    for dir in directories {
+        durable_sync_dir(dir)
             .map(|_| ())
-            .map_err(|e| format!("usage records: {e}")),
-        None => Ok(()),
+            .map_err(|e| format!("usage records: {e}"))?;
     }
+    Ok(())
 }
 
 /// Add the requests of deleted threads. Returns a description of anything that could not be read.
