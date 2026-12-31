@@ -1253,7 +1253,36 @@ fn project_builds_with_the_directories_readable_by_the_role() {
     fs::create_dir_all(&tools).unwrap();
     fs::write(tools.join("our-tool"), "#!/bin/sh\necho it was found\n").unwrap();
     fs::set_permissions(tools.join("our-tool"), fs::Permissions::from_mode(0o755)).unwrap();
-    let read = json!([".", home.0.join(".cargo/registry"), home.0.join("tools")]);
+    let cargo_dir = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("cargo"))
+                .find(|candidate| candidate.is_file())
+                .and_then(|cargo| cargo.parent().map(Path::to_path_buf))
+        })
+        .expect("cargo in PATH");
+    let cargo_dir = cargo_dir.canonicalize().unwrap_or(cargo_dir);
+    let rustup_home = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".rustup"))
+                .filter(|dir| dir.is_dir())
+        });
+    let mut read = vec![
+        ".".to_string(),
+        home.0
+            .join(".cargo/registry")
+            .to_string_lossy()
+            .into_owned(),
+        home.0.join("tools").to_string_lossy().into_owned(),
+        cargo_dir.to_string_lossy().into_owned(),
+    ];
+    if let Some(rustup_home) = &rustup_home {
+        read.push(rustup_home.to_string_lossy().into_owned());
+    }
+    let read = json!(read);
     let role =
         json!({"routes": ["mock"], "view": {"read": read, "write": ["."], "timeout_seconds": 300}});
     fs::write(
@@ -1271,12 +1300,15 @@ fn project_builds_with_the_directories_readable_by_the_role() {
         "src/main.rs",
         "fn main() {\n    println!(\"old\");\n}\n#[test]\nfn works() {}\n",
     );
-    let path = format!("{}:/usr/bin:/bin", tools.display());
-    let out = home
-        .command(&["ask", "-r", "edit", "-n", "x", "go"])
+    let path = format!("{}:{}:/usr/bin:/bin", tools.display(), cargo_dir.display());
+    let mut command = home.command(&["ask", "-r", "edit", "-n", "x", "go"]);
+    command
         .env("PATH", path)
-        .output()
-        .unwrap();
+        .env("CARGO_HOME", home.0.join(".cargo"));
+    if let Some(rustup_home) = &rustup_home {
+        command.env("RUSTUP_HOME", rustup_home);
+    }
+    let out = command.output().unwrap();
     assert!(out.status.success(), "{out:?}");
     let shown = home.skein(&["show", "-j", "x"]).1;
     assert!(
