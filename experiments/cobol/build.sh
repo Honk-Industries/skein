@@ -26,7 +26,9 @@ cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
   -o build/provider src/provider.cob src/json.cob src/netshim.c src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
   -Q "-framework Security -framework CoreFoundation" \
-  -o build/worker src/worker.cob src/provider.cob src/journal_write.cob \
+  -o build/worker src/worker.cob src/provider.cob src/history.cob \
+  src/tool.cob src/sandbox.cob src/role_policy.cob src/role.cob \
+  src/config.cob src/role_prompts.c src/journal_write.cob \
   src/journal.cob src/json.cob src/netshim.c src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/terminal \
   src/terminal.cob src/termshim.c

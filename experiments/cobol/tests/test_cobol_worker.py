@@ -9,6 +9,7 @@ production Rust implementation through experiments/cobol/diff.
 """
 
 import json
+import os
 import shutil
 import subprocess
 import tempfile
@@ -33,9 +34,35 @@ class Handler(BaseHTTPRequestHandler):
     provider = "Mock"
     cost = "0.000001"
     mode = "json"
+    tool_command = "true"
+    tool_name = "exec"
+    tool_args = None
+    costs = None
+    second_messages = None
+    second_inspected = False
 
     def log_message(self, *args):
         pass
+
+    def send_reply(self, message, cost):
+        reply = json.dumps(
+            {
+                "model": Handler.model,
+                "provider": Handler.provider,
+                "choices": [{"message": message}],
+                "usage": {
+                    "prompt_tokens": 5,
+                    "completion_tokens": 7,
+                    "cost": cost,
+                },
+            }
+        ).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(reply)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(reply)
 
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
@@ -54,26 +81,46 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             return
-        reply = json.dumps(
-            {
-                "model": Handler.model,
-                "provider": Handler.provider,
-                "choices": [
-                    {"message": {"role": "assistant", "content": Handler.text}}
-                ],
-                "usage": {
-                    "prompt_tokens": 5,
-                    "completion_tokens": 7,
-                    "cost": Handler.cost,
-                },
-            }
-        ).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(reply)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(reply)
+        if Handler.mode == "tool_then_answer":
+            request = json.loads(body)
+            if len(Handler.seen) == 1:
+                args = (
+                    Handler.tool_args
+                    if Handler.tool_args is not None
+                    else json.dumps({"command": Handler.tool_command})
+                )
+                message = {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": Handler.tool_name,
+                                "arguments": args,
+                            },
+                        }
+                    ],
+                }
+                cost = Handler.costs[0] if Handler.costs else Handler.cost
+            else:
+                messages = request["messages"]
+                Handler.second_messages = messages
+                Handler.second_inspected = any(
+                    m.get("role") == "assistant" and m.get("tool_calls")
+                    for m in messages
+                ) and any(
+                    m.get("role") == "tool" and m.get("content")
+                    for m in messages
+                )
+                message = {"role": "assistant", "content": Handler.text}
+                cost = Handler.costs[1] if Handler.costs else Handler.cost
+            self.send_reply(message, cost)
+            return
+        self.send_reply(
+            {"role": "assistant", "content": Handler.text}, Handler.cost
+        )
 
 
 def build():
@@ -110,6 +157,13 @@ def build():
             str(WORKER),
             str(ROOT / "src/worker.cob"),
             str(ROOT / "src/provider.cob"),
+            str(ROOT / "src/history.cob"),
+            str(ROOT / "src/tool.cob"),
+            str(ROOT / "src/sandbox.cob"),
+            str(ROOT / "src/role_policy.cob"),
+            str(ROOT / "src/role.cob"),
+            str(ROOT / "src/config.cob"),
+            str(ROOT / "src/role_prompts.c"),
             str(ROOT / "src/journal_write.cob"),
             str(ROOT / "src/journal.cob"),
             str(ROOT / "src/json.cob"),
@@ -129,7 +183,10 @@ def build():
     )
 
 
-def job(lead, name, task, route, role="look", folder=None):
+def job(
+    lead, name, task, route, role="look", folder=None, config_dir=None,
+    changes=False, requests=10,
+):
     return {
         "lead": str(lead),
         "pid": 1,
@@ -140,12 +197,12 @@ def job(lead, name, task, route, role="look", folder=None):
         "given": None,
         "route": route,
         "effort": None,
-        "changes": False,
+        "changes": changes,
         "web": False,
         "offers": [],
         "search": False,
         "searches": 0,
-        "requests": 10,
+        "requests": requests,
         "tool_calls": None,
         "max_concurrency": None,
         "seconds": 60,
@@ -154,6 +211,7 @@ def job(lead, name, task, route, role="look", folder=None):
         "route_explicit": False,
         "folder": str(folder or lead),
         "timeout_ms": 3000,
+        "config_dir": str(config_dir) if config_dir is not None else None,
     }
 
 
@@ -178,11 +236,38 @@ class CobolWorkerTests(unittest.TestCase):
         Handler.provider = "Mock"
         Handler.cost = "0.000001"
         Handler.mode = "json"
+        Handler.tool_command = "true"
+        Handler.tool_name = "exec"
+        Handler.tool_args = None
+        Handler.costs = None
+        Handler.second_messages = None
+        Handler.second_inspected = False
 
     def temp_dir(self):
         d = Path(tempfile.mkdtemp(prefix="skein-cobol-worker-"))
         self.addCleanup(lambda: shutil.rmtree(d, ignore_errors=True))
         return d
+
+    def role_config(self, lead):
+        work = lead / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        config = lead / "config"
+        roles = config / "roles"
+        roles.mkdir(parents=True, exist_ok=True)
+        (roles / "look.json").write_text(
+            json.dumps(
+                {
+                    "routes": ["mock"],
+                    "view": {
+                        "read": [str(work)],
+                        "write": [str(work)],
+                        "timeout_seconds": 5,
+                        "max_output_bytes": 65536,
+                    },
+                }
+            )
+        )
+        return config, work
 
     def route(self, stream=False):
         return {
@@ -221,10 +306,12 @@ class CobolWorkerTests(unittest.TestCase):
 
     def test_cobol_lead_and_worker_produce_rust_readable_journal(self):
         lead = self.temp_dir()
+        config, _ = self.role_config(lead)
         route = self.route()
         result = self.run_lead(
             lead,
-            [job(lead, "one", "explain the experiment", route)],
+            [job(lead, "one", "explain the experiment", route,
+                 config_dir=config)],
         )
         self.assertTrue(result["ran"], result)
         self.assertIsNone(result["error"], result)
@@ -270,12 +357,15 @@ class CobolWorkerTests(unittest.TestCase):
 
     def test_two_cobol_workers_concurrently_against_mock(self):
         lead = self.temp_dir()
+        config, _ = self.role_config(lead)
         route = self.route()
         result = self.run_lead(
             lead,
             [
-                job(lead, "alpha", "task alpha", route),
-                job(lead, "beta", "task beta", route),
+                job(lead, "alpha", "task alpha", route,
+                    config_dir=config),
+                job(lead, "beta", "task beta", route,
+                    config_dir=config),
             ],
             maxc=2,
         )
@@ -295,10 +385,15 @@ class CobolWorkerTests(unittest.TestCase):
 
     def test_continuation_appends_without_second_open(self):
         lead = self.temp_dir()
+        config, _ = self.role_config(lead)
         route = self.route()
-        self.run_lead(lead, [job(lead, "one", "first", route)])
+        self.run_lead(
+            lead, [job(lead, "one", "first", route, config_dir=config)]
+        )
         Handler.text = "second answer"
-        result = self.run_lead(lead, [job(lead, "one", "second", route)])
+        result = self.run_lead(
+            lead, [job(lead, "one", "second", route, config_dir=config)]
+        )
         sub = json.loads(result["content"])["subagents"][0]
         self.assertEqual(sub["state"], "finished", sub)
         self.assertEqual(sub["answer"], "second answer", sub)
@@ -317,8 +412,13 @@ class CobolWorkerTests(unittest.TestCase):
             with self.subTest(mode=mode):
                 Handler.mode = mode
                 lead = self.temp_dir()
+                config, _ = self.role_config(lead)
                 route = self.route()
-                result = self.run_lead(lead, [job(lead, "one", "task", route)])
+                result = self.run_lead(
+                    lead,
+                    [job(lead, "one", "task", route,
+                         config_dir=config)],
+                )
                 sub = json.loads(result["content"])["subagents"][0]
                 # A busy reply has again_in and is not an ending event, so Rust
                 # reports the thread as stopped without an answer; HTTP 500 is
@@ -341,7 +441,8 @@ class CobolWorkerTests(unittest.TestCase):
 
     def test_worker_rejects_missing_route_with_json_error(self):
         lead = self.temp_dir()
-        bad = job(lead, "one", "task", None)
+        config, _ = self.role_config(lead)
+        bad = job(lead, "one", "task", None, config_dir=config)
         result = self.run_lead(lead, [bad])
         self.assertFalse(result["ran"], result)
         self.assertEqual(result["error"], "no_answer: no subagent finished")
@@ -352,15 +453,261 @@ class CobolWorkerTests(unittest.TestCase):
 
     def test_task_escaping_and_unicode_round_trip(self):
         lead = self.temp_dir()
+        config, _ = self.role_config(lead)
         route = self.route()
         task = 'quote " and backslash \\ and newline\nand unicode \u00e9'
-        self.run_lead(lead, [job(lead, "one", task, route)])
+        self.run_lead(
+            lead, [job(lead, "one", task, route, config_dir=config)]
+        )
         sent = json.loads(Handler.seen[0][2])
         self.assertEqual(sent["messages"][0]["content"], task)
         r = self.rust_read(lead / "helpers" / "one")
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["records"][2]["text"], task)
         self.assertEqual(r["ending"]["state"], "finished")
+
+
+    def test_multi_turn_tool_loop_writes_file_and_continues(self):
+        lead = self.temp_dir()
+        config, work = self.role_config(lead)
+        route = self.route()
+        Handler.mode = "tool_then_answer"
+        Handler.tool_command = (
+            "printf 'made' > made.txt && printf 'tool-output'"
+        )
+        Handler.text = "final answer after tool"
+        Handler.costs = ["0.000001", "0.000002"]
+        result = self.run_lead(
+            lead,
+            [job(lead, "one", "use the tool", route,
+                 config_dir=config, changes=True)],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 2, result)
+        content = json.loads(result["content"])
+        sub = content["subagents"][0]
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "final answer after tool", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        self.assertEqual(sub["cost"], "$0.000003", sub)
+        self.assertEqual((work / "made.txt").read_text(), "made")
+
+        self.assertTrue(Handler.second_inspected)
+        messages = Handler.second_messages
+        assistants = [
+            m for m in messages if m.get("role") == "assistant"
+        ]
+        self.assertEqual(len(assistants), 1, messages)
+        calls = assistants[0]["tool_calls"]
+        self.assertEqual(len(calls), 1, messages)
+        self.assertEqual(calls[0]["id"], "call_1")
+        self.assertEqual(calls[0]["function"]["name"], "exec")
+        tool_msgs = [m for m in messages if m.get("role") == "tool"]
+        self.assertEqual(len(tool_msgs), 1, messages)
+        self.assertEqual(tool_msgs[0]["tool_call_id"], "call_1")
+        self.assertEqual(tool_msgs[0]["name"], "exec")
+        tool_content = json.loads(tool_msgs[0]["content"])
+        self.assertEqual(tool_content["exit_code"], 0)
+        self.assertEqual(tool_content["output"], "tool-output")
+        self.assertNotIn("error", tool_content)
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            [
+                "open", "terms", "say",
+                "intent", "receipt",
+                "intent", "receipt",
+                "intent", "receipt",
+            ],
+        )
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        terms = r["records"][1]
+        self.assertEqual(terms["reads"], [os.path.realpath(str(work))])
+        self.assertEqual(terms["writes"], [os.path.realpath(str(work))])
+        model_receipt = r["records"][4]["outcome"]
+        self.assertEqual(model_receipt["status"], "completed")
+        self.assertEqual(len(model_receipt["tool_calls"]), 1)
+        tool_intent = r["records"][5]
+        self.assertEqual(tool_intent["effect"]["effect"], "tool")
+        self.assertEqual(tool_intent["effect"]["function"]["name"], "exec")
+        tool_receipt = r["records"][6]["outcome"]
+        self.assertTrue(tool_receipt["ran"], tool_receipt)
+        self.assertIsNone(tool_receipt["error"], tool_receipt)
+        self.assertEqual(
+            json.loads(tool_receipt["content"])["output"], "tool-output"
+        )
+        self.assertIn("used", tool_receipt)
+        final_receipt = r["records"][8]["outcome"]
+        self.assertEqual(final_receipt["status"], "completed")
+        self.assertEqual(final_receipt["text"], "final answer after tool")
+
+        check = subprocess.run(
+            [str(DIFF), "request-check", str(thread_dir)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        checked = json.loads(check)
+        self.assertTrue(checked["ok"], checked)
+        self.assertEqual(len(checked["checks"]), 2)
+        for entry in checked["checks"]:
+            self.assertTrue(entry["matches"], entry)
+
+    def test_failed_tool_receipt_and_worker_continues(self):
+        lead = self.temp_dir()
+        config, _ = self.role_config(lead)
+        route = self.route()
+        Handler.mode = "tool_then_answer"
+        Handler.tool_name = "missing_tool"
+        Handler.tool_args = "{}"
+        Handler.text = "recovered answer"
+        Handler.costs = ["0.000001", "0.000002"]
+        result = self.run_lead(
+            lead,
+            [job(lead, "one", "call a missing tool", route,
+                 config_dir=config)],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 2, result)
+        content = json.loads(result["content"])
+        sub = content["subagents"][0]
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "recovered answer", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        self.assertEqual(sub["cost"], "$0.000003", sub)
+        self.assertTrue(Handler.second_inspected)
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            [
+                "open", "terms", "say",
+                "intent", "receipt",
+                "intent", "receipt",
+                "intent", "receipt",
+            ],
+        )
+        self.assertEqual(r["ending"]["state"], "finished")
+        tool_receipt = r["records"][6]
+        self.assertEqual(tool_receipt["duration_ms"], 0)
+        outcome = tool_receipt["outcome"]
+        self.assertFalse(outcome["ran"], outcome)
+        expected = (
+            'unsupported_tool_requested: there is no tool "missing_tool"'
+        )
+        self.assertEqual(outcome["error"], expected)
+        self.assertEqual(json.loads(outcome["content"]), {"error": expected})
+        self.assertNotIn("used", outcome)
+        final_receipt = r["records"][8]["outcome"]
+        self.assertEqual(final_receipt["status"], "completed")
+        self.assertEqual(final_receipt["text"], "recovered answer")
+
+        tool_msgs = [
+            m for m in Handler.second_messages if m.get("role") == "tool"
+        ]
+        self.assertEqual(len(tool_msgs), 1, Handler.second_messages)
+        self.assertEqual(
+            json.loads(tool_msgs[0]["content"]), {"error": expected}
+        )
+
+        check = subprocess.run(
+            [str(DIFF), "request-check", str(thread_dir)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        checked = json.loads(check)
+        self.assertTrue(checked["ok"], checked)
+        for entry in checked["checks"]:
+            self.assertTrue(entry["matches"], entry)
+
+    def test_no_view_forces_one_request_and_rejects_tool_calls(self):
+        lead = self.temp_dir()
+        config, _ = self.role_config(lead)
+        (config / "roles" / "noview.json").write_text(
+            json.dumps({"routes": ["mock"]})
+        )
+        route = self.route()
+        Handler.mode = "tool_then_answer"
+        Handler.tool_command = "true"
+        Handler.text = "should not be reached"
+        Handler.costs = ["0.000001", "0.000002"]
+        result = self.run_lead(
+            lead,
+            [job(lead, "one", "try a tool", route, role="noview",
+                 config_dir=config)],
+        )
+        self.assertEqual(len(Handler.seen), 1)
+        content = json.loads(result["content"])
+        sub = content["subagents"][0]
+        self.assertEqual(sub["state"], "failed", sub)
+        self.assertEqual(sub["requests"], 1, sub)
+
+        r = self.rust_read(lead / "helpers" / "one")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            ["open", "terms", "say", "intent", "receipt"],
+        )
+        terms = r["records"][1]
+        self.assertEqual(terms["reads"], [])
+        self.assertNotIn("writes", terms)
+        receipt = r["records"][4]["outcome"]
+        self.assertEqual(receipt["status"], "failed")
+        self.assertEqual(
+            receipt["error"],
+            "the model requested a tool that is not available",
+        )
+        self.assertEqual(len(receipt["tool_calls"]), 1)
+
+    def test_request_limit_appends_end_record(self):
+        lead = self.temp_dir()
+        config, _ = self.role_config(lead)
+        route = self.route()
+        Handler.mode = "tool_then_answer"
+        Handler.tool_command = "true"
+        Handler.text = "should not be reached"
+        Handler.costs = ["0.000001", "0.000002"]
+        result = self.run_lead(
+            lead,
+            [job(lead, "one", "use one tool", route,
+                 config_dir=config, requests=1)],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertEqual(len(Handler.seen), 1)
+
+        r = self.rust_read(lead / "helpers" / "one")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            [
+                "open", "terms", "say",
+                "intent", "receipt",
+                "intent", "receipt",
+                "end",
+            ],
+        )
+        end = r["records"][7]
+        self.assertEqual(end["why"], "limit")
+        self.assertEqual(
+            end["detail"],
+            "request_limit_exceeded: the role allows 1 request "
+            "for one turn (max_requests in its file)",
+        )
 
 
 if __name__ == "__main__":

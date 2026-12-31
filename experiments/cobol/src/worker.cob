@@ -89,7 +89,7 @@
        01 WK-NOW-BEGIN PIC S9(18) COMP-5.
        01 WK-NOW-END PIC S9(18) COMP-5.
        01 WK-DURATION PIC S9(18) COMP-5.
-       01 WK-MID PIC X(32).
+       01 WK-MID PIC X(64).
        01 WK-MIDLEN PIC S9(9) COMP-5.
        01 WK-OUT PIC X(1048576).
        01 WK-OUTMAX PIC S9(9) COMP-5 VALUE 1048576.
@@ -130,17 +130,181 @@
        01 WK-BILL-COST-RAW PIC X(128).
        01 WK-BILL-COST-MAX PIC S9(9) COMP-5 VALUE 128.
        01 WK-BILL-COST-RAWLEN PIC S9(9) COMP-5.
+       01 WK-CONFIG PIC X(4096).
+       01 WK-CONFIGLEN PIC S9(9) COMP-5.
+       01 WK-HOME PIC X(4096).
+       01 WK-HOMELEN PIC S9(9) COMP-5.
+       01 WK-LEAD-ROLE PIC X(256).
+       01 WK-LEAD-ROLELEN PIC S9(9) COMP-5.
+       01 WK-JOB-REQUESTS PIC S9(9) COMP-5.
+       01 WK-JOB-TOOLCALLS PIC S9(9) COMP-5.
+       01 WK-JOB-TOOLCALLS-PRESENT PIC S9(4) COMP-5.
+       01 WK-JOB-SECONDS PIC S9(9) COMP-5.
+       01 WK-CHANGES PIC S9(4) COMP-5.
+       01 WK-BY-USER PIC S9(4) COMP-5.
+       01 WK-ROUTE-EXPLICIT PIC S9(4) COMP-5.
+       01 WK-BOOL-VAL PIC S9(4) COMP-5.
+       01 WK-BOOL-PRESENT PIC S9(4) COMP-5.
+       01 WK-RP-ERR PIC X(512).
+       01 WK-VIEW PIC X(4194304).
+       01 WK-VIEWLEN PIC S9(9) COMP-5.
+       01 WK-VIEWMAX PIC S9(9) COMP-5 VALUE 1048576.
+       01 WK-SYSTEMMAX PIC S9(9) COMP-5 VALUE 1048576.
+       01 WK-WITH-TOOLS PIC S9(4) COMP-5.
+       01 WK-VIEW-TIMEOUT-S PIC S9(9) COMP-5.
+       01 WK-READS-JSON PIC X(1048576).
+       01 WK-READS-JSONLEN PIC S9(9) COMP-5.
+       01 WK-WRITES-JSON PIC X(1048576).
+       01 WK-WRITES-JSONLEN PIC S9(9) COMP-5.
+       01 WK-WRITES-PRESENT PIC S9(4) COMP-5.
+       01 WK-EFF-SYSTEM PIC X(1048576).
+       01 WK-EFF-SYSTEMLEN PIC S9(9) COMP-5.
+       01 WK-EFF-SYSTEM-PRESENT PIC S9(4) COMP-5.
+       01 WK-MAX-REQUESTS PIC S9(9) COMP-5.
+       01 WK-MAX-TOOLCALLS PIC S9(9) COMP-5.
+       01 WK-MAX-WALL-S PIC S9(9) COMP-5.
+       01 WK-SCHEMA PIC X(1048576).
+       01 WK-SCHEMALEN PIC S9(9) COMP-5.
+       01 WK-SCHEMAMAX PIC S9(9) COMP-5 VALUE 1048576.
+       01 WK-HISTORY PIC X(4194304).
+       01 WK-HISTORYLEN PIC S9(9) COMP-5.
+       01 WK-HISTORYMAX PIC S9(9) COMP-5 VALUE 4194304.
+       01 WK-HIST-ERR PIC X(512).
+       01 WK-PARAMS PIC X(1048576).
+       01 WK-PARAMSLEN PIC S9(9) COMP-5.
+       01 WK-APPEND-CTX PIC X(8) VALUE "JOURNAL".
+       01 WK-DRY-RUN-FLAG PIC S9(4) COMP-5.
+       01 WK-REQUESTS-USED PIC S9(9) COMP-5.
+       01 WK-TOOLCALLS-USED PIC S9(9) COMP-5.
+       01 WK-START-MS PIC S9(18) COMP-5.
+       01 WK-NOW-MS PIC S9(18) COMP-5.
+       01 WK-ELAPSED-MS PIC S9(18) COMP-5.
+       01 WK-WALL-LIMIT-MS PIC S9(18) COMP-5.
+       01 WK-REMAIN-MS PIC S9(18) COMP-5.
+       01 WK-RESERVE-MS PIC S9(18) COMP-5.
+       01 WK-TOOL-WALL-MS PIC S9(18) COMP-5.
+       01 WK-MODEL-ID PIC X(64).
+       01 WK-MODEL-IDLEN PIC S9(9) COMP-5.
+       01 WK-TOOL-ID PIC X(64).
+       01 WK-TOOL-IDLEN PIC S9(9) COMP-5.
+       01 WK-LOOP-DONE PIC S9(4) COMP-5.
+       01 WK-CANCEL-VAL PIC S9(4) COMP-5.
+       01 WK-NEG-ONE PIC S9(9) COMP-5.
+       01 WK-TAILCODE PIC S9(4) COMP-5.
+       01 WK-TAILOFF PIC S9(18) COMP-5.
+       01 WK-TAILDETAIL PIC X(512).
+       01 WK-REC-COUNT PIC S9(9) COMP-5.
+       01 WK-CRED PIC X(4096).
+       01 WK-CREDLEN PIC S9(9) COMP-5.
+       01 WK-RESP-PROVIDER PIC X(1024).
+       01 WK-RESP-PROVIDERMAX PIC S9(9) COMP-5 VALUE 1024.
+       01 WK-RESP-PROVIDERLEN PIC S9(9) COMP-5.
+       01 WK-RESP-PROVIDER-PRESENT PIC S9(4) COMP-5.
+       01 WK-END-WHY PIC X(16).
+       01 WK-END-DETAIL PIC X(1024).
+       01 WK-END-DETAILLEN PIC S9(9) COMP-5.
+       01 WK-STRPTR PIC S9(9) COMP-5.
+       01 WK-TC-COUNT PIC S9(9) COMP-5.
+       01 WK-TC-IDX PIC S9(9) COMP-5.
+       01 WK-TC-MAX PIC S9(9) COMP-5 VALUE 1024.
+       01 WK-TC-POOL PIC X(2097152).
+       01 WK-TC-POOLMAX PIC S9(9) COMP-5 VALUE 2097152.
+       01 WK-TC-POOL-USED PIC S9(9) COMP-5.
+       01 WK-POOL-OFF PIC S9(9) COMP-5.
+       01 WK-POOL-LEN PIC S9(9) COMP-5.
+       01 WK-TC-TABLE.
+          05 WK-TC OCCURS 1024.
+             10 WK-TC-ID-OFF PIC S9(9) COMP-5.
+             10 WK-TC-ID-LEN PIC S9(9) COMP-5.
+             10 WK-TC-TYPE-OFF PIC S9(9) COMP-5.
+             10 WK-TC-TYPE-LEN PIC S9(9) COMP-5.
+             10 WK-TC-NAME-OFF PIC S9(9) COMP-5.
+             10 WK-TC-NAME-LEN PIC S9(9) COMP-5.
+             10 WK-TC-ARGS-OFF PIC S9(9) COMP-5.
+             10 WK-TC-ARGS-LEN PIC S9(9) COMP-5.
+       01 WK-TOOL-ARGS PIC X(4194304).
+       01 WK-TOOL-ARGLEN PIC S9(9) COMP-5.
+       01 WK-TOOL-LIMIT-MS PIC S9(18) COMP-5.
+       01 WK-TOOL-RAN PIC S9(4) COMP-5.
+       01 WK-TOOL-ERR-PRESENT PIC S9(4) COMP-5.
+       01 WK-TOOL-ERROR PIC X(8192).
+       01 WK-TOOL-ERRORLEN PIC S9(9) COMP-5.
+       01 WK-TOOL-CONTENT PIC X(2097152).
+       01 WK-TOOL-CONTENTMAX PIC S9(9) COMP-5 VALUE 2097152.
+       01 WK-TOOL-CONTENTLEN PIC S9(9) COMP-5.
+       01 WK-TOOL-USED-PRESENT PIC S9(4) COMP-5.
+       01 WK-TOOL-USER-US PIC S9(18) COMP-5.
+       01 WK-TOOL-SYSTEM-US PIC S9(18) COMP-5.
+       01 WK-TOOL-PEAK-RSS PIC S9(18) COMP-5.
+       01 WK-TOOL-RSS-PRESENT PIC S9(4) COMP-5.
+       01 WK-TOOL-DURATION PIC S9(18) COMP-5.
+       01 WK-TOOL-OUT-PRESENT PIC S9(4) COMP-5.
+       01 WK-TOOL-OUTPUT PIC X(1048576).
+       01 WK-TOOL-OUTPUTLEN PIC S9(9) COMP-5.
+       01 WK-TOOL-OMITTED PIC S9(18) COMP-5.
+       01 WK-TOOL-ENDKIND PIC S9(4) COMP-5.
+       01 WK-TOOL-ENDVAL PIC S9(9) COMP-5.
+       01 WK-TOOL-FAILMSG PIC X(8192).
+       01 WK-TOOL-FAILMSGLEN PIC S9(9) COMP-5.
+       01 WK-TOOLCALLS-BAD PIC S9(4) COMP-5.
+       01 WK-TOOLCALLS-ERR PIC X(512).
+       01 WK-JSON-ROOT PIC S9(9) COMP-5.
+       01 WK-JSON-CHILD PIC S9(9) COMP-5.
+       01 WK-JSON-ITEM PIC S9(9) COMP-5.
+       01 WK-JSON-CNT PIC S9(9) COMP-5.
+       01 WK-JSON-TYPE PIC S9(9) COMP-5.
+       01 WK-JSON-FUNC PIC S9(9) COMP-5.
+       01 WK-JSON-NODE PIC S9(9) COMP-5.
+       01 WK-JSON-OK PIC S9(9) COMP-5.
+       01 WK-JSON-VAL PIC S9(18) COMP-5.
+       01 WK-BLANK-FLAG PIC S9(4) COMP-5.
+       01 WK-DUP-FLAG PIC S9(4) COMP-5.
+       01 WK-DUP-IDX PIC S9(9) COMP-5.
+       01 WK-JI PIC S9(9) COMP-5.
+       01 WK-JC PIC X.
        PROCEDURE DIVISION.
            MOVE 0 TO WK-FAIL
            MOVE SPACES TO WK-ERRMSG
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            MOVE 0 TO WK-ERRMSGLEN
            MOVE 0 TO WK-GIVEN-PRESENT WK-SYSTEM-PRESENT
            MOVE 0 TO WK-R-EFFORT-PRESENT WK-R-STREAM-PRESENT
            MOVE 0 TO WK-R-STREAM
            MOVE 5000 TO WK-TIMEOUT
+           MOVE 20 TO WK-JOB-REQUESTS
+           MOVE 600 TO WK-JOB-SECONDS
+           MOVE 0 TO WK-JOB-TOOLCALLS WK-JOB-TOOLCALLS-PRESENT
+           MOVE 0 TO WK-CHANGES WK-BY-USER WK-ROUTE-EXPLICIT
+           MOVE 0 TO WK-CONFIGLEN WK-LEAD-ROLELEN
+           MOVE 0 TO WK-WITH-TOOLS WK-VIEWLEN WK-SCHEMALEN
+           MOVE 0 TO WK-REQUESTS-USED WK-TOOLCALLS-USED
+           MOVE 0 TO WK-LOOP-DONE WK-TC-COUNT
+           MOVE 0 TO WK-EFF-SYSTEMLEN WK-EFF-SYSTEM-PRESENT
+           MOVE 0 TO WK-READS-JSONLEN WK-WRITES-JSONLEN
+           MOVE 0 TO WK-WRITES-PRESENT
            PERFORM WK-READ-JOB
            IF WK-FAIL = 1
               PERFORM WK-FAIL-EXIT
+           END-IF
+           PERFORM WK-RESOLVE-POLICY
+           IF WK-FAIL = 1
+              PERFORM WK-FAIL-EXIT
+           END-IF
+           PERFORM WK-PREPARE-VIEW
+           IF WK-FAIL = 1
+              PERFORM WK-FAIL-EXIT
+           END-IF
+           IF WK-WITH-TOOLS = 1
+              PERFORM WK-OPEN-SANDBOX
+              IF WK-FAIL = 1
+                 PERFORM WK-FAIL-EXIT
+              END-IF
+              PERFORM WK-BUILD-SCHEMA
+              IF WK-FAIL = 1
+                 PERFORM WK-FAIL-EXIT
+              END-IF
+           ELSE
+              MOVE 1 TO WK-MAX-REQUESTS
            END-IF
            PERFORM WK-MKDIR
            IF WK-FAIL = 1
@@ -154,7 +318,8 @@
            IF WK-FAIL = 1
               PERFORM WK-FAIL-EXIT
            END-IF
-           PERFORM WK-CALL-MODEL
+           PERFORM WK-INSTALL-SIGNALS
+           PERFORM WK-RUN-LOOP
            IF WK-FAIL = 1
               PERFORM WK-FAIL-EXIT
            END-IF
@@ -276,6 +441,36 @@
               EXIT PARAGRAPH
            END-IF
            MOVE 1 TO WK-FIELD-PRESENT
+           EXIT.
+
+       WK-OPT-BOOL.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-BOOL-VAL WK-BOOL-PRESENT
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+           EVALUATE WK-TYPE
+              WHEN 7
+                 CONTINUE
+              WHEN 5
+                 MOVE 1 TO WK-BOOL-VAL
+                 MOVE 1 TO WK-BOOL-PRESENT
+              WHEN 6
+                 MOVE 0 TO WK-BOOL-VAL
+                 MOVE 1 TO WK-BOOL-PRESENT
+              WHEN OTHER
+                 MOVE 1 TO WK-FAIL
+                 MOVE SPACES TO WK-ERRMSG
+                 STRING "field `" WK-KEY(1:WK-KEYLEN)
+                   "`: expected bool"
+                   DELIMITED BY SIZE INTO WK-ERRMSG
+                 END-STRING
+                 EXIT PARAGRAPH
+           END-EVALUATE
            EXIT.
 
        WK-READ-JOB.
@@ -588,6 +783,340 @@
                     EXIT PARAGRAPH
               END-EVALUATE
            END-IF
+      * Lead role defaults to the subagent role.
+           MOVE "lead_role" TO WK-KEY
+           MOVE 9 TO WK-KEYLEN
+           PERFORM WK-OPT-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-FIELD-PRESENT = 1 AND WK-STRLEN > 0
+              IF WK-STRLEN > 256
+                 MOVE 1 TO WK-FAIL
+                 MOVE "field `lead_role`: too long" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-LEAD-ROLE(1:WK-STRLEN)
+              MOVE WK-STRLEN TO WK-LEAD-ROLELEN
+           ELSE
+              IF WK-ROLELEN > 0
+                 MOVE WK-ROLE(1:WK-ROLELEN)
+                   TO WK-LEAD-ROLE(1:WK-ROLELEN)
+              END-IF
+              MOVE WK-ROLELEN TO WK-LEAD-ROLELEN
+           END-IF
+      * Config directory, defaulting to $HOME/.config/skein.
+           MOVE "config_dir" TO WK-KEY
+           MOVE 10 TO WK-KEYLEN
+           PERFORM WK-OPT-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-FIELD-PRESENT = 1
+              IF WK-STRLEN < 1 OR WK-STRLEN > 4096
+                 MOVE 1 TO WK-FAIL
+                 MOVE "field `config_dir`: invalid length"
+                   TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONFIG(1:WK-STRLEN)
+              MOVE WK-STRLEN TO WK-CONFIGLEN
+           ELSE
+              MOVE SPACES TO WK-HOME
+              ACCEPT WK-HOME FROM ENVIRONMENT "HOME"
+              MOVE 0 TO WK-HOMELEN
+              PERFORM VARYING WK-I FROM 4096 BY -1
+                 UNTIL WK-I < 1
+                 IF WK-HOME(WK-I:1) NOT = SPACE
+                    MOVE WK-I TO WK-HOMELEN
+                    EXIT PERFORM
+                 END-IF
+              END-PERFORM
+              IF WK-HOMELEN < 1
+                 MOVE 1 TO WK-FAIL
+                 MOVE "missing config_dir and HOME" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-HOMELEN + 14 > 4096
+                 MOVE 1 TO WK-FAIL
+                 MOVE "config path too long" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE WK-HOME(1:WK-HOMELEN)
+                TO WK-CONFIG(1:WK-HOMELEN)
+              MOVE "/.config/skein"
+                TO WK-CONFIG(WK-HOMELEN + 1:14)
+              COMPUTE WK-CONFIGLEN = WK-HOMELEN + 14
+           END-IF
+      * Model request limit.
+           MOVE "requests" TO WK-KEY
+           MOVE 8 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              EVALUATE WK-TYPE
+                 WHEN 7
+                    CONTINUE
+                 WHEN 4
+                    CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                    IF WK-OK NOT = 1 OR WK-VAL < 0 OR
+                       WK-VAL > 2147483647
+                       MOVE 1 TO WK-FAIL
+                       MOVE "field `requests`: invalid value"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE WK-VAL TO WK-JOB-REQUESTS
+                 WHEN OTHER
+                    MOVE 1 TO WK-FAIL
+                    MOVE "field `requests`: expected integer"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+              END-EVALUATE
+           END-IF
+      * Optional tool call limit.
+           MOVE "tool_calls" TO WK-KEY
+           MOVE 10 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              EVALUATE WK-TYPE
+                 WHEN 7
+                    CONTINUE
+                 WHEN 4
+                    CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                    IF WK-OK NOT = 1 OR WK-VAL < 0 OR
+                       WK-VAL > 2147483647
+                       MOVE 1 TO WK-FAIL
+                       MOVE "field `tool_calls`: invalid value"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE 1 TO WK-JOB-TOOLCALLS-PRESENT
+                    MOVE WK-VAL TO WK-JOB-TOOLCALLS
+                 WHEN OTHER
+                    MOVE 1 TO WK-FAIL
+                    MOVE "field `tool_calls`: expected integer"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+              END-EVALUATE
+           END-IF
+      * Wall time limit in seconds.
+           MOVE "seconds" TO WK-KEY
+           MOVE 7 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              EVALUATE WK-TYPE
+                 WHEN 7
+                    CONTINUE
+                 WHEN 4
+                    CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                    IF WK-OK NOT = 1 OR WK-VAL < 0 OR
+                       WK-VAL > 2147483647
+                       MOVE 1 TO WK-FAIL
+                       MOVE "field `seconds`: invalid value"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE WK-VAL TO WK-JOB-SECONDS
+                 WHEN OTHER
+                    MOVE 1 TO WK-FAIL
+                    MOVE "field `seconds`: expected integer"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+              END-EVALUATE
+           END-IF
+      * Optional booleans.
+           MOVE "changes" TO WK-KEY
+           MOVE 7 TO WK-KEYLEN
+           PERFORM WK-OPT-BOOL
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-BOOL-PRESENT = 1
+              MOVE WK-BOOL-VAL TO WK-CHANGES
+           END-IF
+           MOVE "by_user" TO WK-KEY
+           MOVE 7 TO WK-KEYLEN
+           PERFORM WK-OPT-BOOL
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-BOOL-PRESENT = 1
+              MOVE WK-BOOL-VAL TO WK-BY-USER
+           END-IF
+           MOVE "route_explicit" TO WK-KEY
+           MOVE 14 TO WK-KEYLEN
+           PERFORM WK-OPT-BOOL
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-BOOL-PRESENT = 1
+              MOVE WK-BOOL-VAL TO WK-ROUTE-EXPLICIT
+           END-IF
+           EXIT.
+
+       WK-RESOLVE-POLICY.
+           IF WK-R-NAMELEN > 256
+              MOVE 1 TO WK-FAIL
+              MOVE "field `name`: too long" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-RP-ERR
+           MOVE 0 TO WK-VIEWLEN WK-EFF-SYSTEMLEN
+           MOVE 0 TO WK-EFF-SYSTEM-PRESENT
+           MOVE 0 TO WK-MAX-REQUESTS WK-MAX-TOOLCALLS
+           MOVE 0 TO WK-MAX-WALL-S
+           CALL "ROLE-POLICY-RESOLVE" USING
+             WK-CONFIG WK-CONFIGLEN
+             WK-FOLDER WK-FOLDERLEN
+             WK-ROLE WK-ROLELEN
+             WK-LEAD-ROLE WK-LEAD-ROLELEN
+             WK-R-NAME WK-R-NAMELEN
+             WK-R-BILLING WK-R-BILLINGLEN
+             WK-BY-USER
+             WK-ROUTE-EXPLICIT
+             WK-CHANGES
+             WK-JOB-REQUESTS
+             WK-JOB-TOOLCALLS-PRESENT WK-JOB-TOOLCALLS
+             WK-JOB-SECONDS
+             WK-SYSTEM WK-SYSTEMLEN WK-SYSTEM-PRESENT
+             WK-VIEW WK-VIEWMAX WK-VIEWLEN
+             WK-EFF-SYSTEM WK-SYSTEMMAX WK-EFF-SYSTEMLEN
+             WK-EFF-SYSTEM-PRESENT
+             WK-MAX-REQUESTS WK-MAX-TOOLCALLS WK-MAX-WALL-S
+             WK-RP-ERR
+           IF WK-RP-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-RP-ERR TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-PREPARE-VIEW.
+           MOVE 0 TO WK-WITH-TOOLS
+           MOVE "[]" TO WK-READS-JSON(1:2)
+           MOVE 2 TO WK-READS-JSONLEN
+           MOVE 0 TO WK-WRITES-JSONLEN WK-WRITES-PRESENT
+           IF WK-VIEWLEN = 4
+              IF WK-VIEW(1:4) = "null"
+                 MOVE 60 TO WK-VIEW-TIMEOUT-S
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           IF WK-VIEWLEN <= 0
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid effective view" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO WK-WITH-TOOLS
+           MOVE SPACES TO WK-JERR
+           CALL "JSON-PARSE" USING WK-VIEW WK-VIEWLEN WK-JSON-ROOT
+             WK-JERR WK-JERRPOS
+           IF WK-JSON-ROOT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid effective view JSON" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "read" TO WK-KEY
+           MOVE 4 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "effective view missing read" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-READS-JSONLEN
+           CALL "JSON-RAW" USING WK-JSON-CHILD WK-READS-JSON
+             WK-STRMAX WK-READS-JSONLEN WK-JERR
+           IF WK-JERR NOT = SPACES OR WK-READS-JSONLEN < 1
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot encode effective view read"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "write" TO WK-KEY
+           MOVE 5 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD = 0
+              MOVE 0 TO WK-WRITES-JSONLEN WK-WRITES-PRESENT
+           ELSE
+              CALL "JSON-ARRAY-COUNT" USING WK-JSON-CHILD
+                WK-JSON-CNT
+              IF WK-JSON-CNT > 0
+                 MOVE 0 TO WK-WRITES-JSONLEN
+                 CALL "JSON-RAW" USING WK-JSON-CHILD WK-WRITES-JSON
+                   WK-STRMAX WK-WRITES-JSONLEN WK-JERR
+                 IF WK-JERR NOT = SPACES OR WK-WRITES-JSONLEN < 1
+                    MOVE 1 TO WK-FAIL
+                    MOVE "cannot encode effective view write"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+                 MOVE 1 TO WK-WRITES-PRESENT
+              END-IF
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "timeout_seconds" TO WK-KEY
+           MOVE 15 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD = 0
+              MOVE 60 TO WK-VIEW-TIMEOUT-S
+           ELSE
+              CALL "JSON-GET-INT" USING WK-JSON-CHILD WK-JSON-VAL
+                WK-JSON-OK
+              IF WK-JSON-OK NOT = 1 OR WK-JSON-VAL <= 0 OR
+                 WK-JSON-VAL > 2147483647
+                 MOVE 1 TO WK-FAIL
+                 MOVE "invalid effective view timeout" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE WK-JSON-VAL TO WK-VIEW-TIMEOUT-S
+           END-IF
+           EXIT.
+
+       WK-OPEN-SANDBOX.
+           MOVE SPACES TO WK-RP-ERR
+           MOVE 0 TO WK-CREDLEN
+           CALL "SANDBOX-OPEN" USING WK-VIEW WK-VIEWLEN
+             WK-CRED WK-CREDLEN WK-RP-ERR
+           IF WK-RP-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-RP-ERR TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-BUILD-SCHEMA.
+           MOVE 0 TO WK-SCHEMALEN
+           MOVE SPACES TO WK-RP-ERR
+           CALL "TOOL-SCHEMA" USING WK-VIEW WK-VIEWLEN
+             WK-MAX-REQUESTS WK-STR WK-STRMAX WK-SCHEMALEN
+             WK-RP-ERR
+           IF WK-RP-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-RP-ERR TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-SCHEMALEN + 2 > WK-SCHEMAMAX
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool schema too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-SCHEMALEN > 0
+              MOVE "[" TO WK-SCHEMA(1:1)
+              MOVE WK-STR(1:WK-SCHEMALEN)
+                TO WK-SCHEMA(2:WK-SCHEMALEN)
+              MOVE "]" TO WK-SCHEMA(WK-SCHEMALEN + 2:1)
+              ADD 2 TO WK-SCHEMALEN
+           END-IF
            EXIT.
 
        WK-MKDIR.
@@ -651,16 +1180,28 @@
            EXIT.
 
        WK-OPEN-TERMS.
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            CALL "sp_wall_ms" USING WK-WALL-MS RETURNING WK-RC
            IF WK-RC NOT = 0
               MOVE 0 TO WK-WALL-MS
            END-IF
-           MOVE WK-WALL-MS TO WK-NUM-VAL
-           PERFORM WK-FMT-NUM
-           MOVE SPACES TO WK-MID
-           MOVE "m" TO WK-MID(1:1)
-           MOVE WK-FMT-X2(1:WK-NUMLEN) TO WK-MID(2:WK-NUMLEN)
-           COMPUTE WK-MIDLEN = WK-NUMLEN + 1
+           MOVE 0 TO WK-REC-COUNT
+           IF WK-EXISTS = 1
+              MOVE SPACES TO WK-RP-ERR
+              CALL "JOURNAL-READ" USING WK-THREAD-DIR
+                WK-THREAD-DIRLEN WK-RP-ERR WK-TAILCODE
+                WK-TAILOFF WK-TAILDETAIL
+              IF WK-RP-ERR NOT = SPACES
+                 MOVE 1 TO WK-FAIL
+                 MOVE "cannot read journal" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              CALL "JOURNAL-RECORD-COUNT" USING WK-REC-COUNT
+           END-IF
+           PERFORM WK-BUILD-MID
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            IF WK-EXISTS = 1
               EXIT PARAGRAPH
            END-IF
@@ -701,21 +1242,35 @@
            PERFORM WK-ESC-APPEND-CHECK
            MOVE '"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           IF WK-SYSTEM-PRESENT = 1
+           IF WK-EFF-SYSTEM-PRESENT = 1
               MOVE ',"system":"' TO WK-CHUNK
               PERFORM WK-APPEND-LIT
-              CALL "JSON-ESCAPE" USING WK-SYSTEM WK-SYSTEMLEN
-                WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
+              CALL "JSON-ESCAPE" USING WK-EFF-SYSTEM
+                WK-EFF-SYSTEMLEN WK-ESC WK-ESCMAX WK-ESCLEN
+                WK-JERR
               PERFORM WK-ESC-APPEND-CHECK
               MOVE '"' TO WK-CHUNK
               PERFORM WK-APPEND-LIT
            END-IF
-           MOVE ',"reads":["' TO WK-CHUNK
+           MOVE ',"reads":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           CALL "JSON-ESCAPE" USING WK-FOLDER WK-FOLDERLEN WK-ESC
-             WK-ESCMAX WK-ESCLEN WK-JERR
-           PERFORM WK-ESC-APPEND-CHECK
-           MOVE '"],"route":{"name":"' TO WK-CHUNK
+           IF WK-READS-JSONLEN > 0
+              MOVE WK-READS-JSON(1:WK-READS-JSONLEN)
+                TO WK-ESC(1:WK-READS-JSONLEN)
+              MOVE WK-READS-JSONLEN TO WK-ESCLEN
+              PERFORM WK-APPEND-ESC
+           END-IF
+           IF WK-WRITES-PRESENT = 1
+              MOVE ',"writes":' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              IF WK-WRITES-JSONLEN > 0
+                 MOVE WK-WRITES-JSON(1:WK-WRITES-JSONLEN)
+                   TO WK-ESC(1:WK-WRITES-JSONLEN)
+                 MOVE WK-WRITES-JSONLEN TO WK-ESCLEN
+                 PERFORM WK-APPEND-ESC
+              END-IF
+           END-IF
+           MOVE ',"route":{"name":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            CALL "JSON-ESCAPE" USING WK-R-NAME WK-R-NAMELEN
              WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
@@ -751,7 +1306,37 @@
            PERFORM WK-APPEND-RECORD
            EXIT.
 
+       WK-BUILD-MID.
+           MOVE SPACES TO WK-MID
+           MOVE 0 TO WK-MIDLEN
+           MOVE "m" TO WK-MID(1:1)
+           MOVE 1 TO WK-MIDLEN
+           MOVE WK-WALL-MS TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           IF WK-NUMLEN > 0
+              MOVE WK-FMT-X2(1:WK-NUMLEN)
+                TO WK-MID(WK-MIDLEN + 1:WK-NUMLEN)
+              ADD WK-NUMLEN TO WK-MIDLEN
+           END-IF
+           IF WK-EXISTS = 1
+              MOVE "n" TO WK-MID(WK-MIDLEN + 1:1)
+              ADD 1 TO WK-MIDLEN
+              MOVE WK-REC-COUNT TO WK-NUM-VAL
+              PERFORM WK-FMT-NUM
+              IF WK-NUMLEN > 0
+                 MOVE WK-FMT-X2(1:WK-NUMLEN)
+                   TO WK-MID(WK-MIDLEN + 1:WK-NUMLEN)
+                 ADD WK-NUMLEN TO WK-MIDLEN
+              END-IF
+           END-IF
+           IF WK-MIDLEN > 64
+              MOVE 1 TO WK-FAIL
+              MOVE "thread id too long" TO WK-ERRMSG
+           END-IF
+           EXIT.
+
        WK-SAY.
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            MOVE 0 TO WK-PAYLOADLEN
            MOVE '{"kind":"say","text":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
@@ -777,9 +1362,380 @@
            PERFORM WK-APPEND-RECORD
            EXIT.
 
-       WK-CALL-MODEL.
-      * Build the provider profile and hash it.
+       WK-RUN-LOOP.
+           MOVE 0 TO WK-REQUESTS-USED WK-TOOLCALLS-USED
+           MOVE 0 TO WK-LOOP-DONE
+           CALL "sp_now_ms" USING WK-START-MS RETURNING WK-RC
+           COMPUTE WK-WALL-LIMIT-MS = WK-MAX-WALL-S * 1000
+           PERFORM UNTIL WK-LOOP-DONE = 1 OR WK-FAIL = 1
+              PERFORM WK-CHECK-CANCEL
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-CHECK-WALL
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-CHECK-REQUEST-LIMIT
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-MODEL-REQUEST
+              IF WK-FAIL = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-CHECK-CANCEL
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              IF WK-STATUS-NAMELEN NOT = 9
+                 MOVE 1 TO WK-LOOP-DONE
+                 EXIT PERFORM
+              END-IF
+              IF WK-STATUS-NAME(1:9) NOT = "completed"
+                 MOVE 1 TO WK-LOOP-DONE
+                 EXIT PERFORM
+              END-IF
+              IF WK-TC-COUNT = 0
+                 MOVE 1 TO WK-LOOP-DONE
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-PROCESS-TOOLS
+           END-PERFORM
+           EXIT.
+
+       WK-CHECK-CANCEL.
+           MOVE 0 TO WK-CANCEL-VAL
+           CALL "sp_cancel_requested" USING WK-CANCEL-VAL
+           IF WK-CANCEL-VAL = 1
+              MOVE "stopped" TO WK-END-WHY
+              MOVE SPACES TO WK-END-DETAIL
+              MOVE "stopped_by_owner: you stopped it"
+                TO WK-END-DETAIL
+              PERFORM WK-TRIM-END-DETAIL
+              PERFORM WK-APPEND-END
+              MOVE 1 TO WK-LOOP-DONE
+           END-IF
+           EXIT.
+
+       WK-CHECK-WALL.
+           CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
+           COMPUTE WK-ELAPSED-MS = WK-NOW-MS - WK-START-MS
+           IF WK-ELAPSED-MS < 0
+              MOVE 0 TO WK-ELAPSED-MS
+           END-IF
+           IF WK-ELAPSED-MS >= WK-WALL-LIMIT-MS
+              MOVE "limit" TO WK-END-WHY
+              MOVE SPACES TO WK-END-DETAIL
+              STRING "wall_time_exceeded: exceeded the turn "
+                "wall-time limit (max_wall_seconds)"
+                DELIMITED BY SIZE INTO WK-END-DETAIL
+              END-STRING
+              PERFORM WK-TRIM-END-DETAIL
+              PERFORM WK-APPEND-END
+              MOVE 1 TO WK-LOOP-DONE
+           END-IF
+           EXIT.
+
+       WK-CHECK-REQUEST-LIMIT.
+           IF WK-REQUESTS-USED < WK-MAX-REQUESTS
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "limit" TO WK-END-WHY
+           MOVE SPACES TO WK-END-DETAIL
+           MOVE 1 TO WK-STRPTR
+           MOVE WK-MAX-REQUESTS TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           STRING "request_limit_exceeded: the role allows "
+             WK-FMT-X2(1:WK-NUMLEN) DELIMITED BY SIZE
+             INTO WK-END-DETAIL WITH POINTER WK-STRPTR
+           END-STRING
+           IF WK-MAX-REQUESTS = 1
+              STRING " request for one turn (max_requests in "
+                "its file)" DELIMITED BY SIZE
+                INTO WK-END-DETAIL WITH POINTER WK-STRPTR
+              END-STRING
+           ELSE
+              STRING " requests for one turn (max_requests in "
+                "its file)" DELIMITED BY SIZE
+                INTO WK-END-DETAIL WITH POINTER WK-STRPTR
+              END-STRING
+           END-IF
+           COMPUTE WK-END-DETAILLEN = WK-STRPTR - 1
+           PERFORM WK-APPEND-END
+           MOVE 1 TO WK-LOOP-DONE
+           EXIT.
+
+       WK-TRIM-END-DETAIL.
+           MOVE 0 TO WK-END-DETAILLEN
+           PERFORM VARYING WK-I FROM 1024 BY -1 UNTIL WK-I < 1
+              IF WK-END-DETAIL(WK-I:1) NOT = SPACE
+                 MOVE WK-I TO WK-END-DETAILLEN
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       WK-APPEND-END.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            MOVE 0 TO WK-PAYLOADLEN
+           MOVE '{"kind":"end","why":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-END-WHY TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE '","detail":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           CALL "JSON-ESCAPE" USING WK-END-DETAIL WK-END-DETAILLEN
+             WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
+           PERFORM WK-ESC-APPEND-CHECK
+           MOVE '"}' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-APPEND-RECORD
+           EXIT.
+
+       WK-INSTALL-SIGNALS.
+           MOVE -1 TO WK-NEG-ONE
+           CALL "sp_install_signals" USING WK-NEG-ONE
+             RETURNING WK-RC
+           EXIT.
+
+       WK-MODEL-REQUEST.
+           MOVE 0 TO WK-HISTORYLEN
+           MOVE SPACES TO WK-HIST-ERR
+           CALL "HISTORY-RENDER" USING WK-THREAD-DIR
+             WK-THREAD-DIRLEN WK-EFF-SYSTEM WK-EFF-SYSTEMLEN
+             WK-EFF-SYSTEM-PRESENT WK-HISTORY WK-HISTORYMAX
+             WK-HISTORYLEN WK-HIST-ERR
+           IF WK-HIST-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-HIST-ERR TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-BUILD-MODEL-ID
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-BUILD-PARAMS
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO WK-DRY-RUN-FLAG
+           PERFORM WK-BUILD-PROFILE
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-OUTLEN WK-REQBODYLEN
+           MOVE SPACES TO WK-PROV-ERR
+           CALL "PROVIDER-CALL" USING WK-PROFILE WK-PROFILELEN
+             WK-OUT WK-OUTMAX WK-OUTLEN WK-PROV-ERR
+             WK-REQBODY WK-REQBODYMAX WK-REQBODYLEN
+           IF WK-PROV-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-PROV-ERR TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-OUTLEN > 0
+              MOVE 1 TO WK-FAIL
+              MOVE "provider request body failed" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           CALL "sp_sha256" USING WK-EMPTY WK-ZERO WK-REQBODY
+             WK-REQBODYLEN WK-PROFILE-SHA
+           PERFORM WK-APPEND-MODEL-INTENT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-DRY-RUN-FLAG
+           PERFORM WK-BUILD-PROFILE
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-OUTLEN WK-REQBODYLEN
+           MOVE SPACES TO WK-PROV-ERR
+           CALL "sp_now_ms" USING WK-NOW-BEGIN RETURNING WK-RC
+           CALL "PROVIDER-CALL" USING WK-PROFILE WK-PROFILELEN
+             WK-OUT WK-OUTMAX WK-OUTLEN WK-PROV-ERR
+             WK-REQBODY WK-REQBODYMAX WK-REQBODYLEN
+           CALL "sp_now_ms" USING WK-NOW-END RETURNING WK-RC
+           COMPUTE WK-DURATION = WK-NOW-END - WK-NOW-BEGIN
+           IF WK-DURATION < 0
+              MOVE 0 TO WK-DURATION
+           END-IF
+           PERFORM WK-PARSE-REPLY
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-BUILD-RECEIPT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           ADD 1 TO WK-REQUESTS-USED
+           EXIT.
+
+       WK-BUILD-MODEL-ID.
+           MOVE SPACES TO WK-MODEL-ID
+           MOVE 0 TO WK-MODEL-IDLEN
+           IF WK-WITH-TOOLS = 0
+              IF WK-MIDLEN > 0
+                 MOVE WK-MID(1:WK-MIDLEN)
+                   TO WK-MODEL-ID(1:WK-MIDLEN)
+              END-IF
+              MOVE WK-MIDLEN TO WK-MODEL-IDLEN
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO WK-STRPTR
+           STRING WK-MID(1:WK-MIDLEN) "-r" DELIMITED BY SIZE
+             INTO WK-MODEL-ID WITH POINTER WK-STRPTR
+           END-STRING
+           COMPUTE WK-NUM-VAL = WK-REQUESTS-USED + 1
+           PERFORM WK-FMT-NUM
+           IF WK-NUMLEN > 0
+              STRING WK-FMT-X2(1:WK-NUMLEN) DELIMITED BY SIZE
+                INTO WK-MODEL-ID WITH POINTER WK-STRPTR
+              END-STRING
+           END-IF
+           COMPUTE WK-MODEL-IDLEN = WK-STRPTR - 1
+           IF WK-MODEL-IDLEN > 64
+              MOVE 1 TO WK-FAIL
+              MOVE "model id too long" TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-BUILD-PARAMS.
+           MOVE 0 TO WK-PAYLOADLEN
+           MOVE "PROFILE" TO WK-APPEND-CTX
+           MOVE '{"model":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           CALL "JSON-ESCAPE" USING WK-R-MODEL WK-R-MODELLEN
+             WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
+           PERFORM WK-ESC-APPEND-CHECK
+           MOVE '","prompt_version":3' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-R-EFFORT-PRESENT = 1 AND WK-R-EFFORTLEN > 0
+              MOVE ',"reasoning_effort":"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              CALL "JSON-ESCAPE" USING WK-R-EFFORT
+                WK-R-EFFORTLEN WK-ESC WK-ESCMAX WK-ESCLEN
+                WK-JERR
+              PERFORM WK-ESC-APPEND-CHECK
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           IF WK-R-STREAM = 1
+              MOVE SPACES TO WK-CHUNK
+              STRING ',"stream":true,"stream_options":'
+                '{"include_usage":true}' DELIMITED BY SIZE
+                INTO WK-CHUNK
+              END-STRING
+              PERFORM WK-APPEND-LIT
+           ELSE
+              MOVE ',"stream":false' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           IF WK-WITH-TOOLS = 1
+              MOVE ',"tools":' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              IF WK-SCHEMALEN > 0
+                 MOVE WK-SCHEMA(1:WK-SCHEMALEN)
+                   TO WK-ESC(1:WK-SCHEMALEN)
+                 MOVE WK-SCHEMALEN TO WK-ESCLEN
+                 PERFORM WK-APPEND-ESC
+              END-IF
+           END-IF
+           MOVE '}' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-FAIL = 1
+              MOVE "JOURNAL" TO WK-APPEND-CTX
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-PAYLOADLEN > 1048576
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: request params too large"
+                TO WK-ERRMSG
+              MOVE "JOURNAL" TO WK-APPEND-CTX
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-PAYLOADLEN > 0
+              MOVE WK-PAYLOAD(1:WK-PAYLOADLEN)
+                TO WK-PARAMS(1:WK-PAYLOADLEN)
+           END-IF
+           MOVE WK-PAYLOADLEN TO WK-PARAMSLEN
+           MOVE "JOURNAL" TO WK-APPEND-CTX
+           EXIT.
+
+       WK-APPEND-MODEL-INTENT.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "JOURNAL" TO WK-APPEND-CTX
+           MOVE 0 TO WK-PAYLOADLEN
+           MOVE '{"kind":"intent","id":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-MODEL-IDLEN > 0
+              MOVE WK-MODEL-ID(1:WK-MODEL-IDLEN)
+                TO WK-PAYLOAD(WK-PAYLOADLEN + 1:WK-MODEL-IDLEN)
+              ADD WK-MODEL-IDLEN TO WK-PAYLOADLEN
+           END-IF
+           MOVE '","effect":{"effect":"model",' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE '"api":"chat","base_url":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           CALL "JSON-ESCAPE" USING WK-R-URL WK-R-URLLEN
+             WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
+           PERFORM WK-ESC-APPEND-CHECK
+           MOVE '","billing":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           CALL "JSON-ESCAPE" USING WK-R-BILLING
+             WK-R-BILLINGLEN WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
+           PERFORM WK-ESC-APPEND-CHECK
+           MOVE '","system":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-EFF-SYSTEM-PRESENT = 1
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              CALL "JSON-ESCAPE" USING WK-EFF-SYSTEM
+                WK-EFF-SYSTEMLEN WK-ESC WK-ESCMAX WK-ESCLEN
+                WK-JERR
+              PERFORM WK-ESC-APPEND-CHECK
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           ELSE
+              MOVE 'null' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"params":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-PARAMSLEN > 0
+              MOVE WK-PARAMS(1:WK-PARAMSLEN)
+                TO WK-ESC(1:WK-PARAMSLEN)
+              MOVE WK-PARAMSLEN TO WK-ESCLEN
+              PERFORM WK-APPEND-ESC
+           END-IF
+           MOVE ',"request_sha256":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-PROFILE-SHA(1:64)
+             TO WK-PAYLOAD(WK-PAYLOADLEN + 1:64)
+           ADD 64 TO WK-PAYLOADLEN
+           MOVE '","reserved":0}}' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-APPEND-RECORD
+           EXIT.
+
+       WK-BUILD-PROFILE.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-PAYLOADLEN
+           MOVE "PROFILE" TO WK-APPEND-CTX
            MOVE '{"route":{"base_url":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            CALL "JSON-ESCAPE" USING WK-R-URL WK-R-URLLEN
@@ -815,85 +1771,462 @@
                     PERFORM WK-APPEND-LIT
               END-EVALUATE
            END-IF
-           MOVE '},"messages":[{"role":"user","content":"'
-             TO WK-CHUNK
+           MOVE '},"messages":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           CALL "JSON-ESCAPE" USING WK-TASK WK-TASKLEN WK-ESC
-             WK-ESCMAX WK-ESCLEN WK-JERR
-           PERFORM WK-ESC-APPEND-CHECK
-           MOVE '"}],"timeout_ms":' TO WK-CHUNK
+           IF WK-HISTORYLEN > 0
+              MOVE WK-HISTORY(1:WK-HISTORYLEN)
+                TO WK-ESC(1:WK-HISTORYLEN)
+              MOVE WK-HISTORYLEN TO WK-ESCLEN
+              PERFORM WK-APPEND-ESC
+           END-IF
+           IF WK-WITH-TOOLS = 1
+              MOVE ',"tools":' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              IF WK-SCHEMALEN > 0
+                 MOVE WK-SCHEMA(1:WK-SCHEMALEN)
+                   TO WK-ESC(1:WK-SCHEMALEN)
+                 MOVE WK-SCHEMALEN TO WK-ESCLEN
+                 PERFORM WK-APPEND-ESC
+              END-IF
+           END-IF
+           MOVE ',"timeout_ms":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            MOVE WK-TIMEOUT TO WK-NUM-VAL
            PERFORM WK-APPEND-NUM
+           IF WK-DRY-RUN-FLAG = 1
+              MOVE ',"dry_run":true' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
            MOVE '}' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            IF WK-FAIL = 1
+              MOVE "JOURNAL" TO WK-APPEND-CTX
               EXIT PARAGRAPH
            END-IF
-           CALL "sp_sha256" USING WK-EMPTY WK-ZERO WK-PAYLOAD
-             WK-PAYLOADLEN WK-PROFILE-SHA
-           MOVE WK-PAYLOADLEN TO WK-PROFILELEN
-           IF WK-PROFILELEN > 0
-              MOVE WK-PAYLOAD(1:WK-PROFILELEN)
-                TO WK-PROFILE(1:WK-PROFILELEN)
+           IF WK-PAYLOADLEN > 0
+              MOVE WK-PAYLOAD(1:WK-PAYLOADLEN)
+                TO WK-PROFILE(1:WK-PAYLOADLEN)
            END-IF
-      * Intent record before the provider call.
+           MOVE WK-PAYLOADLEN TO WK-PROFILELEN
+           MOVE "JOURNAL" TO WK-APPEND-CTX
+           EXIT.
+
+       WK-PROCESS-TOOLS.
+           MOVE 1 TO WK-TC-IDX
+           PERFORM UNTIL WK-TC-IDX > WK-TC-COUNT OR
+                         WK-LOOP-DONE = 1 OR WK-FAIL = 1
+              PERFORM WK-CHECK-CANCEL
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-CHECK-WALL
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              ADD 1 TO WK-TOOLCALLS-USED
+              PERFORM WK-BUILD-TOOL-ID
+              IF WK-FAIL = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-APPEND-TOOL-INTENT
+              IF WK-FAIL = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-RUN-ONE-TOOL
+              IF WK-FAIL = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-APPEND-TOOL-RECEIPT
+              IF WK-FAIL = 1
+                 EXIT PERFORM
+              END-IF
+              ADD 1 TO WK-TC-IDX
+           END-PERFORM
+           EXIT.
+
+       WK-BUILD-TOOL-ID.
+           MOVE SPACES TO WK-TOOL-ID
+           MOVE 0 TO WK-TOOL-IDLEN
+           MOVE 1 TO WK-STRPTR
+           STRING WK-MID(1:WK-MIDLEN) "-t" DELIMITED BY SIZE
+             INTO WK-TOOL-ID WITH POINTER WK-STRPTR
+           END-STRING
+           MOVE WK-TOOLCALLS-USED TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           IF WK-NUMLEN > 0
+              STRING WK-FMT-X2(1:WK-NUMLEN) DELIMITED BY SIZE
+                INTO WK-TOOL-ID WITH POINTER WK-STRPTR
+              END-STRING
+           END-IF
+           COMPUTE WK-TOOL-IDLEN = WK-STRPTR - 1
+           IF WK-TOOL-IDLEN > 64
+              MOVE 1 TO WK-FAIL
+              MOVE "tool id too long" TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-POOL-FIELD-ESC.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-STRLEN
+           IF WK-POOL-LEN > WK-STRMAX
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call field too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-POOL-LEN > 0
+              MOVE WK-TC-POOL(WK-POOL-OFF:WK-POOL-LEN)
+                TO WK-STR(1:WK-POOL-LEN)
+              MOVE WK-POOL-LEN TO WK-STRLEN
+           END-IF
+           CALL "JSON-ESCAPE" USING WK-STR WK-STRLEN WK-ESC
+             WK-ESCMAX WK-ESCLEN WK-JERR
+           PERFORM WK-ESC-APPEND-CHECK
+           EXIT.
+
+       WK-APPEND-TOOL-INTENT.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            MOVE 0 TO WK-PAYLOADLEN
            MOVE '{"kind":"intent","id":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           IF WK-MIDLEN > 0
-              MOVE WK-MID(1:WK-MIDLEN)
-                TO WK-PAYLOAD(WK-PAYLOADLEN + 1:WK-MIDLEN)
-              ADD WK-MIDLEN TO WK-PAYLOADLEN
+           IF WK-TOOL-IDLEN > 0
+              MOVE WK-TOOL-ID(1:WK-TOOL-IDLEN)
+                TO WK-PAYLOAD(WK-PAYLOADLEN + 1:WK-TOOL-IDLEN)
+              ADD WK-TOOL-IDLEN TO WK-PAYLOADLEN
            END-IF
-           MOVE '","effect":{"effect":"model",' TO WK-CHUNK
+           MOVE '","effect":{"effect":"tool",' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           MOVE '"api":"chat","base_url":"' TO WK-CHUNK
+           MOVE '"function":{"arguments":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           CALL "JSON-ESCAPE" USING WK-R-URL WK-R-URLLEN
-             WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
-           PERFORM WK-ESC-APPEND-CHECK
-           MOVE '","billing":"' TO WK-CHUNK
+           MOVE WK-TC-ARGS-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-ARGS-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           PERFORM WK-POOL-FIELD-ESC
+           MOVE '","name":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           CALL "JSON-ESCAPE" USING WK-R-BILLING
-             WK-R-BILLINGLEN WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
-           PERFORM WK-ESC-APPEND-CHECK
-           MOVE '","system":null,"params":{"model":"' TO WK-CHUNK
+           MOVE WK-TC-NAME-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-NAME-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           PERFORM WK-POOL-FIELD-ESC
+           MOVE '"},"id":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           CALL "JSON-ESCAPE" USING WK-R-MODEL WK-R-MODELLEN
-             WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
-           PERFORM WK-ESC-APPEND-CHECK
-           MOVE '"},"request_sha256":"' TO WK-CHUNK
+           MOVE WK-TC-ID-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-ID-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           PERFORM WK-POOL-FIELD-ESC
+           MOVE '","type":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           MOVE WK-PROFILE-SHA(1:64)
-             TO WK-PAYLOAD(WK-PAYLOADLEN + 1:64)
-           ADD 64 TO WK-PAYLOADLEN
-           MOVE '","reserved":0}}' TO WK-CHUNK
+           MOVE WK-TC-TYPE-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-TYPE-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           PERFORM WK-POOL-FIELD-ESC
+           MOVE '"}}' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            IF WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
            PERFORM WK-APPEND-RECORD
+           EXIT.
+
+       WK-RUN-ONE-TOOL.
+           MOVE 0 TO WK-TOOL-RAN WK-TOOL-ERR-PRESENT
+           MOVE 0 TO WK-TOOL-ERRORLEN WK-TOOL-CONTENTLEN
+           MOVE 0 TO WK-TOOL-USED-PRESENT WK-TOOL-DURATION
+           MOVE 0 TO WK-TOOL-USER-US WK-TOOL-SYSTEM-US
+           MOVE 0 TO WK-TOOL-PEAK-RSS WK-TOOL-RSS-PRESENT
+           MOVE SPACES TO WK-TOOL-ERROR
+           IF WK-TOOLCALLS-USED > WK-MAX-TOOLCALLS
+              PERFORM WK-TOOL-REFUSE-LIMIT
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-WITH-TOOLS = 0
+              PERFORM WK-TOOL-REFUSE-UNSUPPORTED
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-TC-NAME-LEN(WK-TC-IDX) NOT = 4
+              PERFORM WK-TOOL-REFUSE-UNSUPPORTED
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-TC-NAME-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-NAME-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           IF WK-TC-POOL(WK-POOL-OFF:WK-POOL-LEN) NOT = "exec"
+              PERFORM WK-TOOL-REFUSE-UNSUPPORTED
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-TOOL-COMPUTE-LIMIT
            IF WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
-      * Call the provider client in-process.
-           MOVE 0 TO WK-OUTLEN WK-REQBODYLEN
-           MOVE SPACES TO WK-PROV-ERR
-           CALL "sp_now_ms" USING WK-NOW-BEGIN RETURNING WK-RC
-           CALL "PROVIDER-CALL" USING WK-PROFILE WK-PROFILELEN
-             WK-OUT WK-OUTMAX WK-OUTLEN WK-PROV-ERR
-             WK-REQBODY WK-REQBODYMAX WK-REQBODYLEN
-           CALL "sp_now_ms" USING WK-NOW-END RETURNING WK-RC
-           COMPUTE WK-DURATION = WK-NOW-END - WK-NOW-BEGIN
-           IF WK-DURATION < 0
-              MOVE 0 TO WK-DURATION
+           IF WK-TOOL-WALL-MS <= 0
+              PERFORM WK-TOOL-REFUSE-TIME
+              EXIT PARAGRAPH
            END-IF
-           PERFORM WK-PARSE-REPLY
+           PERFORM WK-TOOL-CALL-EXEC
+           EXIT.
+
+       WK-TOOL-REFUSE-LIMIT.
+           MOVE SPACES TO WK-TOOL-ERROR
+           MOVE 1 TO WK-STRPTR
+           MOVE WK-MAX-TOOLCALLS TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           STRING "tool_call_limit_exceeded: command not run; "
+             "this role allows at most " DELIMITED BY SIZE
+             INTO WK-TOOL-ERROR WITH POINTER WK-STRPTR
+           END-STRING
+           STRING WK-FMT-X2(1:WK-NUMLEN) DELIMITED BY SIZE
+             INTO WK-TOOL-ERROR WITH POINTER WK-STRPTR
+           END-STRING
+           IF WK-MAX-TOOLCALLS = 1
+              STRING " command per turn (max_tool_calls)"
+                DELIMITED BY SIZE INTO WK-TOOL-ERROR
+                WITH POINTER WK-STRPTR
+              END-STRING
+           ELSE
+              STRING " commands per turn (max_tool_calls)"
+                DELIMITED BY SIZE INTO WK-TOOL-ERROR
+                WITH POINTER WK-STRPTR
+              END-STRING
+           END-IF
+           COMPUTE WK-TOOL-ERRORLEN = WK-STRPTR - 1
+           MOVE 1 TO WK-TOOL-ERR-PRESENT
+           MOVE 0 TO WK-TOOL-RAN WK-TOOL-DURATION
+           MOVE 0 TO WK-TOOL-USED-PRESENT
+           PERFORM WK-TOOL-BUILD-REFUSAL
+           EXIT.
+
+       WK-TOOL-REFUSE-UNSUPPORTED.
+           MOVE 0 TO WK-STRLEN
+           MOVE WK-TC-NAME-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-NAME-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           IF WK-POOL-LEN > 0
+              IF WK-POOL-LEN > 4000
+                 MOVE 1 TO WK-FAIL
+                 MOVE "resource_limit: tool call name too long"
+                   TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE WK-TC-POOL(WK-POOL-OFF:WK-POOL-LEN)
+                TO WK-STR(1:WK-POOL-LEN)
+              MOVE WK-POOL-LEN TO WK-STRLEN
+           END-IF
+           MOVE SPACES TO WK-TOOL-ERROR
+           MOVE 1 TO WK-STRPTR
+           STRING 'unsupported_tool_requested: there is no tool "'
+             DELIMITED BY SIZE INTO WK-TOOL-ERROR
+             WITH POINTER WK-STRPTR
+           END-STRING
+           IF WK-STRLEN > 0
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-TOOL-ERROR(WK-STRPTR:WK-STRLEN)
+              ADD WK-STRLEN TO WK-STRPTR
+           END-IF
+           STRING '"' DELIMITED BY SIZE INTO WK-TOOL-ERROR
+             WITH POINTER WK-STRPTR
+           END-STRING
+           COMPUTE WK-TOOL-ERRORLEN = WK-STRPTR - 1
+           MOVE 1 TO WK-TOOL-ERR-PRESENT
+           MOVE 0 TO WK-TOOL-RAN WK-TOOL-DURATION
+           MOVE 0 TO WK-TOOL-USED-PRESENT
+           PERFORM WK-TOOL-BUILD-REFUSAL
+           EXIT.
+
+       WK-TOOL-REFUSE-TIME.
+           MOVE SPACES TO WK-TOOL-ERROR
+           STRING "not_run: remaining turn time is reserved for "
+             "the final answer" DELIMITED BY SIZE
+             INTO WK-TOOL-ERROR
+           END-STRING
+           PERFORM WK-TOOL-TRIM-ERROR-LEN
+           MOVE 1 TO WK-TOOL-ERR-PRESENT
+           MOVE 0 TO WK-TOOL-RAN WK-TOOL-DURATION
+           MOVE 0 TO WK-TOOL-USED-PRESENT
+           PERFORM WK-TOOL-BUILD-REFUSAL
+           EXIT.
+
+       WK-TOOL-TRIM-ERROR-LEN.
+           MOVE 0 TO WK-TOOL-ERRORLEN
+           PERFORM VARYING WK-I FROM 8192 BY -1 UNTIL WK-I < 1
+              IF WK-TOOL-ERROR(WK-I:1) NOT = SPACE
+                 MOVE WK-I TO WK-TOOL-ERRORLEN
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       WK-TOOL-BUILD-REFUSAL.
            IF WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
-           PERFORM WK-BUILD-RECEIPT
+           CALL "JSON-ESCAPE" USING WK-TOOL-ERROR WK-TOOL-ERRORLEN
+             WK-ESC WK-ESCMAX WK-ESCLEN WK-JERR
+           IF WK-JERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot escape string" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-TOOL-CONTENT
+           MOVE 1 TO WK-STRPTR
+           STRING '{"error":"' DELIMITED BY SIZE
+             INTO WK-TOOL-CONTENT WITH POINTER WK-STRPTR
+           END-STRING
+           IF WK-STRPTR - 1 + WK-ESCLEN + 2 > WK-TOOL-CONTENTMAX
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool result too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-ESCLEN > 0
+              MOVE WK-ESC(1:WK-ESCLEN)
+                TO WK-TOOL-CONTENT(WK-STRPTR:WK-ESCLEN)
+              ADD WK-ESCLEN TO WK-STRPTR
+           END-IF
+           STRING '"}' DELIMITED BY SIZE
+             INTO WK-TOOL-CONTENT WITH POINTER WK-STRPTR
+           END-STRING
+           COMPUTE WK-TOOL-CONTENTLEN = WK-STRPTR - 1
+           EXIT.
+
+       WK-TOOL-COMPUTE-LIMIT.
+           CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
+           COMPUTE WK-ELAPSED-MS = WK-NOW-MS - WK-START-MS
+           IF WK-ELAPSED-MS < 0
+              MOVE 0 TO WK-ELAPSED-MS
+           END-IF
+           COMPUTE WK-REMAIN-MS = WK-WALL-LIMIT-MS - WK-ELAPSED-MS
+           IF WK-REMAIN-MS < 0
+              MOVE 0 TO WK-REMAIN-MS
+           END-IF
+           COMPUTE WK-RESERVE-MS = WK-WALL-LIMIT-MS / 5
+           IF WK-RESERVE-MS > 180000
+              MOVE 180000 TO WK-RESERVE-MS
+           END-IF
+           COMPUTE WK-TOOL-WALL-MS = WK-REMAIN-MS - WK-RESERVE-MS
+           IF WK-TOOL-WALL-MS < 0
+              MOVE 0 TO WK-TOOL-WALL-MS
+           END-IF
+           COMPUTE WK-TOOL-LIMIT-MS = WK-VIEW-TIMEOUT-S * 1000
+           IF WK-TOOL-WALL-MS < WK-TOOL-LIMIT-MS
+              MOVE WK-TOOL-WALL-MS TO WK-TOOL-LIMIT-MS
+           END-IF
+           EXIT.
+
+       WK-TOOL-CALL-EXEC.
+           MOVE WK-TC-ARGS-OFF(WK-TC-IDX) TO WK-POOL-OFF
+           MOVE WK-TC-ARGS-LEN(WK-TC-IDX) TO WK-POOL-LEN
+           MOVE 0 TO WK-TOOL-ARGLEN
+           IF WK-POOL-LEN > 4194304
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool arguments too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-POOL-LEN > 0
+              MOVE WK-TC-POOL(WK-POOL-OFF:WK-POOL-LEN)
+                TO WK-TOOL-ARGS(1:WK-POOL-LEN)
+              MOVE WK-POOL-LEN TO WK-TOOL-ARGLEN
+           END-IF
+           CALL "TOOL-EXEC" USING WK-TOOL-ARGS WK-TOOL-ARGLEN
+             WK-TOOL-LIMIT-MS WK-TOOL-RAN
+             WK-TOOL-ERR-PRESENT WK-TOOL-ERROR WK-TOOL-ERRORLEN
+             WK-TOOL-CONTENT WK-TOOL-CONTENTMAX
+             WK-TOOL-CONTENTLEN
+             WK-TOOL-USED-PRESENT WK-TOOL-USER-US
+             WK-TOOL-SYSTEM-US WK-TOOL-PEAK-RSS
+             WK-TOOL-RSS-PRESENT WK-TOOL-DURATION
+             WK-TOOL-OUT-PRESENT WK-TOOL-OUTPUT
+             WK-TOOL-OUTPUTLEN WK-TOOL-OMITTED
+             WK-TOOL-ENDKIND WK-TOOL-ENDVAL
+             WK-TOOL-FAILMSG WK-TOOL-FAILMSGLEN
+           PERFORM WK-INSTALL-SIGNALS
+           EXIT.
+
+       WK-APPEND-TOOL-RECEIPT.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "JOURNAL" TO WK-APPEND-CTX
+           MOVE 0 TO WK-PAYLOADLEN
+           MOVE '{"kind":"receipt","id":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-TOOL-IDLEN > 0
+              MOVE WK-TOOL-ID(1:WK-TOOL-IDLEN)
+                TO WK-PAYLOAD(WK-PAYLOADLEN + 1:WK-TOOL-IDLEN)
+              ADD WK-TOOL-IDLEN TO WK-PAYLOADLEN
+           END-IF
+           MOVE '","duration_ms":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-TOOL-DURATION TO WK-NUM-VAL
+           PERFORM WK-APPEND-NUM
+           MOVE ',"outcome":{"outcome":"tool","ran":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-TOOL-RAN = 1
+              MOVE 'true' TO WK-CHUNK
+           ELSE
+              MOVE 'false' TO WK-CHUNK
+           END-IF
+           PERFORM WK-APPEND-LIT
+           MOVE ',"error":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-TOOL-ERR-PRESENT = 1
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              CALL "JSON-ESCAPE" USING WK-TOOL-ERROR
+                WK-TOOL-ERRORLEN WK-ESC WK-ESCMAX WK-ESCLEN
+                WK-JERR
+              PERFORM WK-ESC-APPEND-CHECK
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           ELSE
+              MOVE 'null' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"content":"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           CALL "JSON-ESCAPE" USING WK-TOOL-CONTENT
+             WK-TOOL-CONTENTLEN WK-ESC WK-ESCMAX WK-ESCLEN
+             WK-JERR
+           PERFORM WK-ESC-APPEND-CHECK
+           MOVE '"' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-TOOL-USED-PRESENT = 1
+              MOVE ',"used":{' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              IF WK-TOOL-RSS-PRESENT = 1
+                 MOVE '"peak_rss_bytes":' TO WK-CHUNK
+                 PERFORM WK-APPEND-LIT
+                 MOVE WK-TOOL-PEAK-RSS TO WK-NUM-VAL
+                 PERFORM WK-APPEND-NUM
+                 MOVE ',' TO WK-CHUNK
+                 PERFORM WK-APPEND-LIT
+              END-IF
+              MOVE '"system_us":' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              MOVE WK-TOOL-SYSTEM-US TO WK-NUM-VAL
+              PERFORM WK-APPEND-NUM
+              MOVE ',"user_us":' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              MOVE WK-TOOL-USER-US TO WK-NUM-VAL
+              PERFORM WK-APPEND-NUM
+              MOVE '}' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE '}}' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-APPEND-RECORD
+           EXIT.
+
+       WK-ERROR-TRIM-LEN.
+           MOVE 0 TO WK-ERRORLEN
+           PERFORM VARYING WK-I FROM 4096 BY -1 UNTIL WK-I < 1
+              IF WK-ERROR(WK-I:1) NOT = SPACE
+                 MOVE WK-I TO WK-ERRORLEN
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
            EXIT.
 
        WK-PARSE-REPLY.
@@ -901,11 +2234,16 @@
            MOVE 8 TO WK-STATUS-NAMELEN
            MOVE 0 TO WK-HTTP-PRESENT WK-HTTP-VAL
            MOVE 0 TO WK-RESP-MODEL-PRESENT WK-RESP-MODELLEN
+           MOVE 0 TO WK-RESP-PROVIDER-PRESENT
+           MOVE 0 TO WK-RESP-PROVIDERLEN
            MOVE 0 TO WK-PROMPT-PRESENT WK-PROMPT-VAL
            MOVE 0 TO WK-COMPLETION-PRESENT WK-COMPLETION-VAL
            MOVE 0 TO WK-TEXTLEN
            MOVE "[]" TO WK-TOOLCALLS(1:2)
            MOVE 2 TO WK-TOOLCALLS-LEN
+           MOVE 0 TO WK-TOOLCALLS-BAD
+           MOVE SPACES TO WK-TOOLCALLS-ERR
+           MOVE 0 TO WK-TC-COUNT WK-TC-POOL-USED
            MOVE 0 TO WK-ERROR-PRESENT WK-ERRORLEN
            MOVE 0 TO WK-AGAIN-PRESENT WK-AGAIN-VAL
            PERFORM WK-BILL-DEFAULT
@@ -991,6 +2329,26 @@
                  END-IF
               END-IF
            END-IF
+      * Response provider.
+           MOVE "response_provider" TO WK-KEY
+           MOVE 17 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              IF WK-TYPE = 3
+                 MOVE SPACES TO WK-JERR
+                 MOVE 0 TO WK-RESP-PROVIDERLEN
+                 CALL "JSON-GET-STRING" USING WK-CHILD
+                   WK-RESP-PROVIDER WK-RESP-PROVIDERMAX
+                   WK-RESP-PROVIDERLEN WK-JERR
+                 IF FUNCTION TRIM(WK-JERR) NOT = SPACES
+                    MOVE 0 TO WK-RESP-PROVIDERLEN
+                 END-IF
+                 IF WK-RESP-PROVIDERLEN > 0
+                    MOVE 1 TO WK-RESP-PROVIDER-PRESENT
+                 END-IF
+              END-IF
+           END-IF
       * Text.
            MOVE "text" TO WK-KEY
            MOVE 4 TO WK-KEYLEN
@@ -1019,8 +2377,15 @@
                    WK-TOOLCALLSMAX WK-TOOLCALLS-LEN WK-JERR
                  IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
                     WK-TOOLCALLS-LEN < 1
-                    MOVE "[]" TO WK-TOOLCALLS(1:2)
-                    MOVE 2 TO WK-TOOLCALLS-LEN
+                    MOVE 1 TO WK-TOOLCALLS-BAD
+                    MOVE "invalid tool_calls: expected array"
+                      TO WK-TOOLCALLS-ERR
+                 END-IF
+              ELSE
+                 IF WK-TYPE NOT = 7
+                    MOVE 1 TO WK-TOOLCALLS-BAD
+                    MOVE "invalid tool_calls: expected array"
+                      TO WK-TOOLCALLS-ERR
                  END-IF
               END-IF
            END-IF
@@ -1094,6 +2459,344 @@
                  PERFORM WK-PARSE-BILLING
               END-IF
            END-IF
+      * Validate and decode tool calls into the bounded table.
+           IF WK-TOOLCALLS-BAD = 0
+              PERFORM WK-EXTRACT-TOOLCALLS
+              IF WK-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           IF WK-TOOLCALLS-BAD = 1
+              MOVE "failed" TO WK-STATUS-NAME
+              MOVE 6 TO WK-STATUS-NAMELEN
+              MOVE 1 TO WK-ERROR-PRESENT
+              MOVE SPACES TO WK-ERROR
+              MOVE WK-TOOLCALLS-ERR TO WK-ERROR
+              PERFORM WK-ERROR-TRIM-LEN
+              MOVE "[]" TO WK-TOOLCALLS(1:2)
+              MOVE 2 TO WK-TOOLCALLS-LEN
+              MOVE 0 TO WK-TC-COUNT
+           END-IF
+           IF WK-STATUS-NAMELEN = 9 AND
+              WK-STATUS-NAME(1:9) = "completed" AND
+              WK-WITH-TOOLS = 0 AND WK-TC-COUNT > 0 AND
+              WK-ERROR-PRESENT = 0
+              MOVE "failed" TO WK-STATUS-NAME
+              MOVE 6 TO WK-STATUS-NAMELEN
+              MOVE 1 TO WK-ERROR-PRESENT
+              MOVE SPACES TO WK-ERROR
+              MOVE 1 TO WK-STRPTR
+              STRING "the model requested a tool that is not "
+                "available" DELIMITED BY SIZE
+                INTO WK-ERROR WITH POINTER WK-STRPTR
+              END-STRING
+              COMPUTE WK-ERRORLEN = WK-STRPTR - 1
+           END-IF
+           EXIT.
+
+       WK-EXTRACT-TOOLCALLS.
+           MOVE 0 TO WK-TC-COUNT WK-TC-POOL-USED
+           MOVE SPACES TO WK-JERR
+           CALL "JSON-PARSE" USING WK-TOOLCALLS WK-TOOLCALLS-LEN
+             WK-JSON-ROOT WK-JERR WK-JERRPOS
+           IF WK-JSON-ROOT = 0
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls: expected array"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-JSON-ROOT WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 2
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls: expected array"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-ARRAY-COUNT" USING WK-JSON-ROOT WK-JSON-CNT
+           IF WK-JSON-CNT > WK-TC-MAX
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call count too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM VARYING WK-TC-IDX FROM 1 BY 1
+              UNTIL WK-TC-IDX > WK-JSON-CNT OR
+                    WK-TOOLCALLS-BAD = 1 OR WK-FAIL = 1
+              CALL "JSON-ARRAY-AT" USING WK-JSON-ROOT
+                WK-TC-IDX WK-JSON-ITEM
+              IF WK-JSON-ITEM = 0
+                 MOVE 1 TO WK-TOOLCALLS-BAD
+                 MOVE "invalid tool_calls entry: expected object"
+                   TO WK-TOOLCALLS-ERR
+              ELSE
+                 PERFORM WK-EXTRACT-ONE-CALL
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       WK-EXTRACT-ONE-CALL.
+           MOVE WK-JSON-ITEM TO WK-JSON-NODE
+           CALL "JSON-TYPE" USING WK-JSON-NODE WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 1
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: expected object"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+      * id
+           MOVE "id" TO WK-KEY
+           MOVE 2 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-CHILD
+           IF WK-CHILD = 0
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing non-empty id"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 3
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing non-empty id"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           MOVE 0 TO WK-STRLEN
+           CALL "JSON-GET-STRING" USING WK-CHILD WK-STR
+             WK-STRMAX WK-STRLEN WK-JERR
+           IF WK-JERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call field too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CHECK-STR-BLANK
+           IF WK-BLANK-FLAG = 1
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing non-empty id"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CHECK-DUP-ID
+           IF WK-DUP-FLAG = 1
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls: id is used twice"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-TC-POOL-ADD
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-POOL-OFF TO WK-TC-ID-OFF(WK-TC-IDX)
+           MOVE WK-POOL-LEN TO WK-TC-ID-LEN(WK-TC-IDX)
+      * type
+           MOVE "type" TO WK-KEY
+           MOVE 4 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-CHILD
+           IF WK-CHILD = 0
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing type"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 3
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing type"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           MOVE 0 TO WK-STRLEN
+           CALL "JSON-GET-STRING" USING WK-CHILD WK-STR
+             WK-STRMAX WK-STRLEN WK-JERR
+           IF WK-JERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call field too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN NOT = 8
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "unsupported tool_call type: only function"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STR(1:8) NOT = "function"
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "unsupported tool_call type: only function"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-TC-POOL-ADD
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-POOL-OFF TO WK-TC-TYPE-OFF(WK-TC-IDX)
+           MOVE WK-POOL-LEN TO WK-TC-TYPE-LEN(WK-TC-IDX)
+      * function object
+           MOVE "function" TO WK-KEY
+           MOVE 8 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-CHILD
+           IF WK-CHILD = 0
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing function"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 1
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing function"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-CHILD TO WK-JSON-FUNC
+      * function.name
+           MOVE "name" TO WK-KEY
+           MOVE 4 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-FUNC WK-KEY WK-KEYLEN
+             WK-CHILD
+           IF WK-CHILD = 0
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing name"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 3
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing name"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           MOVE 0 TO WK-STRLEN
+           CALL "JSON-GET-STRING" USING WK-CHILD WK-STR
+             WK-STRMAX WK-STRLEN WK-JERR
+           IF WK-JERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call field too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CHECK-STR-BLANK
+           IF WK-BLANK-FLAG = 1
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls entry: missing name"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-TC-POOL-ADD
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-POOL-OFF TO WK-TC-NAME-OFF(WK-TC-IDX)
+           MOVE WK-POOL-LEN TO WK-TC-NAME-LEN(WK-TC-IDX)
+      * function.arguments
+           MOVE "arguments" TO WK-KEY
+           MOVE 9 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-FUNC WK-KEY WK-KEYLEN
+             WK-CHILD
+           IF WK-CHILD = 0
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls: missing arguments"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 3
+              MOVE 1 TO WK-TOOLCALLS-BAD
+              MOVE "invalid tool_calls: missing arguments"
+                TO WK-TOOLCALLS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           MOVE 0 TO WK-STRLEN
+           CALL "JSON-GET-STRING" USING WK-CHILD WK-STR
+             WK-STRMAX WK-STRLEN WK-JERR
+           IF WK-JERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call field too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-TC-POOL-ADD
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-POOL-OFF TO WK-TC-ARGS-OFF(WK-TC-IDX)
+           MOVE WK-POOL-LEN TO WK-TC-ARGS-LEN(WK-TC-IDX)
+           MOVE WK-TC-IDX TO WK-TC-COUNT
+           EXIT.
+
+       WK-CHECK-STR-BLANK.
+           MOVE 1 TO WK-BLANK-FLAG
+           IF WK-STRLEN = 0
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM VARYING WK-JI FROM 1 BY 1
+              UNTIL WK-JI > WK-STRLEN OR WK-BLANK-FLAG = 0
+              MOVE WK-STR(WK-JI:1) TO WK-JC
+              EVALUATE WK-JC
+                 WHEN SPACE
+                    CONTINUE
+                 WHEN X"09"
+                    CONTINUE
+                 WHEN X"0A"
+                    CONTINUE
+                 WHEN X"0D"
+                    CONTINUE
+                 WHEN X"0B"
+                    CONTINUE
+                 WHEN X"0C"
+                    CONTINUE
+                 WHEN OTHER
+                    MOVE 0 TO WK-BLANK-FLAG
+              END-EVALUATE
+           END-PERFORM
+           EXIT.
+
+       WK-CHECK-DUP-ID.
+           MOVE 0 TO WK-DUP-FLAG
+           PERFORM VARYING WK-DUP-IDX FROM 1 BY 1
+              UNTIL WK-DUP-IDX >= WK-TC-IDX OR WK-DUP-FLAG = 1
+              IF WK-TC-ID-LEN(WK-DUP-IDX) = WK-STRLEN
+                 MOVE WK-TC-ID-OFF(WK-DUP-IDX) TO WK-POOL-OFF
+                 SUBTRACT 1 FROM WK-POOL-OFF
+                 MOVE 1 TO WK-DUP-FLAG
+                 PERFORM VARYING WK-JI FROM 1 BY 1
+                    UNTIL WK-JI > WK-STRLEN OR WK-DUP-FLAG = 0
+                    IF WK-TC-POOL(WK-POOL-OFF + WK-JI:1)
+                       NOT = WK-STR(WK-JI:1)
+                       MOVE 0 TO WK-DUP-FLAG
+                    END-IF
+                 END-PERFORM
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       WK-TC-POOL-ADD.
+           MOVE 0 TO WK-POOL-OFF WK-POOL-LEN
+           IF WK-STRLEN = 0
+              MOVE 1 TO WK-POOL-OFF
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-TC-POOL-USED + WK-STRLEN > WK-TC-POOLMAX
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: tool call data too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           COMPUTE WK-POOL-OFF = WK-TC-POOL-USED + 1
+           MOVE WK-STRLEN TO WK-POOL-LEN
+           MOVE WK-STR(1:WK-STRLEN)
+             TO WK-TC-POOL(WK-POOL-OFF:WK-STRLEN)
+           ADD WK-STRLEN TO WK-TC-POOL-USED
            EXIT.
 
        WK-REPLY-FAIL.
@@ -1301,13 +3004,14 @@
            EXIT.
 
        WK-BUILD-RECEIPT.
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            MOVE 0 TO WK-PAYLOADLEN
            MOVE '{"kind":"receipt","id":"' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           IF WK-MIDLEN > 0
-              MOVE WK-MID(1:WK-MIDLEN)
-                TO WK-PAYLOAD(WK-PAYLOADLEN + 1:WK-MIDLEN)
-              ADD WK-MIDLEN TO WK-PAYLOADLEN
+           IF WK-MODEL-IDLEN > 0
+              MOVE WK-MODEL-ID(1:WK-MODEL-IDLEN)
+                TO WK-PAYLOAD(WK-PAYLOADLEN + 1:WK-MODEL-IDLEN)
+              ADD WK-MODEL-IDLEN TO WK-PAYLOADLEN
            END-IF
            MOVE '","duration_ms":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
@@ -1330,9 +3034,22 @@
               MOVE 'null' TO WK-CHUNK
               PERFORM WK-APPEND-LIT
            END-IF
-           MOVE ',"response_provider":null,' TO WK-CHUNK
+           MOVE ',"response_provider":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           MOVE '"response_model":' TO WK-CHUNK
+           IF WK-RESP-PROVIDER-PRESENT = 1
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+              CALL "JSON-ESCAPE" USING WK-RESP-PROVIDER
+                WK-RESP-PROVIDERLEN WK-ESC WK-ESCMAX WK-ESCLEN
+                WK-JERR
+              PERFORM WK-ESC-APPEND-CHECK
+              MOVE '"' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           ELSE
+              MOVE 'null' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"response_model":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            IF WK-RESP-MODEL-PRESENT = 1
               MOVE '"' TO WK-CHUNK
@@ -1457,6 +3174,7 @@
            IF WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
+           MOVE "JOURNAL" TO WK-APPEND-CTX
            MOVE SPACES TO WK-SHA WK-ERRBUF
            CALL "JOURNAL-APPEND" USING WK-THREAD-DIR
              WK-THREAD-DIRLEN WK-PAYLOAD WK-PAYLOADLEN
@@ -1491,7 +3209,12 @@
            PERFORM WK-FMT-NUM
            IF WK-PAYLOADLEN + WK-NUMLEN > 4194304
               MOVE 1 TO WK-FAIL
-              MOVE "journal record too large" TO WK-ERRMSG
+              IF WK-APPEND-CTX = "PROFILE"
+                 MOVE "resource_limit: provider profile too large"
+                   TO WK-ERRMSG
+              ELSE
+                 MOVE "journal record too large" TO WK-ERRMSG
+              END-IF
               EXIT PARAGRAPH
            END-IF
            IF WK-NUMLEN > 0
@@ -1515,7 +3238,12 @@
            END-PERFORM
            IF WK-PAYLOADLEN + WK-CHUNKLEN > 4194304
               MOVE 1 TO WK-FAIL
-              MOVE "journal record too large" TO WK-ERRMSG
+              IF WK-APPEND-CTX = "PROFILE"
+                 MOVE "resource_limit: provider profile too large"
+                   TO WK-ERRMSG
+              ELSE
+                 MOVE "journal record too large" TO WK-ERRMSG
+              END-IF
               EXIT PARAGRAPH
            END-IF
            IF WK-CHUNKLEN > 0
@@ -1531,7 +3259,12 @@
            END-IF
            IF WK-PAYLOADLEN + WK-ESCLEN > 4194304
               MOVE 1 TO WK-FAIL
-              MOVE "journal record too large" TO WK-ERRMSG
+              IF WK-APPEND-CTX = "PROFILE"
+                 MOVE "resource_limit: provider profile too large"
+                   TO WK-ERRMSG
+              ELSE
+                 MOVE "journal record too large" TO WK-ERRMSG
+              END-IF
               EXIT PARAGRAPH
            END-IF
            IF WK-ESCLEN > 0
