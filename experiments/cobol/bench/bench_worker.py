@@ -330,6 +330,35 @@ def main():
                         ]
                         answers = [receipts[-1]["text"]]
                         states = [info["ending"]["state"]]
+                        if r["rc"] != 0 or r["stdout"].strip() != '{"ok":true}':
+                            raise RuntimeError(
+                                f"{label}: worker failed rc={r['rc']} "
+                                f"stdout={r['stdout'][:200]!r} "
+                                f"stderr={r['stderr'][:200]!r}"
+                            )
+                    if r["rc"] != 0:
+                        raise RuntimeError(f"{label}: command failed rc={r['rc']}")
+                    single = spec["tasks"] == ["single-direct"]
+                    expected_requests = len(spec["tasks"]) if single else 2 * len(spec["tasks"])
+                    if spec["lead"]:
+                        expected_costs = ["$0.000002"] * len(spec["tasks"])
+                    else:
+                        expected_costs = (
+                            ["$0.000001"] if single else ["$0.000001", "$0.000001"]
+                        )
+                    expected_answers = [f"done-{t}" for t in spec["tasks"]]
+                    if (
+                        requests != expected_requests
+                        or states != ["finished"] * len(spec["tasks"])
+                        or answers != expected_answers
+                        or costs != expected_costs
+                    ):
+                        raise RuntimeError(
+                            f"{label}: unexpected result requests={requests} "
+                            f"states={states} answers={answers} costs={costs} "
+                            f"expected requests={expected_requests} "
+                            f"costs={expected_costs} answers={expected_answers}"
+                        )
                     tool_used = []
                     for task in spec["tasks"]:
                         journal = subprocess.run(

@@ -100,7 +100,7 @@ Additional verified fixes:
   tokens and `not_sent` on connect/write failure; cancellation-aware HTTP
   transport; explicit request bounds; 21 provider tests passed.
 - `d7c9c67` — worker holds run-level writer lock, revalidates continuation
-  role/route/terms, uses globally unique pid/thread request IDs, caps provider
+  role/route/terms, uses collision-resistant pid/thread request IDs, caps provider
   timeout and checks wall time after receipts, parses new provider fields,
   reports oversized stdin, and orchestrator enforces `SUB-02` (writable
   subagent must be alone); acceptance tests updated to 30 tests.
@@ -128,6 +128,54 @@ Final verified state after `d7c9c67`:
   retry, no context shortening, no `SUB-09` lead-death watcher, no lead
   journal-terms intersection, only the `exec` tool, no MCP/custom/web/search,
   no full role settings/offers/route loading, and no terminal/CLI parity.
+
+### Second independent Mistral 5 Flash re-review of `8e3fffe`
+
+The re-review confirmed prior findings #3, #5, #9, #11, #12 resolved; #4 and
+#10 resolved for the demonstrated cases; and reported remaining defects:
+
+| # | Finding | Reproduction / evidence | Disposition |
+| --- | --- | --- | --- |
+| 1 (high) | `SUB-02` bypass via continuation: writable thread continued with `changes:false` re-enabled writes and could run concurrently. | Reviewer ran continuation plus another worker; `escaped.txt` created. | Fixed in `c74dd17`: continuation requires `job.changes` matches recorded write access (`subagent "<name>" is writable/read-only; use a new subagent name to change write access`); tests cover rejection and concurrent bypass closure. |
+| 2 (high) | Streaming wall limit: `sp_http_read` reset deadline per read; slow-drip response kept 1 s worker alive 3.135 s; DNS outside deadline. | Reproduced with dribbling loopback server. | Fixed in `8012095`: one absolute per-connection deadline reused by all writes/reads; regression test covers slow-drip. Synchronous DNS remains a documented residual limitation. |
+| 3 (high) | Provider still accepted truncated/malformed responses: short Content-Length body accepted; SSE later `stop` overwrote earlier `length`; non-string `finish_reason` ignored. | Reproduced with loopback mocks. | Fixed in `8012095`: short Content-Length fails `the response ended prematurely`; SSE preserves earliest bad finish reason; non-string finish reason rejected; tests added. |
+| 4 (high) | Billing malformed/negative cost on local route fell through to `verified_zero`; zero-cost validation omitted cached consistency/free-cache. | `-0.01` local and `prompt=0,cached=5` metered reproduced. | Fixed in `8012095`: invalid cost always unknown with malformed reason; cached>prompt rejected; free-cache-hit verified; tests added. |
+| 5 (medium) | Continuation route revalidation omitted `stream` settings. | Changing stream false->true continuation accepted. | Fixed in `c74dd17`: Terms route records Rust-compatible `settings` (`{}` or `{"stream":true}`) and continuation rejects mismatches before Say; SSE mock tests added. |
+| 6 (medium) | `only_as` alias rejected; `only_from` comparison case-sensitive. | Valid alias/case reproduced. | Fixed in `8012095`: `only_as` is expected model; OpenRouter date suffix accepted when allowed; `only_from` case-insensitive; tests added. |
+| 7 (low) | "Globally unique" request IDs overstated (8 hex thread chars, pid/time reuse). | Code review. | Fixed in `c74dd17`: full 32-char thread hash + pid + wall time + count; wording changed to collision-resistant, not mathematical global uniqueness. |
+| 8 (low) | Benchmark samples not asserted; parity CTX row contradicted history row; limitations said finish_reason required though absent accepted. | Code/doc review. | Benchmark now validates rc/requests/states/answers/costs; docs corrected. |
+
+Failed approach recorded: per-read socket timeout was mistaken for a
+per-request deadline; the fix stores an absolute deadline at connect time and
+checks it on every read/write. A second failed approach was relying on
+orchestrator-only `SUB-02` validation while worker continuation re-enabled
+recorded writes; both layers now enforce write-access consistency.
+
+Final verified state after `8012095` and `c74dd17`:
+
+- **172 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 55.610 s), including 34 acceptance tests and 24 provider
+  tests.
+- Production source: 32,439 COBOL lines + 1,696 C lines = 34,135 lines
+  (C shims 5.0%).
+- Tests/harness: 1,539 COBOL probe lines, 10,202 Python test lines, 991
+  benchmark lines, 1,260 Rust differential harness lines; total 13,992 lines.
+- Worker benchmark (deterministic loopback mock, 5 repetitions, median,
+  process-only RSS, assertions on rc/requests/states/answers/costs): direct
+  one-request worker 0.048 s / 172.6 MiB; direct two-request tool loop 0.087 s
+  / 172.9 MiB; lead + one worker 0.092 s / 172.8 MiB; lead + two read-only
+  workers (four requests) 0.110 s / 172.9 MiB. Mock cost `$0.000001` per
+  request; real paid model cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T10:17:54Z:
+  initial COBOL session $2.173135 + native worker/role session tree $0.438728 +
+  multi-turn session tree $2.188989 = **$4.800852**. These are local
+  OpenCode-recorded model API charges, not runtime cost of the COBOL program.
+- Residual limitations are explicit in [limitations.md](limitations.md) and
+  [parity-matrix.md](parity-matrix.md), including synchronous DNS outside the
+  HTTP deadline, synthetic job API/shared budgets, bounded diagnostic
+  captures, no `answer_now`, busy retry, context shortening, `SUB-09`,
+  lead-terms intersection, only `exec`, no MCP/custom/web/search, no full role
+  settings/offers/route loading, and no terminal/CLI parity.
 
 Failed approaches / lessons recorded during this milestone:
 

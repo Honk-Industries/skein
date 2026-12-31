@@ -47,8 +47,9 @@ job's own limits.
   It does not validate record semantics before writing; callers must provide
   valid records. The worker holds a run-level `writer.lock` for its whole turn
   (journal appends in the same process use the `-2` sentinel and skip
-  re-locking), preventing concurrent worker interleaving. It does not implement
-  recovery, fork, export, anchors, or v1 migration.
+  re-locking), preventing concurrent worker interleaving. Continuation write
+  access must match the recorded thread (`SUB-02` bypass closed). It does not
+  implement recovery, fork, export, anchors, or v1 migration.
 - `src/result.cob` does not populate `sources` for web answers. `searched`
   formatting implements the common query/error shape but not all Unicode
   whitespace and control-character handling of `page::plain`/Rust debug
@@ -77,9 +78,14 @@ job's own limits.
   path. Its job JSON extends the Rust `SubagentJob` shape with an object
   `route` plus optional `folder`, `system`, `timeout_ms` and `config_dir`
   fields for direct mock routing. On continuation it revalidates recorded
-  role/route/terms and keeps the thread's access/system/folder; request IDs
-  include pid/thread context; provider timeouts are capped by remaining turn
-  time and cancellation is checked in the transport.
+  role/route (including `stream` settings)/write access/terms and keeps the
+  thread's access/system/folder; request IDs are collision-resistant using
+  pid, wall time, record count, and the full thread hash (not a mathematical
+  global uniqueness guarantee); provider timeouts are capped by remaining turn
+  time and cancellation is checked in the transport. Continuation of a thread
+  whose recorded route has other settings not modeled by the job schema
+  (`prompt_cache`, `max_tokens`, `request`, etc.) is rejected as a route
+  mismatch rather than matched.
 - The synthetic orchestrator job API does not run production `Lead::prepare`:
   request/time limits are per worker job rather than divided from a shared
   batch pool, and jobs with one request or one second are unit cases even
@@ -109,15 +115,22 @@ job's own limits.
   `busy` reply with `again_in` parsed from `Retry-After`, leaving retry
   decisions to a caller.
 - Streaming tool call deltas are not accumulated; non-streaming tool calls are
-  passed through as JSON. Responses require a matching named model, choices/
-  message, SSE `[DONE]`, nonempty answer, and `stop`/`tool_calls`
-  finish_reason. Cancellation-aware waits poll every 50 ms.
+  passed through as JSON. Responses require complete Content-Length/SSE
+  framing, matching named model (or `only_as`, with OpenRouter `-YYYYMMDD`
+  suffixes when no alias), case-insensitive `only_from`, choices/message, SSE
+  `[DONE]`, and nonempty answer; when a finish reason is present it must be
+  `stop` or `tool_calls` (an absent reason is accepted, matching Rust), and an
+  earlier failure reason is not overwritten by a later chunk.
+  Cancellation-aware waits poll every 50 ms and all reads/writes share one
+  absolute per-connection deadline; synchronous DNS resolution remains outside
+  the request deadline.
 - Cost parsing handles plain decimal numbers and decimal strings without
   scientific notation; sub-pico nonzero precision, overflow, malformed, and
-  negative costs are rejected as unknown rather than treated as zero. Zero
-  costs are classified as verified-zero/unknown according to billing mode and
-  token counts, with reasons emitted. Cached and reasoning token counts are
-  emitted and recorded.
+  negative costs are classified unknown with a malformed-cost reason even on
+  local routes rather than treated as verified zero. Zero costs are classified
+  as verified-zero/unknown according to billing mode, token counts, and cached
+  token consistency (including free-cache-hit), with reasons emitted. Cached
+  and reasoning token counts are emitted and recorded.
 - Connection/write failures before a response are recorded as `not_sent` with
   verified-zero billing (`reason: not_sent`) and excluded from request counts.
 - The HTTP reader reads until EOF rather than stopping at Content-Length or

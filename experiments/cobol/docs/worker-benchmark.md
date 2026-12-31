@@ -17,10 +17,10 @@ records the median.
 
 | Scenario | Requests | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: |
-| `worker_direct_single_request` | 1 | 0.044 | 172.6 | `$0.000001` |
-| `worker_direct_multi_turn` | 2 | 0.077 | 172.8 | `$0.000001` per request |
-| `lead_one_worker_multi_turn` | 2 | 0.087 | 172.8 | `$0.000002` |
-| `lead_two_workers_multi_turn` | 4 | 0.103 | 172.8 | `$0.000002` per worker (`$0.000004` total) |
+| `worker_direct_single_request` | 1 | 0.048 | 172.6 | `$0.000001` |
+| `worker_direct_multi_turn` | 2 | 0.087 | 172.9 | `$0.000001` per request |
+| `lead_one_worker_multi_turn` | 2 | 0.092 | 172.8 | `$0.000002` |
+| `lead_two_workers_multi_turn` | 4 | 0.110 | 172.9 | `$0.000002` per worker (`$0.000004` total) |
 
 Raw repeated samples, including tool resource usage and output file lists, are
 in `bench/results/worker_bench.json`.
@@ -33,9 +33,11 @@ in `bench/results/worker_bench.json`.
   fixed-size GnuCOBOL tables. This is the largest resource cost of the
   experiment and is expected for the current design.
 - Adding the second model request and one sandboxed tool call to a direct
-  worker costs about 33 ms over the one-request baseline (0.044 s to 0.077 s);
-  a COBOL lead adds about 10 ms for orchestration. Two read-only workers
+  worker costs about 39 ms over the one-request baseline (0.048 s to 0.087 s);
+  a COBOL lead adds about 5 ms for orchestration. Two read-only workers
   complete in roughly the time of one.
+- The script asserts each sample's exit code, expected request count, states,
+  answers, and mock costs before including it in the medians.
 - Tool resource usage is recorded from the sandbox (`used` with `user_us`,
   `system_us`, and `peak_rss_bytes` on normal exit) and is visible through the
   production Rust journal reader.
