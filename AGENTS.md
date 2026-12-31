@@ -68,17 +68,19 @@ document.
    worktrees keep concurrent sessions from editing the same uncommitted files.
 2. Keep changes focused. Preserve unrelated work. Do not edit or commit another
    session's uncommitted changes without the owner's approval.
-3. Run the [checks](#verification) for each affected area. Commit the work to
-   the branch of the task, and then run the checks that require the committed
-   result.
+3. Run the checks that do not require the committed result for each affected
+   area. Commit the work to the branch of the task, and run the checks that
+   require the committed result. If a committed-result check fails, correct the
+   work and amend the unpublished task commit before you continue.
 4. Fetch and merge `origin/main`, whether or not the change requires review. If
    the merge changes the inputs of a check, repeat that check on the combined
-   result. Correct a failure and commit the correction before you continue.
+   result. If a committed-result check fails, correct the failure and amend the
+   unpublished merge commit before you continue.
 5. Obtain an [independent review](#independent-review) if the change requires
-   one. After the review, do not rebase, because the reviewed commits must stay
-   unchanged. Commit corrections to the task branch. A substantive correction
-   requires independent re-review; a purely mechanical correction needs
-   verification but not another model review. If `origin/main` changes before
+   one. The review gates the push, not the task-branch commit. After the review,
+   do not rebase, because the reviewed commits must stay unchanged. Commit
+   corrections to the task branch. Follow the rules for corrections under
+   [Independent review](#independent-review). If `origin/main` changes before
    the push, repeat step 4. Repeat affected checks and reviews when the change
    invalidates their results.
 6. After verification and any required review, push your work to `main` without
@@ -106,8 +108,9 @@ Lack of a response is not a result. A stated result completes the review; it is
 not an approval.
 
 Resolve material findings. The author rechecks fixes. A substantive correction
-requires independent re-review; a purely mechanical correction needs
-verification but not another model review. Report remaining limitations.
+requires independent re-review. A purely mechanical correction needs
+verification but no independent re-review, whether the reviewer was a human or a
+model. Report remaining limitations.
 
 ## Engineering
 
@@ -154,10 +157,11 @@ the reason.
 
 ## Repository
 
-Keep the kinds of files listed here in these places. Other files, including root
-manifests, follow established Cargo and Unix conventions. Git worktrees follow
-the [Workflow](#workflow). Pay particular attention to the following security
-boundaries and ownership areas.
+Keep the kinds of files listed here in these places. The list does not exclude
+files that belong beside them, such as unit tests beside the code they test.
+Other files, including root manifests, follow established Cargo and Unix
+conventions. Git worktrees follow the [Workflow](#workflow). Pay particular
+attention to the following security boundaries and ownership areas.
 
 - `src/` contains the engine and CLI. Check `role.rs` for authority, `sandbox/`
   for confinement, `provider/` and `credential.rs` for credentials, `mcp.rs` and
@@ -330,7 +334,7 @@ python3 scripts/check_language.py
 | `scripts/publish.sh` | Order of the publication steps. | `0` pass, non-zero on failure |
 | `scripts/test_archive.py` | Tests archive installation, active-work upgrade, reinstallation, removal, symlink preservation, and user-data preservation in isolation. | `0` pass, `1` failure |
 | `scripts/test_terminal.py` | Real-PTY and cross-binary integration tests (`unittest`) covering `skein.1` manual examples, TTY raw-mode/signal restoration, scrollback anchoring and resize reflow, live engine+app workflows, detached worker and upgrade survival, and interactive CLI prompts + zsh completions. Requires `tmux`. | `0` pass, `1` failure |
-| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Advisory; not part of `check.sh`. Required as the baseline when optimizing the behavior it covers. | `0` when it completes, nonzero if it cannot run |
+| `scripts/measure.sh` | Measures real `skein` and `skein-app` idle CPU/wakeups, memory footprint, typing overhead, and CLI startup latency using standard system utilities (`tmux`, `pgrep`, `top`, `/usr/bin/time`). Not part of `check.sh`. Required as the baseline when optimizing the behavior it covers. | `0` when it completes, nonzero if it cannot run |
 | `scripts/check_language.py [REVISION \| --all]` | Lists comments and test names worth rereading. Advisory; never fails verification. | `0` when it completes, nonzero if it cannot run |
 
 Verification uses standard tools (`cargo`, `python3 -m unittest`, `mandoc`,
@@ -538,8 +542,10 @@ Human-readable display text and the separate document version fields in
 1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
    `Cargo.lock`. All three packages inherit `[workspace.package].version`. The
    tag is `vX.Y.Z`.
-2. On clean `main` on Apple silicon macOS, record `git rev-parse HEAD`. Run
-   `sh scripts/publish.sh --dry-run`. The script runs `sh scripts/check.sh`
+2. On Apple silicon macOS, in a clean checkout whose local `main` branch points
+   to the committed result, record `git rev-parse HEAD`. For a task branch, use
+   a temporary clone with its local `main` at the committed task-branch HEAD.
+   Run `sh scripts/publish.sh --dry-run`. The script runs `sh scripts/check.sh`
    (which includes `mandoc -T lint skein.1`) in a fresh local clone of that
    commit, compares two builds (`scripts/release.py --twice`), and tests
    installation, upgrade during active work, and removal in isolation

@@ -49,10 +49,12 @@ preferences. Goals describe potential future work.
 - **Subagent**. A thread that performs a task assigned by its lead.
 - **Fork**. An independent thread created from part or all of another
   thread's history.
-- **Worker**. The process in which the engine runs for a thread. It may execute
-  multiple turns during its lifetime.
-- **Private material**. File contents, command output, piped input, images,
-  and responses derived from these sources.
+- **Worker**. The process that runs the engine for a thread and may execute
+  multiple turns during its lifetime. The worker and the engine are the same
+  process. A stop request ends this process at a step boundary; queued messages
+  remain for later work.
+- **Private material**. This includes file contents, command output, piped
+  input, images, and responses derived from these sources.
 
 ## Guarantees
 
