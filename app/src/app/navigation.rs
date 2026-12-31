@@ -756,9 +756,13 @@ impl App {
                     here_only: self.desk_here_only,
                 },
             ),
-            Destination::Subagents(who) => {
-                view::subagents(&self.m, lookup_agent(who)?, width, self.term.h)
-            }
+            Destination::Subagents(who) => view::subagents(
+                &self.m,
+                lookup_agent(who)?,
+                width,
+                self.term.h,
+                self.goose.here,
+            ),
             Destination::Question(who) => view::question(lookup_agent(who)?, width),
             Destination::All(who) => view::all(&self.m, lookup_agent(who)?, width),
             Destination::Detail(who, detail_index) => {
@@ -1103,7 +1107,14 @@ impl App {
         self.go(Destination::Talk(who.clone()));
         if let Some(code) = saved_page_code.as_deref() {
             if let Some(dest) = decode_thread_page(&who, code) {
-                if !matches!(dest, Destination::Talk(_)) {
+                // Positions that an earlier version saved may refer to a different entry.
+                let is_valid = self.m.get(&who).is_some_and(|agent| match dest {
+                    Destination::Talk(_) => false,
+                    Destination::Turn(_, turn) => agent.turns().contains(&turn),
+                    Destination::Detail(_, idx) => view::DetailIndex::of(agent).no(idx).is_some(),
+                    _ => true,
+                });
+                if is_valid {
                     self.go(dest);
                 }
             }

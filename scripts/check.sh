@@ -17,6 +17,10 @@ cd "$root"
 # Always build into this working tree, whatever CARGO_TARGET_DIR the environment names.
 export CARGO_TARGET_DIR="$root/target"
 
+command -v python3 >/dev/null 2>&1 || {
+	printf 'check.sh: python3 is required for the development tools\n' >&2
+	exit 1
+}
 command -v mandoc >/dev/null 2>&1 || {
 	printf 'check.sh: mandoc is required to lint skein.1\n' >&2
 	exit 1
@@ -58,8 +62,7 @@ done
 
 cargo test --offline --locked --workspace --no-fail-fast
 
-# 3. Python unit tests: sign-in, dependency policy, and release safety.
-python3 -B -W ignore -m unittest chatgpt-login/test_login.py
+# 3. Python unit tests: dependency policy and release safety.
 python3 -B -W ignore -m unittest scripts/test_deps.py
 python3 -B -W ignore -m unittest scripts/test_release.py
 

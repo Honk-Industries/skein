@@ -29,7 +29,7 @@ CRATES_IO_REGISTRY = "registry+https://github.com/rust-lang/crates.io-index"
 # Explicit direct-dependency allowlists per workspace member. Adding a
 # dependency requires owner approval (AGENTS.md) and an update here.
 ALLOWED_DIRECT_DEPS: dict[str, frozenset[str]] = {
-    "skein": frozenset({"html5gum", "libc", "serde", "serde_json", "sha2", "ureq"}),
+    "skein": frozenset({"html5gum", "libc", "ring", "serde", "serde_json", "sha2", "ureq"}),
     "skein-app": frozenset({"libc", "serde_json", "unicode-segmentation", "unicode-width"}),
     "skein-shared": frozenset(),
 }

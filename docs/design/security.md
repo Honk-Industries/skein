@@ -62,7 +62,7 @@ The incorrect statement had survived several reviews because it was plausible an
 
 API keys are read from private files, not from the environment. No command can read those files. If a provider's response contains an API key, Skein discards the response. Reviews tried eight encodings of a key, including escaped characters, nested JSON, and a key split across chunks. Skein did not store the key in any of these cases.
 
-`skein-login` is a separate program. For Claude, Skein never handles the token: `skein login claude` starts Claude Code.
+Skein performs ChatGPT sign-in itself and stores the resulting private file with the same locking and durability rules that renewal uses. For Claude, Skein never handles the token: `skein login claude` starts Claude Code.
 
 ## Claude Code as a transport
 
@@ -78,6 +78,7 @@ Skein can only observe the exact content of Claude Code's requests, its number o
 - Files that contain secrets are recognized only by name. A key in `notes.txt` can be read.
 - A bare repository whose name does not end in `.git` is not recognized.
 - Files with instructions for agents, such as `AGENTS.md`, can be changed like any other text file.
+- The protected-name rule covers the `.cargo` directory itself, not its contents. A project `.cargo/config.toml` can be changed in a writable directory.
 - Names of files with secrets are matched by a fixed list of patterns. Copies such as `.env~` or `id_rsa.bak` are recognized, but other names, such as `prod.env` or `Copy of id_rsa`, are not. Source files such as `id_rsa_test.go` are hidden as well.
 - Commands cannot look up user names. `ls -l` and `whoami` print the user's numeric ID, and programs that require an entry in the user database fail. `$USER` contains the name.
 - The limit on CPU time applies to each process of a command, not to their combined total.

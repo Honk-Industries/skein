@@ -464,18 +464,31 @@ pub fn login(arguments: &Arguments) -> Result<i32, Fail> {
             command
         }
         "chatgpt" => {
-            let own = std::env::current_exe()
-                .and_then(|path| path.canonicalize())
-                .map_err(|e| e.to_string())?;
-            let beside = own.with_file_name("skein-login");
-            if !beside.is_file() {
-                return Err(format!(
-                    "chatgpt-login/skein-login is not installed as {}",
-                    beside.display()
-                )
-                .into());
+            let path = home()?.join(".config/skein/chatgpt.json");
+            let path = path
+                .to_str()
+                .ok_or("the path of the home directory is not valid UTF-8")?;
+            let record = skein::provider::chatgpt_signin::sign_in(path)
+                .map_err(|error| Fail::from(format!("ChatGPT sign-in: {error}")))?;
+            let account = record
+                .get("email")
+                .and_then(Value::as_str)
+                .filter(|email| !email.is_empty())
+                .map(|email| format!(" as {email}"))
+                .unwrap_or_default();
+            write_stdout(&format!(
+                "\nSigned in{account}. Saved to {path}\n\n\
+                 Before using it with Skein, open https://chatgpt.com/settings/usage and make sure that\n\
+                 \x20 1. apps can't use credits,\n\
+                 \x20 2. the limit of this app is below 100%,\n\
+                 \x20 3. automatic credit purchases are off.\n\
+                 Skein can't check these settings. skein config asks you to confirm them, unless your route already contains a\n\
+                 date. If you change accounts, check them again and update that date (\"credits_blocked_on\") manually.\n"
+            ))?;
+            if is_interactive() {
+                config(arguments)?;
             }
-            Command::new(beside)
+            return Ok(0);
         }
         "openrouter" => {
             let folder = home()?.join(".config/skein");

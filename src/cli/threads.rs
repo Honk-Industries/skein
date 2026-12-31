@@ -342,7 +342,7 @@ pub fn find_thread_in(name: &str, locations: &[ThreadLocation]) -> Result<Thread
 }
 
 pub use skein::frame::tail_problem;
-pub use skein::time::{date_days_before, format_time, today_date};
+pub use skein::time::{date_days_before, show_time, today_date};
 
 /// The stored threads in the form used by the accounting scan.
 pub fn thread_sites() -> Result<Vec<skein::accounting::ThreadSite>, String> {

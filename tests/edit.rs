@@ -245,6 +245,112 @@ fn command_can_change_only_the_writable_directory() {
     );
 }
 
+// DESIGN.md CMD-04
+#[test]
+fn protected_configuration_names_and_git_suffixes_are_denied() {
+    let home = Home::new("http://127.0.0.1:9/v1");
+    home.git();
+    let view = home.view();
+    let ends = |command: &str| {
+        view.run(command, Duration::from_secs(20), || false)
+            .unwrap()
+            .end
+    };
+    let protected_names = [
+        "head",
+        ".cargo",
+        ".husky",
+        ".githooks",
+        ".claude",
+        ".codex",
+        ".skein",
+        ".agents",
+        ".cursor",
+        ".gemini",
+        ".vscode",
+        ".idea",
+        ".zed",
+        ".devcontainer",
+        ".docker",
+        ".mcp.json",
+    ];
+    for name in protected_names {
+        assert_ne!(
+            ends(&format!("mkdir {name}")),
+            End::Exited(0),
+            "a command created protected name {name}"
+        );
+        assert_ne!(
+            ends(&format!("echo x > {name}")),
+            End::Exited(0),
+            "a command wrote protected name {name}"
+        );
+    }
+    for name in [
+        ".husky",
+        ".githooks",
+        ".claude",
+        ".codex",
+        ".skein",
+        ".agents",
+        ".cursor",
+        ".gemini",
+        ".vscode",
+        ".idea",
+        ".zed",
+        ".devcontainer",
+        ".docker",
+    ] {
+        let file = format!("{name}/config");
+        home.put(&file, "original\n");
+        for command in [
+            format!("echo x >> {file}"),
+            format!("rm {file}"),
+            format!("mv {name} moved-{name}"),
+        ] {
+            assert_ne!(
+                ends(&command),
+                End::Exited(0),
+                "a command changed protected path with {command}"
+            );
+        }
+        assert_eq!(home.read(&file), "original\n", "{name}");
+    }
+    home.put(".mcp.json", "original\n");
+    assert_ne!(ends("echo x >> .mcp.json"), End::Exited(0));
+    assert_ne!(ends("mv .mcp.json moved-mcp"), End::Exited(0));
+    assert_eq!(home.read(".mcp.json"), "original\n");
+    home.put("head", "original\n");
+    assert_ne!(ends("echo x >> head"), End::Exited(0));
+    assert_ne!(ends("mv head moved-head"), End::Exited(0));
+    assert_eq!(home.read("head"), "original\n");
+    // The `.cargo` directory itself is protected, while a build can still write inside it.
+    home.put(".cargo/registry/item", "original\n");
+    assert_ne!(ends("mv .cargo moved-cargo"), End::Exited(0));
+    assert_eq!(
+        ends("echo x >> .cargo/registry/item"),
+        End::Exited(0),
+        "a command must be able to build inside .cargo"
+    );
+    // `.git` and every name ending in `.git` are protected, including bare repositories.
+    home.put("inner/.git/config", "[core]\n");
+    home.put("repo.git/HEAD", "ref: refs/heads/main\n");
+    for command in [
+        "echo x >> inner/.git/config",
+        "mv inner/.git moved-git",
+        "echo x >> repo.git/HEAD",
+        "mv repo.git moved-bare",
+        "mkdir other.git",
+        "echo x > other.GIT",
+    ] {
+        assert_ne!(
+            ends(command),
+            End::Exited(0),
+            "a command changed a Git path with {command}"
+        );
+    }
+}
+
 #[test]
 fn directory_containing_keys_cannot_be_writable() {
     let home = Home::new("http://127.0.0.1:9/v1");
@@ -1239,8 +1345,42 @@ fn cache_directory_outside_git_is_reported_but_not_tracked() {
 
 #[test]
 fn project_builds_with_the_directories_readable_by_the_role() {
+    let cargo_dir = std::env::var_os("PATH")
+        .and_then(|path| {
+            std::env::split_paths(&path)
+                .map(|dir| dir.join("cargo"))
+                .find(|candidate| candidate.is_file())
+                .and_then(|cargo| cargo.parent().map(Path::to_path_buf))
+        })
+        .expect("cargo in PATH");
+    let cargo_dir = cargo_dir.canonicalize().unwrap_or(cargo_dir);
+    let rustup_home = std::env::var_os("RUSTUP_HOME")
+        .map(PathBuf::from)
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .map(PathBuf::from)
+                .map(|home| home.join(".rustup"))
+                .filter(|dir| dir.is_dir())
+        });
+    let rust_toolchain =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("channel = "))
+                    .map(|value| value.trim().trim_matches('"').to_string())
+            });
+    let rustup_env = match (&rustup_home, &rust_toolchain) {
+        (Some(home), Some(toolchain)) => format!(
+            "export RUSTUP_HOME='{}' RUSTUP_TOOLCHAIN='{}'; ",
+            home.display(),
+            toolchain
+        ),
+        (Some(home), None) => format!("export RUSTUP_HOME='{}'; ", home.display()),
+        _ => String::new(),
+    };
     let (url, _) = serve(vec![
-        runs("sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 | grep 'test result: ok. 1 passed' && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version"),
+        runs(&format!("{rustup_env}sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version")),
         runs("echo $CARGO_HOME; ls $CARGO_HOME/registry; cat $CARGO_HOME/credentials.toml"),
         says("built"),
     ]);
@@ -1253,7 +1393,19 @@ fn project_builds_with_the_directories_readable_by_the_role() {
     fs::create_dir_all(&tools).unwrap();
     fs::write(tools.join("our-tool"), "#!/bin/sh\necho it was found\n").unwrap();
     fs::set_permissions(tools.join("our-tool"), fs::Permissions::from_mode(0o755)).unwrap();
-    let read = json!([".", home.0.join(".cargo/registry"), home.0.join("tools")]);
+    let mut read = vec![
+        ".".to_string(),
+        home.0
+            .join(".cargo/registry")
+            .to_string_lossy()
+            .into_owned(),
+        home.0.join("tools").to_string_lossy().into_owned(),
+        cargo_dir.to_string_lossy().into_owned(),
+    ];
+    if let Some(rustup_home) = &rustup_home {
+        read.push(rustup_home.to_string_lossy().into_owned());
+    }
+    let read = json!(read);
     let role =
         json!({"routes": ["mock"], "view": {"read": read, "write": ["."], "timeout_seconds": 300}});
     fs::write(
@@ -1271,7 +1423,7 @@ fn project_builds_with_the_directories_readable_by_the_role() {
         "src/main.rs",
         "fn main() {\n    println!(\"old\");\n}\n#[test]\nfn works() {}\n",
     );
-    let path = format!("{}:/usr/bin:/bin", tools.display());
+    let path = format!("{}:{}:/usr/bin:/bin", tools.display(), cargo_dir.display());
     let out = home
         .command(&["ask", "-r", "edit", "-n", "x", "go"])
         .env("PATH", path)

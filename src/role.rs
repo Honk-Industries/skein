@@ -1345,18 +1345,16 @@ impl Role {
         (self.view.as_ref(), limits, stop, self.subagents.as_deref())
     }
 
-    /// The metered routes that subagents could use if the thread itself uses `own`.
-    pub fn paid_subagents(&self, config: &Path, own: &str) -> Vec<String> {
-        let all = if self.can_start_subagents() {
-            let (included, excluded) = offers(config, self, own);
-            let mut routes: Vec<String> = included.into_iter().map(|o| o.route).collect();
-            routes.extend(excluded.into_iter().map(|(route, _)| route));
-            routes
-        } else {
-            Vec::new()
-        };
-        let paid = |n: &String| route_file(config, n).is_some_and(|r| r.spends_money());
-        all.into_iter().filter(paid).collect()
+    /// The routes that subagents could use if the thread itself uses `own`. Empty if the model cannot
+    /// start subagents.
+    pub fn subagent_routes(&self, config: &Path, own: &str) -> Vec<String> {
+        if !self.can_start_subagents() {
+            return Vec::new();
+        }
+        let (included, excluded) = offers(config, self, own);
+        let mut routes: Vec<String> = included.into_iter().map(|o| o.route).collect();
+        routes.extend(excluded.into_iter().map(|(route, _)| route));
+        routes
     }
 
     /// A description of the role's file access.

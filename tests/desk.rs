@@ -258,6 +258,12 @@ fn thread_state_is_derived_from_the_journal() {
     bytes[at] ^= 1;
     fs::write(&corrupt, bytes).unwrap();
     let _held = h.thread("look", "working", vec![say("q"), request("a")]);
+    // A lock path that cannot be inspected on either platform: a symbolic link to itself makes
+    // opening or resolving it fail, so the thread state is unknown.
+    drop(h.thread("look", "unknown-lock", vec![say("q")]));
+    let unknown_lock = h.dir("look", "unknown-lock").join("writer.lock");
+    fs::remove_file(&unknown_lock).unwrap();
+    std::os::unix::fs::symlink("writer.lock", &unknown_lock).unwrap();
     // Not a thread, so there is nothing to report.
     fs::create_dir_all(h.dir("look", "empty-folder")).unwrap();
 
@@ -307,7 +313,8 @@ fn thread_state_is_derived_from_the_journal() {
         ("damaged", "damaged")
     );
     assert_eq!(state("working"), ("working", ""));
-    assert_eq!(list.len(), 9);
+    assert_eq!(state("unknown-lock").0, "unknown");
+    assert_eq!(list.len(), 10);
 
     // The suggested command works as printed. A new question does not need one.
     let way = |n: &str| list[n]["resume_command"].as_str().unwrap_or("").to_string();
@@ -323,11 +330,7 @@ fn thread_state_is_derived_from_the_journal() {
 
     // The list cannot determine whether the thread is in use, so it does not report the thread as
     // free and suggests no command.
-    use std::os::unix::fs::PermissionsExt;
-    let lock = h.dir("look", "working").join("writer.lock");
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o0)).unwrap();
-    let unknown = h.list()["working"].clone();
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    let unknown = list["unknown-lock"].clone();
     assert!(
         unknown["state"] == "unknown"
             && unknown["detail"]
@@ -2138,8 +2141,6 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
 /// failure cause with billing classification.
 #[test]
 fn structured_failures_classify_transport_provider_and_storage_separately() {
-    use std::os::unix::fs::PermissionsExt;
-
     let h = Home::new();
     let host = "https://openrouter.example/api/v1";
     let reply_receipt = |id: &str,
@@ -2291,7 +2292,7 @@ fn structured_failures_classify_transport_provider_and_storage_separately() {
         ],
     ));
 
-    // Storage failures: torn (truncated trailer), corrupt, and unreadable lock.
+    // Storage failures: torn (truncated trailer), corrupt, and an uninspectable lock path.
     drop(h.thread("look", "s-torn", vec![say("q")]));
     let torn_path = h.dir("look", "s-torn").join(journal::FILE);
     let torn_raw = fs::read(&torn_path).unwrap();
@@ -2300,10 +2301,10 @@ fn structured_failures_classify_transport_provider_and_storage_separately() {
     fs::write(h.dir("look", "s-corrupt").join(journal::FILE), b"garbage\n").unwrap();
     drop(h.thread("look", "s-lock", vec![say("q")]));
     let lock = h.dir("look", "s-lock").join("writer.lock");
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o0)).unwrap();
+    fs::remove_file(&lock).unwrap();
+    std::os::unix::fs::symlink("writer.lock", &lock).unwrap();
 
     let list = h.list();
-    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
 
     for (name, phase, expected_host) in [
         ("t-dns", "dns", "openrouter.example"),

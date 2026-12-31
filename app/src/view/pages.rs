@@ -5,7 +5,36 @@ use super::*;
 
 pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
     let mut page = Page::new();
-    if let Entry::Tool {
+    let entry = agent.entries.get(idx).map(|(_, entry)| entry);
+    if let Some(Entry::Reasoning { kind, text, live }) = entry {
+        let about = match kind {
+            ReasoningKind::Text => "from the model",
+            _ => "written by the provider, which does not return the reasoning itself",
+        };
+        let state = if *live {
+            " · still being received"
+        } else {
+            ""
+        };
+        let label = reasoning_label(*kind);
+        put(
+            &mut page,
+            prose(&format!("{label} · {about}{state}"), S::Dim, 0, width),
+        );
+        gap(&mut page);
+        put(&mut page, prose(text, S::Plain, 2, width));
+        return page;
+    }
+    if !entry.is_some_and(openable) {
+        // The entry existed only while the response was being received, or its position was saved
+        // by an earlier version.
+        put(
+            &mut page,
+            vec![vec![p(S::Dim, "This output is no longer available.")]],
+        );
+        return page;
+    }
+    if let Some(Entry::Tool {
         id,
         verb,
         arg,
@@ -15,7 +44,7 @@ pub fn detail_page(agent: &Agent, idx: usize, width: usize) -> Page {
         ms,
         used,
         ..
-    } = &agent.entries[idx].1
+    }) = entry
     {
         let end = end.as_ref().map(|(e, how)| (e.as_str(), *how));
         let back = is_change(verb) && is_undone(agent, id);
@@ -524,7 +553,7 @@ pub fn diff(agent: &Agent, diff: &Diff, undone: bool, width: usize) -> Page {
 /// The usage of all threads, by day, model and provider.
 pub fn costs(all: &Costs, width: usize) -> Page {
     let mut page = Page::new();
-    let day = |r: &CostRow| r.day.clone().unwrap_or("undated".into());
+    let day = |r: &CostRow| r.day.as_deref().map_or("undated".into(), date::show_day);
     let some = |n: u64| {
         if n == 0 {
             "-".to_string()
@@ -557,7 +586,7 @@ pub fn costs(all: &Costs, width: usize) -> Page {
             .max()
             .unwrap_or(0)
     };
-    let columns = [10, wide(1), wide(2), wide(3), 7, 5];
+    let columns = [wide(0).max(10), wide(1), wide(2), wide(3), 7, 5];
     let narrow = columns.iter().sum::<usize>() + 2 * (columns.len() - 1) > width;
     if narrow {
         // Each row is split into two.
@@ -753,7 +782,11 @@ pub fn stats(all: &Stats, model: &Model, width: usize) -> Page {
     let mut facts: Vec<(&str, String, Option<&str>)> = Vec::new();
     if let Some((day, n)) = &all.busiest_day {
         let count_text = plural(*n as usize, "request");
-        facts.push(("busiest day", format!("{day}, {count_text}"), None));
+        facts.push((
+            "busiest day",
+            format!("{}, {count_text}", date::show_day(day)),
+            None,
+        ));
     }
     if let Some((n, model)) = &all.longest_response {
         let what = format!("{} tokens, {model}", count(*n));

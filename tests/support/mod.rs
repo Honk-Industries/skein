@@ -12,16 +12,28 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// A unique temporary directory. The caller removes it when the test ends.
 pub fn temp_dir(prefix: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let sequence = NEXT.fetch_add(1, Ordering::SeqCst);
-    let path =
-        std::env::temp_dir().join(format!("skein-{prefix}-{}-{sequence}", std::process::id()));
-    fs::create_dir_all(&path).unwrap();
-    path.canonicalize().unwrap()
+    for _ in 0..100 {
+        let sequence = NEXT.fetch_add(1, Ordering::SeqCst);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "skein-{prefix}-{}-{sequence}-{nanos}",
+            std::process::id()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return path.canonicalize().unwrap(),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create test directory: {error}"),
+        }
+    }
+    panic!("could not create a unique test directory");
 }
 
 /// RAII temporary directory cleaned up on drop.
@@ -34,6 +46,10 @@ impl TempDir {
 
     pub fn path(&self) -> &Path {
         &self.0
+    }
+
+    pub fn join(&self, relative: &str) -> PathBuf {
+        self.0.join(relative)
     }
 }
 

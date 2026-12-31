@@ -1,6 +1,6 @@
 //! Cancellation by signals, and requests that can be abandoned when they are canceled.
 
-use crate::credential::begun;
+use crate::credential::KeyFilter;
 use crate::events::plain;
 use crate::follow::Live;
 use crate::money::PicoUsd;
@@ -193,7 +193,7 @@ pub(crate) fn send_cancellable(
     if let Err(e) = prepare() {
         return ModelReply::not_sent(format!("nothing was sent: {e}"));
     }
-    let so_far = live.text();
+    let (so_far, reasoning) = (live.text(), live.reasoning());
     let (tx, rx) = std::sync::mpsc::channel();
     let (route, key, session) = (
         cfg.route.clone(),
@@ -234,14 +234,15 @@ pub(crate) fn send_cancellable(
                 error,
             );
             reply.text = so_far.lock().map(|t| t.clone()).unwrap_or_default();
-            if let Some(key) = api_key.filter(|k| !k.is_empty()) {
-                // The response may have been interrupted in the middle of the key.
-                let safe_length = if reply.text.contains(key) {
-                    0
-                } else {
-                    reply.text.len() - begun(&reply.text, key)
-                };
-                reply.text.truncate(safe_length);
+            // The response may have been interrupted in the middle of the key.
+            let storable = |text: &str| match api_key.filter(|k| !k.is_empty()) {
+                Some(key) => KeyFilter::new(key).check(text).unwrap_or(0),
+                None => text.len(),
+            };
+            reply.text.truncate(storable(&reply.text));
+            if let Ok(reasoning) = reasoning.lock() {
+                let length = storable(&reasoning.text);
+                reply.items.extend(reasoning.interrupted(length));
             }
             return reply;
         }

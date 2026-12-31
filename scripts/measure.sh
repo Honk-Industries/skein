@@ -47,12 +47,12 @@ printf '{"routes":["mock"],"view":{"read":["."]}}\n' \
 
 sample_app() {
 	label="$1"
-	goose="$2"
+	pets="$2"
 	type_text="$3"
 	printf '=== %s (%ss) ===\n' "$label" "$seconds"
-	HOME="$home" TMPDIR="$home" SKEIN_BELL=0 SKEIN_GOOSE="$goose" TERM=xterm-256color \
+	HOME="$home" TMPDIR="$home" SKEIN_BELL=0 TERM=xterm-256color \
 		tmux -L "$sock" -f /dev/null new-session -d -s m -x 100 -y 30 \
-		-c "$home/work" "$skein_app"
+		-c "$home/work" "$skein_app" $pets
 	sleep 1
 	pane_pid=$(tmux -L "$sock" display -p -t m '#{pane_pid}')
 	app_pid=$(pgrep -P "$pane_pid" 2>/dev/null | head -n 1 || true)
@@ -71,9 +71,9 @@ sample_app() {
 	tmux -L "$sock" kill-server >/dev/null 2>&1 || true
 }
 
-sample_app "idle start screen (goose off)" 0 ""
-sample_app "opening screen (Gossamer awake)" 1 ""
-sample_app "typing 27 characters" 0 "where is the journal locked"
+sample_app "idle start screen" "" ""
+sample_app "opening screen with --pets (Gossamer awake)" --pets ""
+sample_app "typing 27 characters" "" "where is the journal locked"
 
 printf '\n=== CLI startup (20 runs, /usr/bin/time -p) and peak RSS (/usr/bin/time -l) ===\n'
 for sub in "-V" "list"; do

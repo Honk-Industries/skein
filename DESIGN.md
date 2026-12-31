@@ -49,14 +49,22 @@ preferences. Goals describe potential future work.
 - **Subagent**. A thread that performs a task assigned by its lead.
 - **Fork**. An independent thread created from part or all of another
   thread's history.
+- **Worker**. The process that runs the engine for a thread and may execute
+  multiple turns during its lifetime. The worker and the engine are the same
+  process. A stop request ends this process at a step boundary; queued messages
+  remain for later work.
+- **Private material**. This includes file contents, command output, piped
+  input, images, and responses derived from these sources.
 
 ## Guarantees
 
 These requirements protect security, privacy, consent, accounting, and
 persistent data. Weakening a guarantee requires explicit owner approval.
 Only uppercase MUST, MUST NOT, and MAY have the meanings defined in IETF
-BCP 14 (RFC 2119 and RFC 8174). Explanations and limitations add no
-requirements.
+BCP 14 (RFC 2119 and RFC 8174). Terms and scope statements define the
+meaning of the guarantees. A term or scope statement that changes the meaning
+of a guarantee is part of that guarantee for approval, review, and testing.
+Explanations and limitations add no requirements.
 
 Every guarantee requires test coverage. Keep IDs stable when moving or
 rewording a rule. Never reuse a retired ID. Untested objectives belong in
@@ -91,9 +99,12 @@ HTTP exchanges. The remaining rules apply to all routes.
 
 #### Retries
 
-- **REQ-07** After HTTP 429 or 503 from OpenRouter or a local model, Skein
-  MUST delay and retry until the outcome changes, the retry limit is
-  reached, or an exclusion below applies.
+- **REQ-07** After HTTP 503 from OpenRouter, Skein MUST delay and retry
+  until the outcome changes, the retry limit is reached, or an exclusion
+  below applies. Repeated HTTP 503 responses remain subject to this rule, the
+  retry limit, and REQ-08 through REQ-10. Skein MUST NOT retry an overload
+  response other than HTTP 503 from OpenRouter, because it cannot verify that
+  the attempt was free.
 - **REQ-08** Skein MUST verify that the failed attempt incurred no charge
   before retrying. A local address or a previous free response is insufficient.
   Skein MUST NOT retry if the provider forbids it, the delay is invalid or
@@ -345,10 +356,8 @@ Skein locates text similar to a quotation. The reader checks its accuracy.
   retrieved links. Skein MUST distinguish citations to search results from
   citations to retrieved pages.
 
-Private material includes file contents, command output, piped input,
-images, and responses derived from these sources. Even a failed command can
-disclose a file name. The role prompt and directory names are subject to the
-more limited copied-text check in WEB-06.
+Even a failed command can disclose a file name. The role prompt and directory
+names are subject to the more limited copied-text check in WEB-06.
 
 ### Work and input
 
@@ -520,8 +529,8 @@ limitations.
 
 ### Interactive clarification
 
-Skein can pause a turn to request clarification or permission. Preserve
-active work while the user considers a question.
+Skein can pause a turn to ask the user a question or to let a model request
+permission. Preserve active work while the user considers either.
 
 ### Independent evidence
 

@@ -74,20 +74,60 @@ def check(archive):
         install()
         brought = sorted(str(p.relative_to(local)) for p in local.rglob("*") if p.is_file())
         ok(
-            "unpacking the archive installs CLI, app, login helper, manual, and completions",
+            "unpacking the archive installs CLI, app, manual, and completions",
             all(req in brought for req in release.REQUIRED_ARCHIVE_FILES),
             brought,
         )
         version = re.match(r"skein-([\d.]+)-", archive.name)[1]
         ok("skein -V prints the version", skein("-V") == (0, f"skein {version}\n", ""), skein("-V"))
+        ok(
+            "the archive contains no Python helper or script",
+            not any(p.suffix == ".py" for p in local.rglob("*")) and not (local / "bin/skein-login").exists(),
+        )
+        empty_bin = home / "empty-bin"
+        empty_bin.mkdir()
+        no_python = subprocess.run(
+            [local / "bin/skein", "-V"],
+            cwd=home,
+            env={"HOME": str(home), "PATH": str(empty_bin), "TERM": "xterm"},
+            capture_output=True,
+            text=True,
+        )
+        ok(
+            "the installed CLI runs without Python on PATH",
+            no_python.returncode == 0 and no_python.stdout == f"skein {version}\n",
+            no_python.stderr,
+        )
         ok("the manual states the version", f".Os Skein {version}\n" in (local / "share/man/man1/skein.1").read_text())
+        installed_readme = (local / "share/doc/skein/README.md").read_text()
+        archive_commit = (local / "share/doc/skein/COMMIT").read_text().strip()
+        relative = [
+            target
+            for target in re.findall(r"!?\[[^\]]*\]\(([^)]+)\)", installed_readme)
+            if not target.startswith(("http://", "https://", "mailto:", "#"))
+        ]
+        ok("the installed README has no relative links or images", not relative, relative)
+        ok(
+            "the installed README links are pinned to the archive commit",
+            "@COMMIT@" not in installed_readme
+            and f"/tree/{archive_commit}" in installed_readme
+            and f"/blob/{archive_commit}/" in installed_readme,
+            archive_commit,
+        )
         ok("printing the version writes no files", not (home / ".config").exists() and not (home / ".local/state").exists())
         code, out, err = skein("ask", "Hello?")
         ok("without settings an error names skein config", code != 0 and "skein config" in err, err)
         code, out, err = skein("config")
         ok("skein config creates the settings", (home / ".config/skein/roles").is_dir(), out + err)
         ok("man finds the manual", "skein" in subprocess.run(["man", "-M", str(local / "share/man"), "-w", "skein"], env=env, capture_output=True, text=True).stdout or not shutil.which("man"))
-        ok("the archive contains the third-party licenses", "ring" in (local / "share/doc/skein/THIRD-PARTY").read_text())
+        third_party = (local / "share/doc/skein/THIRD-PARTY").read_text()
+        ok(
+            "the archive contains the third-party licenses and nested notices",
+            "ring 0.17.14" in third_party
+            and "--- src/polyfill/once_cell/LICENSE-MIT" in third_party
+            and "--- third_party/fiat/LICENSE" in third_party
+            and "fiat-crypto authors" in third_party,
+        )
         ok("the programs contain no build paths", not any(w in p.read_bytes() for w in (b"/Users/", b"/home/runner", b"skein-release-") for p in (local / "bin").iterdir()))
 
         # Files that the user already had before the upgrade.
@@ -118,7 +158,7 @@ def check(archive):
             code, out, err = skein("ask", "-d", "-r", "active", "-n", "in-flight", "Finish across upgrade")
             ok("active worker starts before upgrade", code == 0, out + err)
             # Unlink the binaries mid-flight, as `brew upgrade` replaces the cellar links.
-            for rel in ("bin/skein", "bin/skein-app", "bin/skein-login"):
+            for rel in ("bin/skein", "bin/skein-app"):
                 (local / rel).unlink()
             install()
             release_event.set()

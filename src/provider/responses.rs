@@ -4,6 +4,7 @@
 use super::chatgpt_auth;
 use super::http::{get_json, keep_first, optional_str, parse_tool_calls_value, reply_object};
 use super::models::{chatgpt_models, OfferedModel};
+use super::reasoning::Stream;
 use super::{Api, ModelReply, ReplyStatus};
 use crate::config::{day, is_loopback_base_url, RouteConfig};
 use crate::journal::Turn;
@@ -66,9 +67,11 @@ pub fn offered_models(base_url: &str, sign_in: &str) -> Result<Vec<OfferedModel>
 
 /// The request body without its input. `tools` uses the chat completions format.
 pub fn params(route: &RouteConfig, tools: &[Value]) -> Value {
-    let mut params = json!({"model": route.model, "store": false, "stream": true});
+    // Without this setting, the reasoning is returned only in encrypted form.
+    let mut params = json!({"model": route.model, "store": false, "stream": true,
+        "reasoning": {"summary": "auto"}});
     if let Some(effort) = &route.reasoning_effort {
-        params["reasoning"] = json!({"effort": effort});
+        params["reasoning"]["effort"] = json!(effort);
     }
     if !tools.is_empty() {
         let functions: Vec<Value> = tools
@@ -169,6 +172,17 @@ pub fn parse(raw: &str, cut: Option<String>) -> ModelReply {
         // Kept for the journal only. It is not included in later requests.
         reply.text = partial;
         reply.items.clear();
+        let mut reasoning = Stream::default();
+        for data in raw.lines().filter_map(|l| l.trim().strip_prefix("data:")) {
+            if Stream::may_contain(Api::Responses, data) {
+                if let Ok(event) = serde_json::from_str(data) {
+                    reasoning.read(Api::Responses, &event);
+                }
+            }
+        }
+        reply
+            .items
+            .extend(reasoning.interrupted(reasoning.text.len()));
         reply.tool_calls.clear();
     }
     reply

@@ -180,8 +180,8 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "role",
-        usage: "[-j] [-e] [-r role] [-s setting=value] [--prune] [--preview] [role]",
-        options: &["-e", "-j", "-r:", "-s+", "--prune", "--preview"],
+        usage: "[-j] [-e] [-r role] [-s setting=value] [--prune] [--preview [--from role]] [role]",
+        options: &["-e", "-j", "-r:", "-s+", "--prune", "--preview", "--from:"],
         takes: &["a role"],
         optional_operands: 1,
         run: super::roles::roles,
@@ -295,7 +295,7 @@ pub(super) fn usage() -> String {
         .iter()
         .map(|c| format!("       {}\n", c.line()))
         .collect();
-    format!("usage: skein [-hV]\n{all}See skein(1).\n")
+    format!("usage: skein [-hV] [--pets]\n{all}See skein(1).\n")
 }
 
 /// Check the operands against the synopsis of the command, then run it.

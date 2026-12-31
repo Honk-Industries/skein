@@ -1,12 +1,13 @@
-.Dd December 29, 2026
+.Dd December 30, 2026
 .Dt SKEIN 1
 .Os
 .Sh NAME
 .Nm skein
-.Nd ask a language model about a directory
+.Nd Unix agent runtime for software engineering and research
 .Sh SYNOPSIS
 .Nm
 .Op Fl hV
+.Op Fl -pets
 .Nm
 .Cm add
 .Op Fl jl
@@ -94,7 +95,7 @@
 .Op Fl r Ar role
 .Op Fl s Ar setting Ns = Ns Ar value
 .Op Fl -prune
-.Op Fl -preview
+.Op Fl -preview Op Fl -from Ar role
 .Op Ar role
 .Nm
 .Cm refresh
@@ -402,8 +403,9 @@ For
 Claude Code performs the sign-in and keeps the credentials.
 For
 .Cm chatgpt ,
-.Pa skein-login
-does.
+.Nm
+signs in through the browser and saves the sign-in in
+.Pa ~/.config/skein/chatgpt.json .
 The key for
 .Cm openrouter
 is not echoed when typed, and can also be read from a pipe.
@@ -569,6 +571,11 @@ validates the requested changes and prints a JSON document.
 The document lists additional permissions, roles that inherit from this role,
 and any pruning.
 It writes no role or prompt file.
+.Pp
+.Fl -preview Fl -from Ar role
+lists what the named role allows in addition to the role given with
+.Fl -from .
+The application uses it before it continues a thread in another role.
 .Pp
 The settings are:
 .Pp
@@ -816,6 +823,11 @@ select a delegation style and pin it to the thread.
 removes an existing pin and uses the role's current effective style.
 See
 .Cm delegate .
+.It Fl -from Ar role
+With
+.Cm role Fl -preview ,
+compare the named role with this one; see
+.Cm role .
 .It Fl -later
 If the thread is working, deliver the message after the current turn, as a turn
 of its own with new limits and the settings in effect at that time.
@@ -824,6 +836,12 @@ With
 .Cm role ,
 remove deleted routes from dependent settings; see
 .Cm role .
+.It Fl -pets
+Show Gossamer, a goose, and the dogs Frank and Wayne while the application is
+idle or working.
+They are decoration, and are hidden by default.
+.Ic /pets
+shows or hides them and remembers the choice.
 .It Fl -preview
 With
 .Cm role ,
@@ -1085,6 +1103,17 @@ If two or more backgrounded threads exist, it opens the switcher instead.
 .Ic /fg
 opens the switcher when multiple backgrounded or active threads exist.
 The switcher lists background and active threads and includes active subagents.
+If a provider returns the reasoning of a model, the conversation contains one
+line for each response, such as
+.Ql reasoning \(pc /7 .
+.Ic /7
+opens the text, also while it is being received.
+The line says
+.Ql reasoning summary
+if the provider returns only a summary, and
+.Ql reasoning not readable (encrypted)
+if it returns only data that cannot be read.
+If you stop a response, the reasoning received so far is kept.
 .Ic /mcp
 opens the interactive management page for external local stdio MCP servers.
 It lists each server's approval state, attached roles, configuration, and
@@ -1166,6 +1195,8 @@ confirmation through
 .Ic /role .
 .Ic /role
 lists the roles.
+In a thread, selecting another role first lists every permission increase, and
+then continues in a copy after confirmation.
 .Aq Right
 shows the role page.
 The settings are grouped under Lead & Models, Delegation, Capabilities, and
@@ -1383,6 +1414,13 @@ When a thread stops working for any reason, its subagents stop too.
 A subagent ends after answering the thread that started it.
 A message sent to a subagent during its last request is not read until
 .Cm retry .
+.Ss Dates and times
+On a terminal, dates and times follow the system settings on macOS, including
+the 12-hour or 24-hour clock.
+If standard output is not a terminal, and on other systems, they have a fixed
+format such as
+.Ql 2026-12-30 16:00 .
+JSON output, journals and settings never use the system format.
 .Sh ENVIRONMENT
 .Bl -tag -width "EDITOR, VISUAL" -compact
 .It Ev EDITOR , VISUAL
@@ -1438,7 +1476,8 @@ or
 .It Ev SKEIN_GOOSE
 If set to
 .Sq 0 ,
-start the application without its goose.
+never show the pets, even with
+.Fl -pets .
 .El
 .Sh FILES
 .Bl -tag -width indent -compact
@@ -1450,6 +1489,10 @@ External local stdio MCP server configurations.
 The API key for OpenRouter.
 .It Pa ~/.config/skein/parallel.key
 The API key for Parallel search.
+.It Pa ~/.config/skein/pets
+An empty file that shows the pets in the application.
+.Ic /pets
+creates or removes it.
 .It Pa ~/.config/skein/roles
 Roles: prompts, permissions, limits, and spending thresholds.
 .It Pa ~/.config/skein/routes
@@ -1467,10 +1510,6 @@ Nothing is sent through Claude Code until you delete this file.
 Thread directories while deletion is in progress.
 .It Pa ~/.local/state/skein/drafts
 Unsent messages from the application.
-.It Pa ~/.local/state/skein/goose-away
-Marker created by
-.Ic /goose
-to keep the idle desk art hidden across restarts.
 .It Pa ~/.local/state/skein/models.json
 The models of your subscriptions, as of the last
 .Ql refresh --models .

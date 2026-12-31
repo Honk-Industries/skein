@@ -3,8 +3,9 @@
 //! Uses the real `skein` library and binary with a mock HTTP server based on
 //! `std::net::TcpListener`, and no additional crates.
 
+mod support;
 use serde_json::{json, Value};
-use skein::engine::{execute, CancelBoundary, RunAction, RunOptions, RunOutcome};
+use skein::engine::{RunAction, RunOutcome};
 use skein::frame::Tail;
 use skein::journal::{self, Effect, Journal, Outcome, Record};
 use skein::money::{BillingOutcome, PicoUsd};
@@ -17,46 +18,15 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
+use support::TempDir as TestDir;
 
 // ---------------------------------------------------------------------------
 // Shared test infrastructure (loopback mock HTTP server, temp dirs, binary).
 // ---------------------------------------------------------------------------
-
-static DIR_COUNTER: AtomicUsize = AtomicUsize::new(0);
-
-struct TestDir {
-    path: PathBuf,
-}
-
-impl TestDir {
-    fn new(name: &str) -> Self {
-        let n = DIR_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = std::env::temp_dir().join(format!(
-            "skein-inv-{name}-{}-{n}-{nanos}",
-            std::process::id()
-        ));
-        fs::create_dir_all(&path).unwrap();
-        Self { path }
-    }
-
-    fn join(&self, rel: &str) -> PathBuf {
-        self.path.join(rel)
-    }
-}
-
-impl Drop for TestDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.path);
-    }
-}
 
 #[derive(Clone, Debug)]
 struct MockRequest {
@@ -371,19 +341,13 @@ fn execute_run(
     thread: Option<&Path>,
     crash: skein::engine::CrashStep,
 ) -> Result<RunOutcome, String> {
-    let anchors = thread.map(|t| t.with_extension("anchors"));
-    let extras = RunOptions {
-        anchors: anchors.as_deref(),
-        ..RunOptions::default()
-    };
-    execute(
+    support::execute_run(
         cfg,
         op_id,
         RunAction::Say(prompt),
         thread,
         crash,
-        CancelBoundary::None,
-        extras,
+        skein::engine::CancelBoundary::None,
     )
 }
 
@@ -445,7 +409,7 @@ fn zero_cost_requires_explicit_valid_token_counts() {
 #[test]
 fn corrupt_length_cannot_erase_committed_frames() {
     let dir = TestDir::new("bad-length");
-    let mut w = Journal::open(&dir.path).unwrap();
+    let mut w = Journal::open(dir.path()).unwrap();
     for op in ["one", "two"] {
         w.append(Record::say(op.repeat(40))).unwrap();
     }
@@ -462,7 +426,7 @@ fn corrupt_length_cannot_erase_committed_frames() {
         + 1;
     bytes[pos] = if bytes[pos] == b'9' { b'8' } else { b'9' };
     fs::write(&path, &bytes).unwrap();
-    assert!(journal::recover(&dir.path).is_err());
+    assert!(journal::recover(dir.path()).is_err());
     assert_eq!(
         bytes,
         fs::read(&path).unwrap(),
@@ -1628,7 +1592,7 @@ fn disabled_storage_performs_no_io() {
     );
     let cwd = root.join("cwd");
     fs::create_dir_all(&cwd).unwrap();
-    let root_before = entries_in(&root.path);
+    let root_before = entries_in(root.path());
     let res = run_skein_in(
         &[
             "--config",
@@ -1647,7 +1611,7 @@ fn disabled_storage_performs_no_io() {
         "--no-store must perform zero storage I/O in working directory"
     );
     assert_eq!(
-        entries_in(&root.path),
+        entries_in(root.path()),
         root_before,
         "--no-store must not create any storage files beside config"
     );

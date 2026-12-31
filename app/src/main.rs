@@ -15,8 +15,16 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match words.as_slice() {
-        [] => Skein::open()
-            .and_then(|world| App::new(Box::new(world), None)?.run())
+        [] | ["--pets"] => Skein::open()
+            .and_then(|world| {
+                let app = App::new(Box::new(world), None)?;
+                if words.is_empty() {
+                    app
+                } else {
+                    app.with_pets()
+                }
+                .run()
+            })
             .map(|()| 0),
         ["show", name] => thread(name, false),
         ["follow", name] => thread(name, true),
@@ -38,6 +46,8 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
     // `told` counts printed entries and `written` counts rows of the response being received.
     // `first` prints the header once, and `end` is set once the work has finished.
     let (mut told, mut written, mut first, mut end) = (0, 0, true, (!on).then_some(0));
+    // The number in the line for the reasoning of that response, if it has been printed.
+    let mut reasoned = None;
     loop {
         let sent = end.is_some() && world.with_subagents(&name)?;
         let model = Model::build(&world, &world.events(), now());
@@ -46,27 +56,39 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
         if std::mem::take(&mut first) {
             show(view::head(&model, agent, &agent.first_route, width));
         }
+        // A line for reasoning that became known only after its answer had been printed.
+        let mut late = Vec::new();
         while told < agent.entries.len() {
             let entry = &agent.entries[told].1;
-            if end.is_none() && matches!(entry, Entry::Tool { end: None, .. }) {
+            if matches!(entry, Entry::Reasoning { live: true, .. })
+                || end.is_none() && matches!(entry, Entry::Tool { end: None, .. })
+            {
                 break;
             }
             let rows = view::entry_rows_with(agent, told, width, &details);
+            let was_printed = reasoned.take();
+            if matches!(entry, Entry::Reasoning { .. }) {
+                if was_printed.is_none() && written == 0 {
+                    show(rows);
+                } else if was_printed.is_none() {
+                    late = rows;
+                }
+                told += 1;
+                continue;
+            }
             let skip = if matches!(entry, Entry::Prose(_)) {
                 std::mem::take(&mut written).min(rows.len())
             } else {
                 0
             };
             if std::mem::take(&mut written) > 0 {
-                show([vec![(
-                    S::Bad,
-                    "  … the response was interrupted here. This text is not stored in the thread."
-                        .into(),
-                )]]);
+                show([view::interrupted(was_printed)]);
             }
             show(rows.into_iter().skip(skip));
+            show(std::mem::take(&mut late));
             told += view::span(agent, told);
         }
+        show(late);
         if let Some(code) = end {
             if !agent.pending.is_empty() {
                 show([
@@ -106,6 +128,14 @@ fn thread(name: &str, on: bool) -> Result<i32, String> {
             // Print only complete lines.
             let rows = view::written(t, width);
             if rows.len() > written {
+                let is_live = matches!(
+                    agent.entries.get(told),
+                    Some((_, Entry::Reasoning { live: true, .. }))
+                );
+                if is_live && reasoned.is_none() {
+                    show(view::entry_rows_with(agent, told, width, &details));
+                    reasoned = details.no(told);
+                }
                 let new = rows.len();
                 show(rows.into_iter().skip(written));
                 written = new;

@@ -341,7 +341,7 @@ fn subscription_turns_are_sent_completely_and_recorded_as_not_metered() {
     );
     assert_eq!(
         body,
-        json!({"model": "luna", "store": false, "stream": true, "reasoning": {"effort": "low"},
+        json!({"model": "luna", "store": false, "stream": true, "reasoning": {"effort": "low", "summary": "auto"},
             "input": [
                 {"type": "message", "role": "developer", "content": "Be brief."},
                 {"type": "message", "role": "user", "content": "first"}]})
@@ -761,22 +761,24 @@ fn token_expiring_during_a_turn_is_renewed() {
     };
     // Each new token is valid for one request but not for the one after the next command.
     let short = |n: u8| {
-        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 3});
+        let new = json!({"access_token": format!("access-{n}"), "refresh_token": format!("refresh-{n}"), "expires_in": 5});
         (200, new.to_string())
     };
+    // Start with an expired token so setup latency cannot decide whether the first request renews.
+    // Renewal saves the token with F_FULLFSYNC before the post-save validity check. With a
+    // two-second request requirement, five seconds leaves enough headroom for the save to cross
+    // second boundaries. A 3.5-second command leaves less than the two seconds required for the
+    // next request, so every subsequent request renews.
     let replies = vec![
-        asks("a", "sleep 1.5"),
         short(1),
-        asks("b", "sleep 1.5"),
+        asks("a", "sleep 3.5"),
         short(2),
+        asks("b", "sleep 3.5"),
+        short(3),
         answer("done"),
     ];
     let (url, seen) = serve(replies);
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_secs();
-    let v = json!({"access_token": "access-0", "expires_at": now + 3, "refresh_token": "refresh-0", "client_id": "app_1"});
+    let v = json!({"access_token": "access-0", "expires_at": 1, "refresh_token": "refresh-0", "client_id": "app_1"});
     let mut cfg = config(&url, &dir.private("a.json", &v.to_string()));
     cfg["route"]["timeout_seconds"] = json!(2);
     cfg["view"] = json!({"read": [dir.0]});
@@ -794,11 +796,12 @@ fn token_expiring_during_a_turn_is_renewed() {
     assert_eq!(
         used,
         [
-            "Bearer access-0",
             "none",
             "Bearer access-1",
             "none",
-            "Bearer access-2"
+            "Bearer access-2",
+            "none",
+            "Bearer access-3"
         ]
     );
     assert!(journal::read(&thread).unwrap().0.open_effects().is_empty());
@@ -973,30 +976,32 @@ fn concurrent_processes_renew_the_token_once() {
 
 #[test]
 fn files_next_to_the_credential_file_are_protected() {
-    let dir = Dir::new();
-    let file = dir.sign_in();
-    let file = file.to_str().unwrap();
-    for (name, protected) in [
-        ("chatgpt.json.new", true),
-        ("chatgpt.json.lock", true),
-        ("notes.txt", false),
-    ] {
-        let other = dir.private(name, "x");
-        let view: skein::config::ViewConfig =
-            serde_json::from_value(json!({"read": [dir.0]})).unwrap();
-        let view = skein::sandbox::View::open(&view.into(), Some(file)).unwrap();
-        let done = view
-            .run(
-                &format!("cat {}", other.display()),
-                Duration::from_secs(5),
-                || false,
-            )
-            .unwrap();
-        assert_eq!(
-            done.output.text().contains("not permitted"),
-            protected,
-            "{name}"
-        );
+    if cfg!(target_os = "macos") {
+        let dir = Dir::new();
+        let file = dir.sign_in();
+        let file = file.to_str().unwrap();
+        for (name, protected) in [
+            ("chatgpt.json.new", true),
+            ("chatgpt.json.lock", true),
+            ("notes.txt", false),
+        ] {
+            let other = dir.private(name, "x");
+            let view: skein::config::ViewConfig =
+                serde_json::from_value(json!({"read": [dir.0]})).unwrap();
+            let view = skein::sandbox::View::open(&view.into(), Some(file)).unwrap();
+            let done = view
+                .run(
+                    &format!("cat {}", other.display()),
+                    Duration::from_secs(5),
+                    || false,
+                )
+                .unwrap();
+            assert_eq!(
+                done.output.text().contains("not permitted"),
+                protected,
+                "{name}"
+            );
+        }
     }
     assert_eq!(
         chatgpt_auth::token_url("https://api.openai.com/v1").unwrap(),
@@ -1252,6 +1257,25 @@ fn stored_sign_in_and_route_readiness_are_checked_locally() {
         skein::role::check_route_readiness(&dir.0, &cfg.route),
         skein::role::RouteReadiness::NotReady(note) if note.contains("previous renewal was not completed")
     ));
+}
+
+#[test]
+fn chatgpt_login_runs_in_the_engine_without_a_helper_program() {
+    let dir = Dir::new();
+    let folder = dir.0.join(".config/skein");
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("chatgpt.json");
+    fs::write(&file, "{not json").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["login", "chatgpt"])
+        .env("HOME", &dir.0)
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("not a saved ChatGPT sign-in"), "{said}");
+    assert!(!said.contains("skein-login"), "{said}");
 }
 
 // DESIGN.md COST-04

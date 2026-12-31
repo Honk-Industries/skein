@@ -29,6 +29,8 @@ All selections use the same menu: models, efforts, roles, role settings, provide
 
 The input line and the status remain at the bottom of the window, even after a short conversation. An earlier version placed them below the last printed line, so they moved with every message. The application asks the terminal for the cursor position to determine how many rows are empty. It redraws those rows with the input line, and they do not become part of the scrollback unless the window becomes smaller. If a terminal does not answer, the input line follows the text.
 
+Reasoning is collapsed to one line with a number, because text that has been printed to the scrollback cannot be folded later. The number opens the same kind of page as the output of a command. The line names what the provider returned: reasoning, a summary, or data that cannot be read. Skein displays no line if the provider returned nothing, even if it reports reasoning tokens.
+
 ## Daily workflow
 
 - `Shift-Tab` cycles `look`, `edit`, and `talk` on the start screen without clearing the draft. This start-screen choice is strictly session-scoped: quitting before starting a thread does not save that choice to disk. In an idle conversation, `Shift-Tab` compares the current role settings with the target role settings. Before forking, the application opens a confirmation banner that discloses any permission or route change. The banner is bound to the current thread record count and the target role settings. Confirmation moves the unsent draft into the fork without sending it.
@@ -81,4 +83,4 @@ Resizing preserves the draft, the selection, and the reading position. A termina
 
 ## The goose
 
-Gossamer is the only decoration, and she shows the state of the work: she greets, walks while a response is being received, and sleeps when nothing is running. If she is sent away, she stays away, including after an update. A test verifies this. She, Frank, and Wayne are the only parts of Skein whose source code is allowed a voice of its own.
+Gossamer is the only decoration. Since 0.5.1 the interface is neutral by default, and she appears only with `skein --pets` or after `/pets`. She then shows the state of the work: she greets, walks while a response is being received, and sleeps when nothing is running. The status text and the spindle give the same information without her. She, Frank, and Wayne are the only parts of Skein whose source code is allowed a voice of its own.

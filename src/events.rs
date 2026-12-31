@@ -18,6 +18,7 @@ use crate::journal::{
 };
 use crate::money::{BillingOutcome, PicoUsd};
 use crate::picture::Picture;
+use crate::provider::reasoning::{self, Reasoning};
 use crate::provider::{ModelReply, ReplyStatus};
 use crate::subagents::{self, Assignment, SubagentResult};
 use crate::terms::Route;
@@ -432,6 +433,9 @@ pub enum Event<'a> {
     Reply {
         id: &'a str,
         ms: u64,
+        /// The reasoning that the provider returned with the response, if any.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reasoning: Option<Box<Reasoning<'a>>>,
         text: &'a str,
         cost: Cost,
         tokens_in: Option<u64>,
@@ -1292,6 +1296,7 @@ impl EventBuilder {
                 out.push(Event::Reply {
                     id,
                     ms,
+                    reasoning: reasoning::of_items(&m.items).map(Box::new),
                     text: &m.text,
                     cost: cost(&m.billing),
                     tokens_in: m.prompt_tokens,
@@ -1452,32 +1457,16 @@ pub struct Ending {
     pub broke_off: bool,
 }
 
-/// Determine how a thread ended, from its records and its current state.
-pub fn ending(t: &Thread) -> Ending {
-    if let Some(open) = t.open_ask() {
+fn ending_of(last: Option<Event<'_>>, open_title: Option<&str>) -> Ending {
+    if let Some(title) = open_title {
         return Ending {
             state: "needs_you",
-            why: Some(open.title.clone()),
+            why: Some(title.to_string()),
             by_user: false,
             failure: None,
             broke_off: false,
         };
     }
-    let mut teller = EventBuilder {
-        brief: true,
-        ..EventBuilder::default()
-    };
-    let mut last = None;
-    for record in &t.records {
-        for event in teller.events_of(record) {
-            if matches!(event, Event::Said { .. }) {
-                last = None;
-            } else if event.is_ending() {
-                last = Some(event);
-            }
-        }
-    }
-    last = teller.rest().pop().or(last);
     let (state, why, by_user, failure, broke_off) = match last {
         Some(Event::Finished) => ("finished", None, false, None, false),
         Some(Event::Failed { why, failure, .. }) => {
@@ -1510,6 +1499,56 @@ pub fn ending(t: &Thread) -> Ending {
         failure,
         broke_off,
     }
+}
+
+/// Determine how a thread ended, from its records and its current state.
+pub fn ending(t: &Thread) -> Ending {
+    if let Some(open) = t.open_ask() {
+        return ending_of(None, Some(&open.title));
+    }
+    let mut teller = EventBuilder {
+        brief: true,
+        ..EventBuilder::default()
+    };
+    let mut last = None;
+    for record in &t.records {
+        for event in teller.events_of(record) {
+            if matches!(event, Event::Said { .. }) {
+                last = None;
+            } else if event.is_ending() {
+                last = Some(event);
+            }
+        }
+    }
+    last = teller.rest().pop().or(last);
+    ending_of(last, None)
+}
+
+/// Determine how a thread ended and the effort its provider reported, in one pass over its records.
+pub fn ending_and_effort(t: &Thread) -> (Ending, Option<String>) {
+    let open_title = t.open_ask().map(|open| open.title.clone());
+    let mut teller = EventBuilder {
+        brief: true,
+        ..EventBuilder::default()
+    };
+    let mut last = None;
+    for record in &t.records {
+        for event in teller.events_of(record) {
+            if matches!(event, Event::Said { .. }) {
+                last = None;
+            } else if event.is_ending() {
+                last = Some(event);
+            }
+        }
+    }
+    let effort = teller.effort_used.clone();
+    let ending = if open_title.is_some() {
+        ending_of(None, open_title.as_deref())
+    } else {
+        let last = teller.rest().pop().or(last);
+        ending_of(last, None)
+    };
+    (ending, effort)
 }
 
 /// An event as sent to user interfaces.

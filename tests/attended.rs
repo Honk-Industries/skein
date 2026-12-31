@@ -18,7 +18,8 @@ use std::time::{Duration, Instant};
 const PIECE: &str = "piece ";
 
 /// Answers every request with `pieces` pieces of text at intervals of `gap`. The first words of a
-/// question can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`.
+/// question can request other behavior: `RUN command`, `FAIL`, `HANG`, `ADVISE`, `KEY`,
+/// `PIECES a|b`, `THINK`.
 struct Model {
     url: String,
     seen: Arc<Mutex<Vec<Value>>>,
@@ -80,10 +81,21 @@ impl Model {
                         let _ = send(
                             json!({"model": "mock", "choices": [{"delta": {}, "finish_reason": "tool_calls"}]}),
                         );
+                    } else if let Some(pieces) = text.strip_prefix("PIECES ") {
+                        // Pieces of the answer and of the reasoning, and then nothing more.
+                        for piece in pieces.split('|') {
+                            let piece = piece.replace("NL", "\n");
+                            let _ = send(
+                                json!({"model": "mock", "choices": [{"delta": {"content": piece, "reasoning_content": piece}}]}),
+                            );
+                            thread::sleep(gap);
+                        }
+                        thread::sleep(Duration::from_secs(60));
+                        return;
                     } else if text.starts_with("KEY") {
                         for piece in ["your key is ", "sk-pl", "anted-k"] {
                             let _ = send(
-                                json!({"model": "mock", "choices": [{"delta": {"content": piece}}]}),
+                                json!({"model": "mock", "choices": [{"delta": {"content": piece, "reasoning_content": piece}}]}),
                             );
                         }
                         // The test either stops the server at this point or lets the connection
@@ -95,6 +107,18 @@ impl Model {
                         });
                         return;
                     } else {
+                        if text.starts_with("THINK") {
+                            for piece in ["First, ", "a sk-planted-k"] {
+                                let _ = send(
+                                    json!({"model": "mock", "choices": [{"delta": {"reasoning_content": piece}}]}),
+                                );
+                                thread::sleep(gap);
+                            }
+                            let rest = if text == "THINK" { "nob." } else { "ey" };
+                            let _ = send(
+                                json!({"model": "mock", "choices": [{"delta": {"reasoning_content": rest}}]}),
+                            );
+                        }
                         for i in 0..pieces {
                             began.lock().unwrap().get_or_insert_with(Instant::now);
                             if send(
@@ -586,6 +610,124 @@ fn stdout_contains_the_complete_answer_or_nothing() {
     }
 }
 
+/// The reasoning is available while it is received and after it has been recorded, and is never
+/// mixed with the answer.
+#[test]
+fn reasoning_is_followed_live_and_recorded() {
+    let m = Model::new(2, Duration::from_millis(150));
+    let h = Home::new(&m);
+    let events = |o: &Output| -> Vec<Value> {
+        text(&o.stdout)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect()
+    };
+    let name = h.leave(&["THINK"]);
+    let live = events(&h.skein("one", &["show", "-fj", &name]));
+    let partial = |key: &dyn Fn(&Value) -> Option<String>| -> String {
+        live.iter()
+            .filter(|e| e["event"] == "partial")
+            .filter_map(key)
+            .collect()
+    };
+    let thought = "First, a sk-planted-knob.";
+    assert!(
+        thought.starts_with(&partial(&|e| e["reasoning"]["text"]
+            .as_str()
+            .map(str::to_string))),
+        "{live:?}"
+    );
+    assert!(live
+        .iter()
+        .any(|e| e["reasoning"]["kind"] == "text" && e["event"] == "partial"));
+    let answer = partial(&|e| e["text"].as_str().map(str::to_string));
+    assert!(!answer.contains("First"), "{answer}");
+
+    let recorded = events(&h.skein("one", &["show", "-j", &name]));
+    let reply = recorded.iter().find(|e| e["event"] == "reply").unwrap();
+    assert_eq!(reply["reasoning"], json!({"kind": "text", "text": thought}));
+    assert!(!reply["text"].as_str().unwrap().contains("First"));
+    // Neither the shell output nor the file keeps the reasoning.
+    let shown = h.skein("one", &["show", "-l", &name]);
+    assert!(!text(&shown.stdout).contains("First"), "{shown:?}");
+    assert_eq!(fs::read(h.thread(&name).join("reasoning")).unwrap(), b"");
+
+    // A reply without reasoning does not claim any.
+    let name = h.leave(&["hi"]);
+    assert!(h.skein("one", &["show", "-fj", &name]).status.success());
+    let shown = text(&h.skein("one", &["show", "-j", &name]).stdout);
+    assert!(!shown.contains("\"reasoning\""), "{shown}");
+}
+
+/// A key in a streamed response never reaches a file, so that nothing has to be corrected after a
+/// stop, and nothing remains if the worker is killed before it can clean up.
+#[test]
+fn streamed_keys_are_never_written_even_if_the_worker_is_killed() {
+    let m = Model::new(1, Duration::from_millis(40));
+    let h = Home::new(&m);
+    h.key_route();
+    let holds = |all: &str| {
+        let compact: String = all.split_whitespace().collect();
+        compact
+            .replace("\\n", "")
+            .replace(['\u{ad}', '\u{2060}'], "")
+            .contains(&KEY[..4])
+    };
+    // The question itself contains the pieces and is recorded, so they are removed first.
+    let stored = |name: &str, asked: &str| -> String {
+        let asked = serde_json::to_string(asked).unwrap();
+        let files = fs::read_dir(h.thread(name)).unwrap().flatten();
+        files
+            .filter(|f| f.path().is_file())
+            .map(|f| String::from_utf8_lossy(&fs::read(f.path()).unwrap()).replace(&asked, ""))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    thread::scope(|all| {
+        for pieces in [
+            "Start. |s|k|-|p|l|a|n|t|e|d|-|k|e|y|, ok",
+            "Start. |sk-pl|anted-k",
+            "Start. |sk-planted-|NLNL|key, ok",
+            "Start. |sk-planted-k|NL",
+            "Start. |sk-|sk-pl|NL|anted|-key",
+            "Start. |s\u{2060}k-|\u{ad}pl|anted\u{ad}|-key, ok",
+        ] {
+            for signal in [libc::SIGKILL, libc::SIGTERM] {
+                let (h, stored) = (&h, &stored);
+                all.spawn(move || {
+                    let asked = format!("PIECES {pieces}");
+                    let name = h.leave(&[&asked]);
+                    let follower = h.command("one", &["show", "-fj", &name]).spawn().unwrap();
+                    // Read the files continuously, as another process could.
+                    let (began, mut seen) = (Instant::now(), String::new());
+                    let total = Duration::from_millis(40 * pieces.split('|').count() as u64 + 400);
+                    while began.elapsed() < total || !seen.contains("Start. ") {
+                        for file in ["live", "reasoning"] {
+                            let now = fs::read(h.thread(&name).join(file)).unwrap_or_default();
+                            let now = String::from_utf8_lossy(&now);
+                            assert!(!holds(&now), "{pieces}: {now:?}");
+                            seen += &now;
+                        }
+                        assert!(began.elapsed() < Duration::from_secs(20), "{pieces}");
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    assert_eq!(unsafe { libc::kill(h.worker(&name), signal) }, 0);
+                    waits_for(|| !skein::follow::at_work(&h.thread(&name)).unwrap());
+                    let left = stored(&name, &asked);
+                    assert!(!holds(&left), "{pieces}: {left}");
+                    if signal == libc::SIGKILL {
+                        // Nothing cleaned up, so this checks what the worker had written.
+                        assert!(left.contains("Start. "), "{left}");
+                    }
+                    let followed = follower.wait_with_output().unwrap();
+                    let followed = text(&followed.stdout).replace(&json!(asked).to_string(), "");
+                    assert!(!holds(&followed), "{pieces}: {followed}");
+                });
+            }
+        }
+    });
+}
+
 /// A key received in pieces, with the response ending in the middle of it.
 #[test]
 fn partial_keys_are_redacted() {
@@ -618,10 +760,18 @@ fn partial_keys_are_redacted() {
         }
     }
     assert!(files >= 2);
+    let shown = text(&h.skein("one", &["show", "-j", &name]).stdout);
     assert!(
         h.state(&name)["state"] == "stopped"
-            && text(&h.skein("one", &["show", "-j", &name]).stdout).contains("your key is")
+            && shown.contains(r#""text":"your key is "#)
+            && shown.contains(r#""reasoning":{"kind":"text","text":"your key is "#),
+        "{shown}"
     );
+    // The reasoning of an interrupted response is displayed but never sent to a model.
+    let before = m.asked();
+    h.skein("one", &["reply", &name, "hi"]);
+    assert_eq!(m.asked(), before + 1);
+    assert!(!m.body(before).to_string().contains("your key is"));
 }
 
 #[test]
@@ -1115,7 +1265,7 @@ fn script_can_stop_work_but_not_lose_it() {
         h.until(name, "working");
     };
     // SIGTERM, for example from a timeout.
-    let o = sh("timeout 1 \"$SKEIN\" ask -n late HANG; echo $?");
+    let o = sh("perl -e 'my $pid = fork; die unless defined $pid; if (!$pid) { exec @ARGV } sleep 1; kill \"TERM\", $pid; waitpid($pid, 0); exit 124' \"$SKEIN\" ask -n late HANG; echo $?");
     assert_eq!(text(&o.stdout), "124\n", "{o:?}");
     assert!(
         text(&o.stderr).ends_with("skein: stopped; try: skein retry late\n"),
@@ -1774,6 +1924,17 @@ fn key_in_a_streamed_response_is_not_displayed() {
         worst.contains("your key is ") && !worst.contains("sk-p"),
         "{worst}"
     );
+    // The same applies to the reasoning.
+    let mut worst = String::new();
+    for piece in ["the key is sk-pl", "anted", "-key, is it", " not?"] {
+        let line = json!({"choices": [{"delta": {"reasoning_content": piece}}]});
+        live.process_line(format!("data: {line}\n").as_bytes());
+        worst += &fs::read_to_string(dir.join("reasoning")).unwrap_or_default();
+    }
+    assert!(
+        worst.starts_with("a text\nthe key is ") && !worst.contains("sk-p"),
+        "{worst}"
+    );
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -2360,6 +2521,26 @@ fn image_is_sent_and_stored_with_the_thread() {
         r#""pictures":[{"bytes":5,"name":"a window.png"},{"bytes":90003,"name":"large.jpg"}]"#
     ));
     assert!(!told.contains("base64") && told.len() < 20_000, "{told}");
+
+    // A picture in the directory is not sent unless the user names it.
+    fs::write(h.0.join("one/unused.png"), b"\x89PNG1").unwrap();
+    let before = m.asked();
+    assert!(h
+        .skein("one", &["ask", "-n", "no-picture", "Describe"])
+        .status
+        .success());
+    h.until("no-picture", "finished");
+    let body = m.body(before);
+    assert!(
+        !body.to_string().contains("image_url") && !body.to_string().contains("unused.png"),
+        "{body}"
+    );
+    assert!(
+        !h.records("no-picture")
+            .iter()
+            .any(|r| matches!(r, Record::Say { pictures, .. } if !pictures.is_empty())),
+        "the journal must not store an unnamed picture"
+    );
 }
 
 #[test]

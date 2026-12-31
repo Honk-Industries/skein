@@ -382,26 +382,38 @@ pub fn flock(birds: usize, pulse: u32, yarn: u8, width: usize) -> Vec<Row> {
         .collect()
 }
 
-/// The file that records that she was sent away, in Skein's state directory. It is separate from
-/// all other data.
+/// The file that records that she was invited. An invitation is the user's choice, so it is kept
+/// with the settings. She does not come uninvited, and neither do the dogs.
 fn mark() -> Option<std::path::PathBuf> {
-    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".local/state/skein/goose-away"))
+    Some(std::path::PathBuf::from(std::env::var_os("HOME")?).join(".config/skein/pets"))
 }
 
-/// If the file cannot be read, it may exist, so she stays away.
-fn is_away_at(file: &std::path::Path) -> bool {
-    file.try_exists().unwrap_or(true)
+/// If the file cannot be read, there is no invitation, so she stays away.
+fn is_invited_at(file: &std::path::Path) -> bool {
+    file.try_exists().unwrap_or(false)
 }
 
-pub fn is_away() -> bool {
-    mark().is_some_and(|file| is_away_at(&file))
+pub fn is_invited() -> bool {
+    mark().is_some_and(|file| is_invited_at(&file))
 }
 
-/// Record whether she stays away. `here` removes the marker file, and otherwise the marker is
-/// created with a private directory.
+/// Whether the environment rules out pets altogether, whatever else asks for them.
+pub fn is_disabled() -> bool {
+    std::env::var("SKEIN_GOOSE").as_deref() == Ok("0")
+}
+
+/// Record whether she is invited. `here` creates the marker file with a private directory, and
+/// otherwise the marker is removed.
 fn keep_at(file: &std::path::Path, here: bool) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     let done = if here {
+        let dir = file.parent().unwrap_or(file);
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .and_then(|()| std::fs::write(file, ""))
+    } else {
         std::fs::remove_file(file).or_else(|error| {
             if error.kind() == std::io::ErrorKind::NotFound {
                 Ok(())
@@ -409,13 +421,6 @@ fn keep_at(file: &std::path::Path, here: bool) -> Result<(), String> {
                 Err(error)
             }
         })
-    } else {
-        let dir = file.parent().unwrap_or(file);
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(dir)
-            .and_then(|()| std::fs::write(file, ""))
     };
     done.map_err(|error| format!("{}: {error}", file.display()))
 }
@@ -431,31 +436,31 @@ mod tests {
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
-    fn dismissal_marker_persists_restores_and_fails_closed_when_unreadable() {
+    fn invitation_persists_is_withdrawn_and_is_ignored_when_unreadable() {
         let base = std::env::temp_dir().join(format!("skein-goose-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        let state = base.join(".local/state/skein");
-        let file = state.join("goose-away");
+        let settings = base.join(".config/skein");
+        let file = settings.join("pets");
 
-        assert!(!is_away_at(&file), "visible by default");
+        assert!(!is_invited_at(&file), "hidden by default");
+        keep_at(&file, true).unwrap();
+        assert!(is_invited_at(&file), "stays once invited");
+
+        // If the settings directory cannot be read, the pets stay hidden.
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o000)).unwrap();
+        assert!(!is_invited_at(&file), "unreadable marker stays hidden");
+        std::fs::set_permissions(&settings, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        // Hiding removes the marker and is idempotent.
         keep_at(&file, false).unwrap();
-        assert!(is_away_at(&file), "stays away once dismissed");
-
-        // Unreadable state directory fails closed (stays hidden).
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o000)).unwrap();
-        assert!(is_away_at(&file), "unreadable marker stays hidden");
-        std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
-
-        // Calling back removes the marker and is idempotent.
-        keep_at(&file, true).unwrap();
-        assert!(!is_away_at(&file));
-        keep_at(&file, true).unwrap();
+        assert!(!is_invited_at(&file));
+        keep_at(&file, false).unwrap();
 
         // Unwritable parent reports an error instead of panicking.
         let readonly = base.join("readonly");
         std::fs::create_dir_all(&readonly).unwrap();
         std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o500)).unwrap();
-        assert!(keep_at(&readonly.join(".local/state/skein/goose-away"), false).is_err());
+        assert!(keep_at(&readonly.join(".config/skein/pets"), true).is_err());
         std::fs::set_permissions(&readonly, std::fs::Permissions::from_mode(0o700)).unwrap();
         let _ = std::fs::remove_dir_all(&base);
     }

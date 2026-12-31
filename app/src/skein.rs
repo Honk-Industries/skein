@@ -55,7 +55,7 @@ const KNOWN: &[&str] = &[
     "with",
     "queue",
     "unsend",
-    "goose",
+    "pets",
     "help",
     "quit",
 ];

@@ -19,6 +19,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -130,7 +131,9 @@ class MockModel(http.server.BaseHTTPRequestHandler):
             }
             parts = ([{"content": first}] if split else []) + [{"tool_calls": [call]}]
         else:
-            parts = [{"content": first}, {"content": say}] if first else [{"content": say}]
+            # A dictionary is sent as it is, such as a piece of reasoning.
+            begin = first if isinstance(first, dict) else {"content": first}
+            parts = [begin, {"content": say}] if first else [{"content": say}]
         usage: dict = {"prompt_tokens": 1200, "completion_tokens": 34, "total_tokens": 1234}
         if model == "paid-mock" and MockModel.cost is not None:
             usage["cost"] = MockModel.cost
@@ -581,6 +584,10 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertLess(late, 1.0, f"partial response latency too high: {late:.3f}s")
         MockModel.hold.set()
         self.assertIsNotNone(p.until(r"All clear\."), p.screen())
+        # The input placeholder is visible while the response is still streaming. Wait for the
+        # turn summary so the answer entry and its references are complete before opening the
+        # turn view.
+        self.assertIsNotNone(p.until(r"● [^\n]*· \$0"), p.screen())
         self.assertIsNotNone(p.until(r"Say something to"))
 
         p.key("Right")
@@ -760,10 +767,24 @@ class TerminalIntegrationTests(unittest.TestCase):
         )
 
         # 7. Real-PTY role escalation consent and mid-confirmation revalidation (PERM-09, PERM-10).
+        # `/role` in a thread lists the increases first, and Esc leaves the thread alone.
+        p.type("/role")
+        p.key("Enter")
+        self.assertIsNotNone(p.until_flat("changes files"), p.screen())
+        p.type("edit")
+        self.assertIsNotNone(p.until_flat("before a copy of clarify-now"), p.screen())
+        p.key("Enter")
+        self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
+        self.assertIn("commands can change this directory", p.flat())
+        p.key("Escape")
+        self.assertIsNotNone(p.until_flat("Role unchanged"), p.screen())
+        names = [t["name"] for t in json.loads(self.home.run("list", "-j")[1])["threads"]]
+        self.assertNotIn("clarify-now-2", names)
+
         p.type("Escalated follow-up")
         p.key("BTab")
         self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
-        self.assertIn("write access", p.flat())
+        self.assertIn("commands can change this directory", p.flat())
         self.assertIn("Enter forks", p.flat())
         # Mutate the target role externally while confirmation is open -> Enter must NOT fork.
         self.assertEqual(self.home.run("role", "-s", "requests=9", "edit")[0], 0)
@@ -823,6 +844,142 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(p2.until("Ctrl-X restore"), p2.screen())
         p2.key("C-x")
         self.assertIsNotNone(p2.until("Saved across restart"), p2.screen())
+
+    def test_pets_are_hidden_by_default_and_shown_on_request(self) -> None:
+        """`--pets` shows the pets for one run, and `/pets` remembers the choice."""
+        feathers = "\u2580|\u2584"
+        self.home.env.pop("SKEIN_GOOSE", None)
+        preference_file = os.path.join(self.home.conf, "pets")
+
+        def start(args: str = "") -> Pane:
+            p = self.open_pane(w=110, h=30, args=args)
+            self.assertIsNotNone(p.until(r"What shall we do\?"), p.screen())
+            return p
+
+        p = start()
+        # The hint comes from the setting that also decides whether anything is drawn.
+        p.type("/honk")
+        self.assertIsNotNone(p.until_flat("The pets are hidden"), p.screen())
+        self.assertNotRegex(p.screen(), feathers)
+        p.key("C-u")
+        p.close()
+
+        p = start("--pets")
+        self.assertIsNotNone(p.until(feathers), p.screen())
+        p.close()
+        self.assertFalse(os.path.exists(preference_file), "--pets must not store a preference")
+
+        p = start()
+        p.type("/pets")
+        p.key("Enter")
+        self.assertIsNotNone(p.until(feathers), p.screen())
+        self.assertTrue(os.path.exists(preference_file))
+        p.close()
+        p = start()
+        self.assertIsNotNone(p.until(feathers), p.screen())
+        p.close()
+
+        code, _, stderr = self.home.run("--pets", "list")
+        self.assertEqual(code, 2)
+        self.assertIn("--pets can't be combined with a command", stderr)
+
+    def test_dates_follow_the_system_on_a_terminal_and_are_fixed_in_a_pipe(self) -> None:
+        """`list` and `cost` use the system format only on a terminal. JSON never uses it."""
+        MockModel.replies[:] = ["Done."]
+        self.assertEqual(self.home.run("ask", "-n", "dated", "Anything")[0], 0)
+        iso = r"\d{4}-\d\d-\d\d"
+        _, listed, _ = self.home.run("list")
+        self.assertRegex(listed, rf"dated .* {iso} \d\d:\d\d ")
+        self.assertRegex(self.home.run("cost")[1], rf"(?m)^{iso}  ")
+        self.assertRegex(self.home.run("cost", "-j")[1], rf'"day":"{iso}"')
+
+        # The locale of the C library does not matter, only the system settings.
+        if sys.platform != "darwin":
+            return
+        wanted = subprocess.run(
+            ["osascript", "-l", "JavaScript", "-e",
+             "ObjC.import('Foundation'); $.NSDateFormatter.localizedStringFromDateDateStyleTimeStyle($.NSDate.date, 1, 0).js"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        p = self.open_pane(w=110, h=30, args="cost")
+        self.assertIsNotNone(p.until("EXIT 0"), p.screen())
+        self.assertIn(wanted, p.screen())
+
+    def test_reasoning_is_collapsed_and_opens_live_and_later(self) -> None:
+        """Reasoning is one line. Its page grows while the model works and remains available."""
+        MockModel.hold.clear()
+        MockModel.replies[:] = [({"reasoning_content": "Counting the zebras."}, "Seven zebras.")]
+        p = self.open_pane(w=100, h=30)
+        self.assertIsNotNone(p.until(r"What shall we do\?"), p.screen())
+        p.type("How many?")
+        p.key("Enter")
+        self.assertIsNotNone(p.until(r"reasoning · /1"), p.screen())
+        self.assertNotIn("Counting", p.screen())
+        p.type("/1")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Counting the zebras"), p.screen())
+        self.assertIn("still being received", p.flat())
+        MockModel.hold.set()
+        self.assertIsNotNone(p.until("from the model *$|from the model *\n"), p.screen())
+        self.assertIn("Counting the zebras", p.screen())
+        p.key("Escape")
+        self.assertIsNotNone(p.until(r"Seven zebras\."), p.screen())
+        self.assertIsNotNone(p.until(r"● "), p.screen())
+        lines = p.history()
+        self.assertEqual(lines.count("reasoning · /1"), 1, lines)
+        self.assertLess(lines.index("reasoning · /1"), lines.index("Seven zebras."))
+        self.assertNotIn("interrupted", lines)
+        p.close()
+
+        # The line precedes an answer that is printed as it arrives.
+        MockModel.hold.clear()
+        MockModel.replies[:] = [({"reasoning_content": "Hm.", "content": "First part.\n\n"}, "Second part.")]
+        p = self.open_pane(w=100, h=30)
+        self.assertIsNotNone(p.until(r"What shall we do\?"), p.screen())
+        p.type("And now?")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("First part"), p.screen())
+        MockModel.hold.set()
+        self.assertIsNotNone(p.until("Second part"), p.screen())
+        self.assertIsNotNone(p.until(r"● "), p.screen())
+        lines = p.history()
+        order = [lines.index(x) for x in ("reasoning · /1", "First part.", "Second part.")]
+        self.assertEqual(order, sorted(order), lines)
+        self.assertEqual([lines.count(x) for x in ("reasoning · /1", "First part.")], [1, 1], lines)
+        self.assertNotIn("interrupted", lines)
+
+        # Encrypted data becomes known only with the complete answer and does not divide it.
+        MockModel.hold.clear()
+        hidden = {"type": "reasoning.encrypted", "data": "opaque", "index": 0}
+        begin = {"reasoning_details": [hidden], "content": "Third part.\n\n"}
+        MockModel.replies[:] = [(begin, "Fourth part.")]
+        p.type("And then?")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Third part"), p.screen())
+        MockModel.hold.set()
+        self.assertIsNotNone(p.until("not readable"), p.screen())
+        lines = p.history()
+        order = [lines.index(x) for x in ("Third part.", "Fourth part.", "reasoning not readable")]
+        self.assertEqual(order, sorted(order), lines)
+
+        # Reasoning received before a stop is kept, so its number remains valid.
+        MockModel.hold.clear()
+        MockModel.replies[:] = [({"reasoning_content": "Hm.", "content": "Fifth part.\n\n"}, "Never.")]
+        p.type("Go on.")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Fifth part"), p.screen())
+        p.type("/stop")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("You stopped it"), p.screen())
+        MockModel.hold.set()
+        MockModel.replies[:] = [{"command": "seq 1 5"}, "Counted."]
+        p.type("Count.")
+        p.key("Enter")
+        self.assertIsNotNone(p.until("Counted"), p.screen())
+        self.assertIn("/3", p.screen())
+        p.type("/2")
+        p.key("Enter")
+        self.assertIsNotNone(p.until(r"reasoning · from the model *\n\s*Hm\."), p.screen())
 
     # DESIGN.md WORK-01
     def test_detached_work_survives_quit_window_close_sigkill_and_binary_upgrade(self) -> None:

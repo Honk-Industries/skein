@@ -337,6 +337,9 @@ impl Session {
         command.args([
             "--verbose",
             "--include-partial-messages",
+            // Current models otherwise return empty thinking blocks.
+            "--thinking-display",
+            "summarized",
             "--no-session-persistence",
             "--restricted",
         ]);
@@ -618,6 +621,9 @@ struct Reading {
     /// Claude Code rejected a call and continued by itself, so it is not waiting for a result from
     /// Skein.
     continued_by_itself: bool,
+    /// The thinking blocks, and the index of the last readable one.
+    items: Vec<Value>,
+    thinking: Option<usize>,
     /// The HTTP status of a refusal by the provider, if any.
     http: Option<u16>,
     /// Why the request may not have been covered by the subscription.
@@ -797,7 +803,13 @@ impl Reading {
             "content_block_start" => {
                 match e["content_block"]["type"].as_str().unwrap_or_default() {
                     "text" if !self.text.is_empty() => self.text += "\n\n",
-                    "text" | "thinking" | "redacted_thinking" => {}
+                    "text" => {}
+                    // Without the signature, because the reasoning is never returned.
+                    "thinking" => {
+                        self.thinking = Some(self.items.len());
+                        self.items.push(json!({"type": "thinking", "thinking": text(&e["content_block"]["thinking"])}));
+                    }
+                    "redacted_thinking" => self.items.push(json!({"type": "redacted_thinking"})),
                     "tool_use" => {
                         let name = text(&e["content_block"]["name"]);
                         self.continued_by_itself |= !tools.contains(&name);
@@ -812,6 +824,11 @@ impl Reading {
             }
             "content_block_delta" => {
                 self.text += e["delta"]["text"].as_str().unwrap_or_default();
+                if let (Some(at), Some(more)) = (self.thinking, e["delta"]["thinking"].as_str()) {
+                    if let Value::String(all) = &mut self.items[at]["thinking"] {
+                        all.push_str(more);
+                    }
+                }
                 if let Some(call) = self.calls.get_mut(&at) {
                     call[2] += e["delta"]["partial_json"].as_str().unwrap_or_default();
                 }
@@ -888,6 +905,7 @@ impl Reading {
                 .and_then(|d| d["thinking_tokens"].as_u64()),
             text: self.text,
             tool_calls,
+            items: self.items,
             raw: self.raw,
             error,
             ..ModelReply::without_reply(status, billing, String::new())

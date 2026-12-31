@@ -37,6 +37,7 @@ use skein::sandbox::View;
 use skein::spend::Spend;
 use skein::subagents::{self, SubagentJob};
 use skein::terms::{pin, Route, RunSettings, Subagent, TermChanges, Terms, UNPINNED};
+use skein_shared::text::{display_width, pad_right};
 use std::cell::{OnceCell, RefCell};
 use std::fs::DirBuilder;
 use std::fs::File;
@@ -1145,7 +1146,7 @@ impl Listener for OutputFollower {
                 working: Err(e), ..
             }
             | FollowUpdate::State { tail: Err(e), .. } => return Err(e),
-            FollowUpdate::State { .. } => {}
+            FollowUpdate::PartialReasoning { .. } | FollowUpdate::State { .. } => {}
         }
         Ok(())
     }
@@ -2212,12 +2213,15 @@ fn list_messages(t: &Thread, as_json: bool) -> Result<i32, Fail> {
         write_stdout(&format!("{}\n", json!({"skein_fork": 1, "messages": rows})))?;
         return Ok(0);
     }
-    for row in &rows {
-        let time = row["at"]
-            .as_u64()
-            .map_or(String::new(), threads::format_time);
+    let times: Vec<String> = rows
+        .iter()
+        .map(|row| row["at"].as_u64().map_or(String::new(), threads::show_time))
+        .collect();
+    let times_wide = times.iter().map(|t| display_width(t)).max().unwrap_or(0);
+    for (row, time) in rows.iter().zip(&times) {
+        let time = pad_right(time, times_wide.max(16));
         let text = single_line(row["text"].as_str().unwrap_or("")).to_string();
-        write_stdout(&format!("{:>4}  {time:16}  {text}\n", row["number"]))?;
+        write_stdout(&format!("{:>4}  {time}  {text}\n", row["number"]))?;
     }
     if rows.is_empty() {
         write_stderr("This thread has only one message, so it can only be copied as a whole.");

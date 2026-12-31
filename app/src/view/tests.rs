@@ -211,19 +211,31 @@ fn cost_table_fits_a_narrow_window() {
         },
         missing: Vec::new(),
     };
+    // On a terminal, the days are shown in the format of the system settings.
+    let in_system_format = |text: &str| {
+        ["2026-12-25", "2026-12-26"]
+            .iter()
+            .fold(text.to_string(), |text, day| {
+                let shown = date::show_day(day);
+                text.replace(&format!("{day}  "), &format!("{}  ", pad(&shown, 10)))
+                    .replace(day, &shown)
+            })
+    };
     let table = "DAY         MODEL       THROUGH                     SETTLED  UNKNOWN   PLAN\n\
                  2026-12-25  luna        openrouter.ai                 $0.12        2      -\n\
                  2026-12-26  luna        openrouter.ai                 $0.01        -      -\n\
                  2026-12-26  web search  parallel at eu.parallel.ai        -        5      -\n\
                  total                                                 $0.13        7      -\n";
+    let table = &in_system_format(table);
     assert!(
-        all_of(&costs(&all, 100)).starts_with(table),
+        all_of(&costs(&all, 100)).starts_with(table.as_str()),
         "{}",
         all_of(&costs(&all, 100))
     );
     let rows = all_of(&costs(&all, 44));
     let head = "2026-12-25\n  luna                                 $0.12\n    openrouter.ai · 2 unknown\n2026-12-26\n  luna                                 $0.01\n    openrouter.ai\n  web search\n    parallel at eu.parallel.ai · 5 unknown\n";
-    assert!(rows.starts_with(head), "{rows}");
+    let head = &in_system_format(head);
+    assert!(rows.starts_with(head.as_str()), "{rows}");
     assert!(
         rows.contains("total                                  $0.13\n    7 unknown\n"),
         "{rows}"
@@ -436,7 +448,7 @@ fn page_opens_at_the_quoted_text() {
 fn cited_page_that_was_never_read_is_reported() {
     let m = swarm("Yes.");
     let lead = m.get("t").unwrap();
-    let rows = all_of(&subagents(&m, lead, 100, 40));
+    let rows = all_of(&subagents(&m, lead, 100, 40, false));
     assert!(
         rows.contains("1.txt  docs.example/landlock.html")
             && rows.contains("7.txt: there is no such page"),
@@ -969,7 +981,7 @@ fn subagents_page_keeps_failure_reasons_under_height_pressure() {
     let m = model_of(events, base + 1000);
     let lead = m.get("lead").unwrap();
     for height in [6, 10, 20] {
-        let page = subagents(&m, lead, 60, height);
+        let page = subagents(&m, lead, 60, height, false);
         let text = all_of(&page);
         for reason in reasons {
             assert!(text.contains(reason), "height {height}: {text}");
@@ -1848,4 +1860,69 @@ fn detail_numbers_skip_quiet_and_short_tools_and_link_to_entry_indices() {
     assert!(page[0].links.iter().any(
         |(_, target)| matches!(target, Target::Link(_, inner) if **inner == Target::Detail(5))
     ));
+}
+
+#[test]
+fn reasoning_is_one_line_that_names_its_kind_and_opens_a_page() {
+    let think = |kind, text: &str, live| Ev::Reasoning {
+        kind,
+        text: text.into(),
+        live,
+    };
+    let opened = Ev::Open {
+        title: "Is it so?".into(),
+        role: "look".into(),
+        route: "m".into(),
+        reach: String::new(),
+        blind: false,
+        lead: false,
+        timed: true,
+    };
+    let mut events = vec![
+        opened,
+        Ev::Turn,
+        think(ReasoningKind::Text, "Weighing **both** sides.", false),
+        think(ReasoningKind::Summary, "Compared both.", false),
+        think(ReasoningKind::Encrypted, "", false),
+        Ev::Text("It is so.".into()),
+        Ev::Turn,
+        think(ReasoningKind::Encrypted, "", false),
+        think(ReasoningKind::Encrypted, "", false),
+        Ev::Text("Still so.".into()),
+        think(ReasoningKind::Text, "Not done", true),
+    ];
+    let model = |events: &[Ev]| {
+        let event = |ev: &Ev| Event {
+            at: 1,
+            who: "t".into(),
+            ev: ev.clone(),
+        };
+        model_of(events.iter().map(event).collect(), 1000)
+    };
+    let m = model(&events);
+    let agent = m.get("t").unwrap();
+    let shown = row_text(&rows_between(agent, 0, agent.entries.len(), 80));
+    assert!(
+        shown.contains("reasoning · /1") && shown.contains("reasoning summary · /2"),
+        "{shown}"
+    );
+    // The text itself is collapsed. Data that cannot be read is mentioned once in a turn, and only
+    // if there is nothing else.
+    assert!(
+        !shown.contains("Weighing") && shown.matches("not readable").count() == 1,
+        "{shown}"
+    );
+    let page = |agent: &Agent, no| all_of(&detail_page(agent, detail(agent, no).unwrap(), 80));
+    assert!(page(agent, 1).contains("from the model") && page(agent, 1).contains("Weighing both"));
+    assert!(page(agent, 2).contains("written by the provider"));
+    assert!(page(agent, 3).contains("still being received") && page(agent, 3).contains("Not done"));
+    // Ctrl-O still refers to commands.
+    assert_eq!(last_detail(agent), None);
+
+    // An interrupted response removes its reasoning while the page may be open.
+    let gone = detail(agent, 3).unwrap();
+    events.pop();
+    let m = model(&events);
+    let page = all_of(&detail_page(m.get("t").unwrap(), gone, 80));
+    assert!(page.contains("no longer available"), "{page}");
 }

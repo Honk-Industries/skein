@@ -558,6 +558,15 @@ fn resource_usage_is_shown_to_the_user_but_not_the_model() {
         sent.contains("done") && !sent.contains("_us") && !sent.contains("peak_rss"),
         "{sent}"
     );
+    assert!(
+        !notes.to_lowercase().contains("energy")
+            && !notes.to_lowercase().contains("joule")
+            && !notes.to_lowercase().contains("kwh")
+            && !sent.to_lowercase().contains("energy")
+            && !sent.to_lowercase().contains("joule")
+            && !sent.to_lowercase().contains("kwh"),
+        "energy use must not be inferred: {notes}\n{sent}"
+    );
 }
 
 /// In a real run, a model claimed to have read every line of a file although the output had been
@@ -2258,6 +2267,10 @@ fn metered_run_stops_at_the_threshold_before_sending() {
     };
     let err = run("a").unwrap_err();
     assert!(err.contains("stop line $5"), "{err}");
+    assert!(
+        !err.to_lowercase().contains("cap"),
+        "a spending threshold must not be described as a cap: {err}"
+    );
     let (t, _) = journal::read(&dir).unwrap();
     assert!(!t.has_effect("a"), "no engine may be started");
 }
@@ -2504,11 +2517,23 @@ fn first_run_suggests_config_which_creates_the_settings() {
             .stderr(Stdio::piped());
         config.spawn().unwrap()
     };
-    for child in [twice(), twice(), twice()] {
-        let o = child.wait_with_output().unwrap();
+    let starts: Vec<Output> = [twice(), twice(), twice()]
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    for o in &starts {
         assert!(
             o.status.code() == Some(1) && text(&o.stderr).is_empty(),
             "{o:?}"
+        );
+    }
+    if !cfg!(target_os = "macos") {
+        assert!(
+            starts.iter().any(|o| text(&o.stdout).contains(
+                "On this system, Skein currently supports conversation only, because sandboxing is not implemented."
+            )),
+            "{:?}",
+            starts.iter().map(|o| text(&o.stdout)).collect::<Vec<_>>()
         );
     }
     let o = home.skein(&["config"]);
@@ -2525,20 +2550,36 @@ fn first_run_suggests_config_which_creates_the_settings() {
         ),
         "{said}"
     );
-    assert!(
-        said.contains(
-            "Claude subscription: detected claude — run skein config in a terminal to confirm extra usage is off and enable Claude routes"
-        ),
-        "{said}"
-    );
+    if cfg!(target_os = "macos") {
+        assert!(
+            said.contains(
+                "Claude subscription: detected claude — run skein config in a terminal to confirm extra usage is off and enable Claude routes"
+            ),
+            "{said}"
+        );
+    } else {
+        assert!(
+            !said.contains("Claude subscription: detected claude"),
+            "{said}"
+        );
+    }
     assert!(!home.config().join("routes/sonnet.json").exists());
     assert!(!home.config().join("routes/sol.json").exists());
     let look: Value =
         serde_json::from_slice(&fs::read(home.config().join("roles/look.json")).unwrap()).unwrap();
     assert_eq!(look["routes"], json!([]), "{look}");
-    let edit: Value =
-        serde_json::from_slice(&fs::read(home.config().join("roles/edit.json")).unwrap()).unwrap();
-    assert_eq!(edit["routes"], json!([]), "{edit}");
+    if cfg!(target_os = "macos") {
+        let edit: Value =
+            serde_json::from_slice(&fs::read(home.config().join("roles/edit.json")).unwrap())
+                .unwrap();
+        assert_eq!(edit["routes"], json!([]), "{edit}");
+    } else {
+        assert!(
+            look["view"].is_null(),
+            "without sandboxing the look role has no file access: {look}"
+        );
+        assert!(!home.config().join("roles/edit.json").exists());
+    }
     // Without a terminal, Skein does not request confirmation, and it does not accept piped input
     // as an answer.
     let mut config = Command::new(env!("CARGO_BIN_EXE_skein"));
@@ -2610,11 +2651,16 @@ fn first_run_suggests_config_which_creates_the_settings() {
         let o = home.skein(&["config"]);
         assert!(text(&o.stdout).contains(said), "{o:?}");
     }
+    let roles = if cfg!(target_os = "macos") {
+        "edit, look"
+    } else {
+        "look"
+    };
     let o = home.skein(&["config"]);
     let said = text(&o.stdout);
     assert!(
         o.status.success()
-            && said.contains("edit, look with sonnet: ready")
+            && said.contains(&format!("{roles} with sonnet: ready"))
             && !said.contains("new:"),
         "{said}"
     );
@@ -2622,7 +2668,9 @@ fn first_run_suggests_config_which_creates_the_settings() {
 
     // Existing settings: a new local route is usable and no route files are auto-seeded for it.
     fs::remove_file(&file).unwrap();
-    fs::remove_file(home.config().join("roles/edit.json")).unwrap();
+    if cfg!(target_os = "macos") {
+        fs::remove_file(home.config().join("roles/edit.json")).unwrap();
+    }
     home.write(
         "routes/mine.json",
         &json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}),
@@ -2630,7 +2678,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     home.write("roles/look.json", &json!({"routes": ["mine"]}));
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
-        said.contains("edit, look with mine: ready") && !said.contains("no role allows"),
+        said.contains(&format!("{roles} with mine: ready")) && !said.contains("no role allows"),
         "{said}"
     );
     // A Claude route with a different name is used for the first role.
@@ -2722,17 +2770,29 @@ fn role_without_file_access_gets_no_exec_tool() {
         let o = home.skein(args);
         (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
     };
-    home.write(
-        "roles/look.json",
-        &json!({"routes": ["mock"], "system_prompt": "Look.", "view": {"read": ["."]}}),
-    );
+    let look = if cfg!(target_os = "macos") {
+        json!({"routes": ["mock"], "system_prompt": "Look.", "view": {"read": ["."]}})
+    } else {
+        json!({"routes": ["mock"], "system_prompt": "Look."})
+    };
+    home.write("roles/look.json", &look);
     home.write(
         "roles/talk.json",
         &json!({"routes": ["other", "mock"], "system_prompt": "Talk."}),
     );
     home.write("roles/torn.json", &json!({"routes": ["mock"], "tools": {}}));
     let all = run(&["role"]).1;
-    assert!(all.starts_with("look      can read this directory · mock · Look.\ntalk      no file access · other (+1 more) · Talk.\ntorn      not usable: "), "{all}");
+    let look_reach = if cfg!(target_os = "macos") {
+        "can read this directory"
+    } else {
+        "no file access"
+    };
+    assert!(
+        all.starts_with(&format!(
+            "look      {look_reach} · mock · Look.\ntalk      no file access · other (+1 more) · Talk.\ntorn      not usable: "
+        )),
+        "{all}"
+    );
     // The routes are those of the role.
     assert!(run(&["model"]).1.starts_with("* mock"));
     assert!(run(&["model", "-r", "talk"])
@@ -2838,6 +2898,9 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
 
 #[test]
 fn delegate_command_and_flag_persist_and_unpin_delegation_style() {
+    if !cfg!(target_os = "macos") {
+        return; // Delegation requires file access, which requires the macOS sandbox.
+    }
     let (url, seen) = serve(vec![says("ok")]);
     let home = Home::new(&url);
     home.write(

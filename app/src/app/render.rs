@@ -1205,7 +1205,12 @@ impl App {
             let rows = bottom.len() - 1;
             return self.term.print(&[], &bottom, rows, (cur.0 + 1, cur.1));
         };
-        let done = |entry: &Entry| !matches!(entry, Entry::Tool { end: None, .. });
+        let done = |entry: &Entry| {
+            !matches!(
+                entry,
+                Entry::Tool { end: None, .. } | Entry::Reasoning { live: true, .. }
+            )
+        };
         let details = view::DetailIndex::of(agent);
         let mut from = self.printed.get(who).copied().unwrap_or(0);
         // Making the window much smaller can move a short conversation out of view.
@@ -1257,6 +1262,7 @@ impl App {
             }
             self.last_thread = Some(who.to_string());
             self.streamed = 0;
+            self.reasoned = None;
             self.unfinished.clear();
         }
         // Warn about outdated references when a conversation is reopened. In a thread without a
@@ -1266,6 +1272,8 @@ impl App {
         } else {
             Vec::new()
         };
+        // A line for reasoning that became known only after its answer had been printed.
+        let mut late: Vec<Row> = Vec::new();
         while from < agent.entries.len() && done(&agent.entries[from].1) {
             // Consecutive file reads are combined into one line when the last one is known.
             let span = view::span(agent, from);
@@ -1277,14 +1285,21 @@ impl App {
                 break;
             }
             let rows = view::entry_rows_with(agent, from, width, &details);
+            let was_printed = self.reasoned.take();
+            if matches!(agent.entries[from].1, Entry::Reasoning { .. }) {
+                // The streamed text that follows it is kept.
+                if was_printed.is_none() && self.streamed == 0 {
+                    lines.extend(rows);
+                } else if was_printed.is_none() {
+                    late = rows;
+                }
+                from += span;
+                continue;
+            }
             let is_prose = matches!(agent.entries[from].1, Entry::Prose(_));
             if (self.streamed > 0 || !self.unfinished.is_empty()) && !is_prose {
                 lines.append(&mut self.unfinished);
-                lines.push(vec![(
-                    S::Bad,
-                    "  … the response was interrupted here. This text is not stored in the thread."
-                        .into(),
-                )]);
+                lines.push(view::interrupted(was_printed));
             }
             if matches!(&agent.entries[from].1, Entry::Ask(q) if agent.ask.as_ref().is_some_and(|o| o.id == q.id))
             {
@@ -1295,10 +1310,12 @@ impl App {
                 _ => 0,
             };
             lines.extend(rows.into_iter().skip(skip));
+            lines.append(&mut late);
             self.streamed = 0;
             self.unfinished.clear();
             from += span;
         }
+        lines.append(&mut late);
         if !gone.is_empty() {
             let notice = match &gone[..] {
                 [one] => {
@@ -1322,10 +1339,21 @@ impl App {
         if from < agent.entries.len() && done(&agent.entries[from].1) {
             live.extend(view::entry_rows_with(agent, from, width, &details));
         }
+        let mut reasoning = match agent.entries.get(from) {
+            Some((_, Entry::Reasoning { live: true, .. })) if self.reasoned.is_none() => {
+                view::entry_rows_with(agent, from, width, &details)
+            }
+            _ => Vec::new(),
+        };
         if let Some(partial) = &agent.partial {
             // Complete lines are moved to the scrollback. The incomplete one remains here.
             let whole = crate::text::settled(partial);
             if whole.len() > self.streamed {
+                // The reasoning precedes the text.
+                if !reasoning.is_empty() {
+                    self.reasoned = details.no(from);
+                }
+                lines.append(&mut reasoning);
                 lines.extend(view::written(whole, width).into_iter().skip(rows_of_prefix(
                     partial,
                     self.streamed,
@@ -1338,10 +1366,12 @@ impl App {
                 .skip(rows_of_prefix(partial, self.streamed, width))
                 .collect();
             self.unfinished = rest.clone();
+            live.append(&mut reasoning);
             let kept_rows = (self.term.h / 2).max(2);
             let skip = rest.len().saturating_sub(kept_rows);
             live.extend(rest.into_iter().skip(skip));
         }
+        live.append(&mut reasoning);
         // The state of the thread is displayed next to the input line, and the text next to the
         // previous text.
         let text = live.len();

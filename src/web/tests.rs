@@ -32,6 +32,39 @@ fn search(number: u64, by: &str) -> Record {
     }
 }
 
+// DESIGN.md WEB-09
+#[test]
+fn waiting_for_a_shared_page_has_a_time_limit() {
+    let thread = std::env::temp_dir().join(format!(
+        "skein-web-lock-{}-{}",
+        std::process::id(),
+        crate::durability::random_hex().unwrap()
+    ));
+    fs::create_dir_all(&thread).unwrap();
+    let cache = PageCache::open(&thread).unwrap();
+    let first = cache
+        .lock("page", Instant::now() + Duration::from_secs(5))
+        .unwrap();
+    let until = Instant::now() + Duration::from_millis(100);
+    let (started, begun) = std::sync::mpsc::channel();
+    let waiter = std::thread::spawn(move || {
+        let _ = started.send(());
+        cache.lock("page", until)
+    });
+    begun.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    drop(first);
+    let err = match waiter.join().unwrap() {
+        Ok(_) => panic!("waiting for the page lock must time out"),
+        Err(err) => err,
+    };
+    assert!(
+        err.contains("wait timed out before lock was acquired"),
+        "{err}"
+    );
+    let _ = fs::remove_dir_all(&thread);
+}
+
 // DESIGN.md WEB-07 WEB-08 SRCH-06
 #[test]
 fn sources_preserve_exact_classification_validation_and_deduplication() {

@@ -103,6 +103,17 @@ pub enum DiffersKind {
     Info,
 }
 
+/// What the provider returned about the model's reasoning.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ReasoningKind {
+    /// The reasoning itself, according to the provider.
+    Text,
+    /// A summary.
+    Summary,
+    /// Data that only the provider can read.
+    Encrypted,
+}
+
 #[derive(Clone, Debug)]
 pub enum Ev {
     /// `lead`: the message was written by the model of the lead, not by the user. `timed`: whether
@@ -133,6 +144,13 @@ pub enum Ev {
     },
     /// Text that is still being received. Not stored in the journal and may be discarded.
     Partial(String),
+    /// The reasoning of a response. Shared, because all events are copied for every update.
+    /// `live`: still being received and not stored in the journal yet.
+    Reasoning {
+        kind: ReasoningKind,
+        text: std::sync::Arc<str>,
+        live: bool,
+    },
     /// Used only in recordings: the text being typed by the user.
     Draft(String),
     /// The provider reports a deviation from the request.
@@ -882,6 +900,15 @@ pub trait World {
         _changes: &[String],
         _prune: bool,
     ) -> Result<RolePreview, String> {
+        Err("This information is not available here.".into())
+    }
+    /// What role `to` allows in addition to role `from`, as compared by the engine.
+    fn role_increases(
+        &self,
+        _from: &str,
+        _to: &str,
+        _folder: Option<&str>,
+    ) -> Result<Vec<String>, String> {
         Err("This information is not available here.".into())
     }
     /// Change settings of a role, each as `key=value`. `like`: create the role, based on this one.

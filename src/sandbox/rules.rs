@@ -71,8 +71,8 @@ pub(super) fn is_protected(name: &str) -> bool {
 /// beginning. Every other file whose name begins with one of these names, followed by anything but
 /// a letter, is also hidden, because it is probably a copy or a variant, such as `.env.local`,
 /// `.env~` or `id_rsa_work`. These lists determine both the rules for the sandbox and `is_hidden`.
-/// They are described in the README. Shared beginnings are not repeated, because this makes the
-/// sandbox noticeably faster.
+/// The manual and `docs/design/security.md` describe the rules and their gaps. Shared beginnings
+/// are not repeated, because this makes the sandbox noticeably faster.
 pub(super) const SECRET_FILES: [&str; 8] = [
     "env",
     "envrc",
@@ -280,4 +280,27 @@ pub(super) fn git_config_rule() -> String {
         r##"(deny (with errno ENOENT) file-read* file-test-existence
   (require-all (regex #"/\.{git}/({modules}/.*/)?{config}(\.{others}|{copy})$") (require-not {refs})))"##
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // DESIGN.md CMD-04
+    #[test]
+    fn protected_names_and_git_suffixes_are_recognized() {
+        for name in PROTECTED_NAMES {
+            assert!(is_protected(name), "protected name {name}");
+            assert!(
+                is_protected(&name.to_uppercase()),
+                "protected name in another case {name}"
+            );
+        }
+        for name in ["x.git", "X.GIT", ".git", "repo.git"] {
+            assert!(is_protected(name), "Git suffix {name}");
+        }
+        for name in ["git", "head.txt", ".cargo2", ".vscode-old", "mcp.json"] {
+            assert!(!is_protected(name), "ordinary name {name}");
+        }
+    }
 }

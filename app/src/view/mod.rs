@@ -5,13 +5,15 @@
 use crate::cited::{follow, CitationStatus, Seen};
 use crate::code::Ref;
 use crate::event::{
-    Ask, CostRow, Costs, Diff, How, McpPage, McpServerView, Ms, RoleFile, Sent, Stats, Sum, Usage,
+    Ask, CostRow, Costs, Diff, How, McpPage, McpServerView, Ms, ReasoningKind, RoleFile, Sent,
+    Stats, Sum, Usage,
 };
 use crate::model::{Agent, Entry, Model, Spend, State};
 use crate::text::{
     clean, cut, display_width, model_style, one_line, pad, prose, row_width, spread, wrap_row, Row,
     S,
 };
+use skein_shared::date::{self, Part};
 
 // Text uses the full width of the window. The layout of a page can depend on the width.
 
@@ -234,40 +236,49 @@ pub fn cost(spend: &Spend) -> String {
     parts.join(" + ")
 }
 
-/// An absolute time rather than an age, so that it remains correct without redrawing.
-pub fn clock(at: Ms, now: Ms) -> String {
-    let tm = |ms: Ms| unsafe {
-        let seconds = (ms / 1000) as _;
+fn local_time(at: Ms) -> libc::tm {
+    let seconds = (at / 1000) as _;
+    unsafe {
         let mut out: libc::tm = std::mem::zeroed();
         libc::localtime_r(&seconds, &mut out);
         out
-    };
-    let (local, current) = (tm(at), tm(now));
+    }
+}
+
+/// An absolute time rather than an age, so that it remains correct without redrawing. The format
+/// follows the system settings where they are available.
+pub fn clock(at: Ms, now: Ms) -> String {
+    let (local, current) = (local_time(at), local_time(now));
     let time = format!("{:02}:{:02}", local.tm_hour, local.tm_min);
     if (local.tm_year, local.tm_yday) == (current.tm_year, current.tm_yday) {
-        return time;
+        return date::local(at, Part::Time).unwrap_or(time);
     }
     if now.saturating_sub(at) < 6 * 24 * 3600 * 1000 {
+        if let Some(shown) = date::local(at, Part::WeekdayAndTime) {
+            return shown;
+        }
         return format!(
             "{} {time}",
             ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][local.tm_wday as usize % 7]
         );
     }
-    format!(
-        "{}-{:02}-{:02}",
-        local.tm_year + 1900,
-        local.tm_mon + 1,
-        local.tm_mday
-    )
+    date::local(at, Part::Date).unwrap_or_else(|| {
+        format!(
+            "{}-{:02}-{:02}",
+            local.tm_year + 1900,
+            local.tm_mon + 1,
+            local.tm_mday
+        )
+    })
+}
+
+/// The hour of the day in the local time zone, from 0 to 23.
+pub(crate) fn hour(at: Ms) -> i32 {
+    local_time(at).tm_hour
 }
 
 pub fn month_day(at: Ms) -> (i32, i32) {
-    let seconds = (at / 1000) as _;
-    let tm = unsafe {
-        let mut out: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&seconds, &mut out);
-        out
-    };
+    let tm = local_time(at);
     (tm.tm_mon + 1, tm.tm_mday)
 }
 

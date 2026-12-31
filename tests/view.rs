@@ -441,7 +441,7 @@ fn probe() -> &'static Path {
     BUILT.get_or_init(|| {
         let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("view-probe");
         fs::create_dir_all(&dir).unwrap();
-        fs::write(dir.join("p.c"), include_str!("view_probe.c")).unwrap();
+        fs::write(dir.join("p.c"), include_str!("fixtures/view_probe.c")).unwrap();
         let built = Command::new("cc")
             .args(["-w", "-o"])
             .args([dir.join("p"), dir.join("p.c")])
@@ -762,6 +762,76 @@ fn command_ends_when_skein_exits() {
     // The command also ends if it has sent a signal to its whole group and survived it.
     stopped_by(libc::SIGKILL, "trap '' TERM; kill 0; ", "7654327");
     stopped_by(libc::SIGKILL, "trap '' ALRM; kill -ALRM 0; ", "7654328");
+}
+
+// DESIGN.md CMD-10
+#[test]
+fn process_surviving_skein_sigkill_stays_sandboxed() {
+    let dir = Dir::new();
+    let inside = dir.inside();
+    let secret = dir.0.join("secret.txt");
+    fs::write(&secret, "SECRET_VALUE").unwrap();
+    let result = inside.join("result.txt");
+    let go = inside.join("go");
+    let command = format!(
+        "perl -MPOSIX -e 'fork and exit; setsid; if (!fork) {{ system(\"echo alive > {}\"); while (!-e \"{}\") {{ select(undef, undef, undef, 0.05) }} system(\"cat {} >> {} 2>&1\") }}' & sleep 60",
+        result.display(),
+        go.display(),
+        secret.display(),
+        result.display()
+    );
+    let (url, _) = serve(vec![calls(&[&command])]);
+    let cfg = dir.0.join("cfg.json");
+    let settings = json!({"route": {"base_url": url, "model": "mock", "billing": "local"},
+        "view": {"read": [inside], "write": [inside]}, "limits": {"max_wall_seconds": 60}});
+    fs::write(&cfg, settings.to_string()).unwrap();
+    let thread_dir = dir.0.join("thread");
+    let mut run =
+        Command::new(Path::new(env!("CARGO_BIN_EXE_skein")).with_file_name("examples/run"))
+            .args(["--prompt", "go", "--config"])
+            .arg(&cfg)
+            .arg("--thread")
+            .arg(&thread_dir)
+            .env("HOME", &dir.0)
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+    let began = Instant::now();
+    while fs::read_to_string(&result).map_or(true, |shown| shown.trim() != "alive") {
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "detached process did not start"
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    unsafe { libc::kill(run.id() as libc::pid_t, libc::SIGKILL) };
+    run.wait().unwrap();
+    assert_eq!(
+        fs::read_to_string(&result).unwrap().trim(),
+        "alive",
+        "the detached process must wait for the test after Skein is killed"
+    );
+    fs::write(&go, "").unwrap();
+    let began = Instant::now();
+    let shown = loop {
+        if let Ok(shown) = fs::read_to_string(&result) {
+            let trimmed = shown.trim();
+            if trimmed.starts_with("alive") && trimmed.len() > "alive".len() {
+                break shown;
+            }
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "detached process did not survive or write a result: {:?}",
+            fs::read_to_string(&result).ok()
+        );
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert!(!shown.contains("SECRET_VALUE"), "{shown}");
+    assert!(
+        shown.contains("Operation not permitted") || shown.contains("Permission denied"),
+        "the surviving process must remain sandboxed: {shown}"
+    );
 }
 
 // DESIGN.md CMD-10

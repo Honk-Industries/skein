@@ -185,7 +185,9 @@ impl Home {
     fn new(models: &str, web: &str, names: Value) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let n = N.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!("skein-web-{}-{n}", std::process::id()));
+        // A test expects this number to be private. The final 7 prevents a round number such as
+        // 37000, which Skein treats as public.
+        let p = std::env::temp_dir().join(format!("skein-web-{}7-{n}", std::process::id()));
         for d in ["work", "tmp", ".config/skein/roles", ".config/skein/routes"] {
             fs::create_dir_all(p.join(d)).unwrap();
         }
@@ -711,6 +713,25 @@ fn unreadable_page_content_is_reported() {
         text(&r[5]["warnings"]).contains("lists or discussions may be incomplete"),
         "{}",
         r[5]
+    );
+}
+
+// DESIGN.md WEB-07
+#[test]
+fn truncated_page_notice_is_reported() {
+    let (url, _) = models();
+    let (at, _) = sites(|_, _| page(&format!("<p>{}</p>", "word ".repeat(900_000))));
+    let home = Home::new(&url, &at, json!({}));
+    home.send("https://a.example/large", "open 1; say done");
+    let r = home.results("t/w");
+    assert!(
+        text(&r[0]["truncation"]).contains("response truncated after 4194304 bytes"),
+        "{}",
+        r[0]
+    );
+    assert!(
+        r[0]["output"].as_str().unwrap().len() < 4_000_000,
+        "the stored page must also be truncated"
     );
 }
 

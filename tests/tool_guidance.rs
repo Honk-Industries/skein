@@ -119,6 +119,7 @@ fn serve_claude_reasoning(turns: usize) -> (String, Arc<Mutex<Vec<Value>>>) {
     (format!("http://{addr}/v1"), log)
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasoning_until_explicit_adoption(
 ) {

@@ -5,7 +5,8 @@ use crate::cited::Evidence;
 use crate::context::Context;
 pub use crate::event::Ms;
 use crate::event::{
-    Act, Ask, Cost, DiffersKind, Ev, Event, How, Kind, PerformedAct, Sent, Used, World,
+    Act, Ask, Cost, DiffersKind, Ev, Event, How, Kind, PerformedAct, ReasoningKind, Sent, Used,
+    World,
 };
 use std::collections::HashMap;
 
@@ -185,6 +186,12 @@ pub enum Entry {
     Moved(&'static str, String),
     Lost(String),
     Prose(String),
+    /// See `Ev::Reasoning`.
+    Reasoning {
+        kind: ReasoningKind,
+        text: std::sync::Arc<str>,
+        live: bool,
+    },
     Tool {
         id: String,
         verb: String,
@@ -392,6 +399,9 @@ pub struct Model {
     /// In order of creation, which never changes.
     pub agents: Vec<Agent>,
     index: HashMap<String, usize>,
+    /// For each thread name, the indices of every subagent below it. Built when agents open, so
+    /// lookups do not scan the whole model.
+    children: HashMap<String, Vec<usize>>,
     /// The next time at which the display changes without a new event.
     pub silent_at: Option<Ms>,
     /// The time of the last refresh, if updates are not automatic.
@@ -406,6 +416,7 @@ impl Model {
             now,
             agents: Vec::new(),
             index: HashMap::new(),
+            children: HashMap::new(),
             silent_at: None,
             looked: world.refreshed_at(),
             search: Default::default(),
@@ -497,7 +508,14 @@ impl Model {
                 .and_then(|top| self.get(top))
                 .map(|agent| agent.color);
             let yarn = top.unwrap_or_else(|| (self.assignments().count() % 7) as u8);
-            self.index.insert(event.who.clone(), self.agents.len());
+            let index = self.agents.len();
+            self.index.insert(event.who.clone(), index);
+            for (slash, _) in event.who.match_indices('/') {
+                self.children
+                    .entry(event.who[..slash].to_string())
+                    .or_default()
+                    .push(index);
+            }
             self.agents.push(Agent {
                 who: event.who.clone(),
                 name: event.who.clone(),
@@ -632,6 +650,21 @@ impl Model {
                 }
             }
             Ev::Partial(t) => agent.partial = Some(t.clone()),
+            Ev::Reasoning { kind, text, live } => {
+                // Encrypted data cannot be opened, so a turn mentions it only once.
+                let is_known = *kind == ReasoningKind::Encrypted
+                    && agent.entries[agent.turn_from.min(agent.entries.len())..]
+                        .iter()
+                        .any(|(_, e)| matches!(e, Entry::Reasoning { .. }));
+                if !is_known {
+                    let entry = Entry::Reasoning {
+                        kind: *kind,
+                        text: text.clone(),
+                        live: *live,
+                    };
+                    put(agent, entry);
+                }
+            }
             Ev::Text(t) => {
                 agent.partial = None;
                 put(agent, Entry::Prose(t.clone()));
@@ -888,22 +921,26 @@ impl Model {
     }
 
     pub fn subagents(&self, who: &str) -> Vec<&Agent> {
-        self.agents
-            .iter()
-            .filter(|a| a.who.strip_prefix(who).is_some_and(|r| r.starts_with('/')))
-            .collect()
+        self.children.get(who).map_or_else(Vec::new, |indices| {
+            indices.iter().map(|&index| &self.agents[index]).collect()
+        })
     }
 
     /// The number of failed subagents whose results the lead has not processed yet. Once the lead
     /// continues, it has been informed and its answer takes this into account.
     pub fn failed_subagents(&self, agent: &Agent) -> usize {
-        let failed =
-            |candidate: &&&Agent| candidate.state == State::Failed && candidate.last >= agent.last;
-        if agent.busy() {
-            self.subagents(&agent.who).iter().filter(failed).count()
-        } else {
-            0
+        if !agent.busy() {
+            return 0;
         }
+        self.children.get(&agent.who).map_or(0, |indices| {
+            indices
+                .iter()
+                .filter(|&&index| {
+                    let candidate = &self.agents[index];
+                    candidate.state == State::Failed && candidate.last >= agent.last
+                })
+                .count()
+        })
     }
 
     pub fn assignments(&self) -> impl Iterator<Item = &Agent> {
@@ -927,18 +964,32 @@ impl Model {
             .get(who)
             .map(|agent| agent.spend.clone())
             .unwrap_or_default();
-        for subagent in self.subagents(who) {
-            total.add(&subagent.spend);
+        if let Some(indices) = self.children.get(who) {
+            for &index in indices {
+                total.add(&self.agents[index].spend);
+            }
         }
         total
     }
 
     /// All agents in this thread that are waiting for the user.
     pub fn asks_of(&self, who: &str) -> Vec<&Agent> {
-        self.agents
-            .iter()
-            .filter(|a| a.ask.is_some() && (a.who == who || a.who.starts_with(&format!("{who}/"))))
-            .collect()
+        let mut out = Vec::new();
+        if let Some(&index) = self.index.get(who) {
+            let agent = &self.agents[index];
+            if agent.ask.is_some() {
+                out.push(agent);
+            }
+        }
+        if let Some(indices) = self.children.get(who) {
+            for &index in indices {
+                let agent = &self.agents[index];
+                if agent.ask.is_some() {
+                    out.push(agent);
+                }
+            }
+        }
+        out
     }
 
     pub fn asks(&self) -> Vec<&Agent> {
@@ -947,7 +998,11 @@ impl Model {
 
     /// Whether the thread or one of its subagents is working.
     pub fn is_busy(&self, who: &str) -> bool {
-        self.get(who).is_some_and(Agent::busy) || self.subagents(who).iter().any(|w| w.busy())
+        self.get(who).is_some_and(Agent::busy)
+            || self
+                .children
+                .get(who)
+                .is_some_and(|indices| indices.iter().any(|&index| self.agents[index].busy()))
     }
 
     /// Find a thread by name, full path, or an unambiguous prefix of either.
@@ -994,4 +1049,55 @@ impl Model {
 /// results require a numbered choice.
 pub fn accepts_text_answer(ask: &Ask) -> bool {
     ask.kind == Kind::Choice
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::{Act, Ev, Event, PerformedAct, World};
+
+    struct EmptyWorld;
+
+    impl World for EmptyWorld {
+        fn events(&self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        fn act(&mut self, _: Act) -> Result<PerformedAct, String> {
+            Err("not supported here".into())
+        }
+    }
+
+    fn open(who: &str, at: Ms) -> Event {
+        Event {
+            at,
+            who: who.into(),
+            ev: Ev::Open {
+                title: who.into(),
+                role: "look".into(),
+                route: "mock".into(),
+                reach: String::new(),
+                blind: false,
+                lead: who.contains('/'),
+                timed: true,
+            },
+        }
+    }
+
+    #[test]
+    fn subagent_lookups_follow_the_parent_index() {
+        let mut events = vec![open("a", 1), open("b", 2)];
+        for index in 0..200 {
+            events.push(open(&format!("a/s{index}"), 3));
+            events.push(open(&format!("b/s{index}"), 3));
+        }
+        let model = Model::build(&EmptyWorld, &events, 1000);
+        assert_eq!(model.subagents("a").len(), 200);
+        assert_eq!(model.subagents("b").len(), 200);
+        assert!(model.subagents("a/s0").is_empty());
+        assert!(model.subagents("missing").is_empty());
+        assert!(model.asks_of("a").is_empty());
+        assert!(model.is_busy("a"));
+        assert!(model.failed_subagents(model.get("a").unwrap()) == 0);
+    }
 }

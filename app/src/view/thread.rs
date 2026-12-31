@@ -218,7 +218,13 @@ pub(crate) fn bytes(number: u64) -> String {
 pub(crate) fn openable(entry: &Entry) -> bool {
     // Commands that are too long to be displayed completely can also be opened. Files that were
     // read are opened through their names.
-    matches!(entry, Entry::Tool { out, arg, .. } if !quiet(entry) && (!out.is_empty() || display_width(arg) > 50))
+    match entry {
+        Entry::Tool { out, arg, .. } => {
+            !quiet(entry) && (!out.is_empty() || display_width(arg) > 50)
+        }
+        Entry::Reasoning { text, .. } => !text.trim().is_empty(),
+        _ => false,
+    }
 }
 
 /// The output numbers of a conversation's entries, computed in one pass.
@@ -254,6 +260,15 @@ impl DetailIndex {
     }
 }
 
+/// What the provider returned, without implying more.
+pub(crate) fn reasoning_label(kind: ReasoningKind) -> &'static str {
+    match kind {
+        ReasoningKind::Text => "reasoning",
+        ReasoningKind::Summary => "reasoning summary",
+        ReasoningKind::Encrypted => "reasoning not readable (encrypted)",
+    }
+}
+
 /// The number with which the output of a command can be opened.
 pub fn detail_no(agent: &Agent, idx: usize) -> Option<usize> {
     let entry = &agent.entries[idx].1;
@@ -279,9 +294,12 @@ pub fn detail(agent: &Agent, no: usize) -> Option<usize> {
     None
 }
 
-/// The last entry whose output can be opened, as Ctrl-O opens it.
+/// The last command whose output can be opened, as Ctrl-O opens it.
 pub fn last_detail(agent: &Agent) -> Option<usize> {
-    agent.entries.iter().rposition(|(_, entry)| openable(entry))
+    agent
+        .entries
+        .iter()
+        .rposition(|(_, entry)| matches!(entry, Entry::Tool { .. }) && openable(entry))
 }
 
 /// `lead`: the message was written by the model of the lead, so it does not have the symbol for
@@ -332,6 +350,19 @@ pub fn rows_between_with(
     out
 }
 
+/// The note below text that was printed while it was received and then interrupted. `reasoning`: the
+/// number that was printed for its reasoning. A later output can receive the same number.
+pub fn interrupted(reasoning: Option<usize>) -> Row {
+    let what = match reasoning {
+        Some(n) => format!("This text and its reasoning (/{n}) are"),
+        None => "This text is".into(),
+    };
+    vec![p(
+        S::Bad,
+        format!("  … the response was interrupted here. {what} not stored in the thread."),
+    )]
+}
+
 /// The response being received, formatted like a completed one.
 pub fn written(text: &str, width: usize) -> Vec<Row> {
     [vec![Row::new()], prose(text, S::Plain, 2, width)].concat()
@@ -349,10 +380,10 @@ pub fn entry_rows_with(agent: &Agent, idx: usize, width: usize, details: &Detail
 
 fn entry_rows_numbered(agent: &Agent, idx: usize, width: usize, detail: Option<usize>) -> Vec<Row> {
     let (_, entry) = &agent.entries[idx];
-    let after_tool = idx > 0 && matches!(agent.entries[idx - 1].1, Entry::Tool { .. });
+    let is_step = |e: &Entry| matches!(e, Entry::Tool { .. } | Entry::Reasoning { .. });
+    let after_step = idx > 0 && is_step(&agent.entries[idx - 1].1);
     let mut out: Vec<Row> = Vec::new();
-    let is_tool = matches!(entry, Entry::Tool { .. });
-    if !(is_tool && after_tool) {
+    if !(is_step(entry) && after_step) {
         out.push(Row::new());
     }
     // Two columns are reserved for the vertical line.
@@ -425,6 +456,13 @@ fn entry_rows_numbered(agent: &Agent, idx: usize, width: usize, detail: Option<u
             steps.extend(headed("read", S::Dim, &names.join("   "), sw));
         }
         Entry::Prose(t) => out.extend(prose(t, S::Plain, 2, width)),
+        Entry::Reasoning { kind, .. } => {
+            let mut row = vec![p(S::Dim, reasoning_label(*kind))];
+            if let Some(n) = detail {
+                row.extend([p(S::Dim, " · "), p(S::Dim, format!("/{n}"))]);
+            }
+            steps.push(row);
+        }
         Entry::Tool {
             verb,
             arg,
@@ -847,7 +885,10 @@ pub fn now_rows(
             let what = |used: usize| {
                 p(
                     S::Plain,
-                    cut(&text, width.saturating_sub(since.len() + used + 2)),
+                    cut(
+                        &text,
+                        width.saturating_sub(display_width(&since) + used + 2),
+                    ),
                 )
             };
             match goose.as_deref() {
@@ -939,10 +980,6 @@ pub(crate) fn state_counts(agents: &[&Agent]) -> Row {
 }
 
 // ---- thread list ----
-
-pub(crate) fn hour(now: Ms) -> i32 {
-    clock(now, now)[..2].parse().unwrap_or(12)
-}
 
 pub(crate) fn names(agents: &[&Agent]) -> String {
     let mut names_list: Vec<&str> = agents.iter().map(|a| a.name.as_str()).collect();

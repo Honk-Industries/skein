@@ -728,8 +728,12 @@ fn deepseek_receives_the_reasoning_of_every_response() {
     for (n, model) in models.into_iter().enumerate() {
         let route = json!({"route": {"base_url": url, "model": model, "billing": "local", "stream": n == 0,
             "efforts": ["low", "max"], "reasoning_effort": "max"}});
-        ask(&with_view(route, &dir.0), &format!("op{n}"), &thread)
-            .unwrap_or_else(|e| panic!("{n}: {e}"));
+        let cfg = if cfg!(target_os = "macos") {
+            with_view(route, &dir.0)
+        } else {
+            route
+        };
+        ask(&cfg, &format!("op{n}"), &thread).unwrap_or_else(|e| panic!("{n}: {e}"));
     }
     let bodies: Vec<Value> = seen.lock().unwrap().iter().map(|r| body_of(r)).collect();
     let back = |b: &Value| -> Vec<Value> {
@@ -888,6 +892,9 @@ fn local_overload_never_retries_an_unverified_charge() {
 // DESIGN.md REQ-08 COST-04
 #[test]
 fn spare_request_capacity_does_not_authorize_a_local_retry() {
+    if !cfg!(target_os = "macos") {
+        return; // Spare request capacity requires a tool, which requires the macOS sandbox.
+    }
     let dir = Dir::new();
     let busy = || ("503 X\r\nretry-after: 1".to_string(), String::new());
     let run = |name: &str, timeout: u64, limits: Value| {
@@ -1184,6 +1191,9 @@ fn truncated_or_malformed_response_is_rejected() {
 /// Claude rejects its own reasoning if the prompt or tools before it have changed.
 #[test]
 fn claude_thread_continues_after_a_tool_change() {
+    if !cfg!(target_os = "macos") {
+        return; // Tool schemas require the macOS sandbox.
+    }
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}/v1", listener.local_addr().unwrap());
     let seen = Arc::new(Mutex::new(Vec::<Value>::new()));

@@ -6,6 +6,7 @@ These documents explain why Skein is built the way it is: the problems, the alte
 |---|---|
 | [Architecture](architecture.md) | Processes, the journal, the lifecycle of a turn, roles, and subagents |
 | [Security](security.md) | Threat model, the sandbox, detached processes, and known gaps |
+| [Thread access and roles](access.md) | Approved but unimplemented redesign of roles, permissions, and consent |
 | [Providers](providers.md) | Routes, subscriptions, Claude Code as a transport, and OpenRouter |
 | [Costs](costs.md) | Settled, zero, unmetered subscription, and unknown costs |
 | [File changes](file-changes.md) | Permission to change files, recording changes, and undo |

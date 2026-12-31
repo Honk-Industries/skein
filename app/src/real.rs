@@ -5,7 +5,9 @@
 //! the durations of each step, without any pauses.
 
 use crate::context::Context;
-use crate::event::{now, Ask, Cost, DiffersKind, Ev, Event, How, Kind, Ms, Sent, Used};
+use crate::event::{
+    now, Ask, Cost, DiffersKind, Ev, Event, How, Kind, Ms, ReasoningKind, Sent, Used,
+};
 use crate::model::Spend;
 use crate::picture;
 use serde_json::Value;
@@ -64,6 +66,18 @@ fn format_failure(value: &Value) -> Option<(&'static str, String)> {
     }
 }
 
+/// The kind and text of the reasoning in an event. An unknown kind is not displayed, because its
+/// meaning is unknown.
+fn reasoning(value: &Value) -> Option<(ReasoningKind, &str)> {
+    let kind = match value["kind"].as_str()? {
+        "text" => ReasoningKind::Text,
+        "summary" => ReasoningKind::Summary,
+        "encrypted" => ReasoningKind::Encrypted,
+        _ => return None,
+    };
+    Some((kind, value["text"].as_str().unwrap_or("")))
+}
+
 /// A conversation, built from its events.
 pub struct ThreadHistory {
     name: String,
@@ -78,6 +92,8 @@ pub struct ThreadHistory {
     pub seq: u64,
     /// The response being received and the time of its last update. Not stored in the thread.
     partial: Option<(Ms, String)>,
+    /// The same for the reasoning of that response.
+    partial_reasoning: Option<(Ms, ReasoningKind, String)>,
     /// The index of the `Open` event, once there has been a message.
     open: Option<usize>,
     role: String,
@@ -243,6 +259,7 @@ impl ThreadHistory {
             not_copied: None,
             seq: 0,
             partial: None,
+            partial_reasoning: None,
             open: None,
             role: String::new(),
             permissions: String::new(),
@@ -282,18 +299,42 @@ impl ThreadHistory {
 
     /// All events so far, including the response being received.
     pub fn all_events(&self) -> Vec<Event> {
+        let thinks = self.partial_reasoning.as_ref().map(|(at, kind, t)| Event {
+            at: *at,
+            who: self.name.clone(),
+            ev: Ev::Reasoning {
+                kind: *kind,
+                text: t.as_str().into(),
+                live: true,
+            },
+        });
         let writes = self.partial.as_ref().map(|(at, t)| Event {
             at: *at,
             who: self.name.clone(),
             ev: Ev::Partial(t.clone()),
         });
-        self.events.iter().cloned().chain(writes).collect()
+        self.events
+            .iter()
+            .cloned()
+            .chain(thinks)
+            .chain(writes)
+            .collect()
     }
 
     /// Process one event line. Lines that describe the state of the thread are handled separately.
     pub fn hear(&mut self, value: &Value) -> Result<(), String> {
         if value["v"] != VERSION {
             return Err(crate::skein::OTHER_VERSION.into());
+        }
+        if value["event"] == "partial" && value["reasoning"].is_object() {
+            if let Some((kind, new)) = reasoning(&value["reasoning"]) {
+                let (at, _, all) = self
+                    .partial_reasoning
+                    .get_or_insert_with(|| (0, kind, String::new()));
+                *at = now();
+                all.push_str(new);
+            }
+            return Ok(());
         }
         if value["event"] == "partial" {
             let (at, all) = self.partial.get_or_insert_default();
@@ -303,6 +344,7 @@ impl ThreadHistory {
         }
         // The next event either replaces this text or reports that it was interrupted.
         self.partial = None;
+        self.partial_reasoning = None;
         self.seq = value["seq"].as_u64().unwrap_or(self.seq);
         let ms = value["ms"].as_u64().unwrap_or(0);
         // If the system clock was set back, preserve the order of the conversation.
@@ -407,15 +449,23 @@ impl ThreadHistory {
                         _ => DiffersKind::Mismatch,
                     },
                 };
-                if let Some(d) = differs.clone().filter(|_| self.differs != differs) {
-                    self.put(Ev::Differs { text: d, kind });
+                if let Some((kind, all)) = reasoning(&value["reasoning"]) {
+                    self.put(Ev::Reasoning {
+                        kind,
+                        text: all.trim().into(),
+                        live: false,
+                    });
                 }
-                self.differs = differs;
                 let words = text(value, "text")?;
                 if !words.trim().is_empty() {
                     // Some models end their output with empty lines.
                     self.put(Ev::Text(words.trim_end().into()));
                 }
+                // After the text, which may already have been displayed while it was received.
+                if let Some(d) = differs.clone().filter(|_| self.differs != differs) {
+                    self.put(Ev::Differs { text: d, kind });
+                }
+                self.differs = differs;
             }
             "tool" => {
                 let (name, all) = (text(value, "name")?, sent(value));
@@ -945,6 +995,41 @@ impl ThreadHistory {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn live_reasoning_is_replaced_by_the_recorded_reply() {
+        let mut history = ThreadHistory::new("demo", 0);
+        let mut hear = |more: Value| {
+            let mut line = json!({"v": VERSION, "thread": "t1"});
+            line.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
+            history.hear(&line).unwrap();
+            let kept = history.all_events().into_iter().filter_map(|e| match e.ev {
+                Ev::Reasoning { text, live, .. } => Some(format!("{text}/{live}")),
+                Ev::Partial(t) | Ev::Text(t) => Some(t),
+                Ev::Differs { text, .. } => Some(text),
+                _ => None,
+            });
+            kept.collect::<Vec<_>>()
+        };
+        let part = |kind: &str, text: &str| {
+            json!({"event": "partial", "id": "1", "text": "",
+                "reasoning": {"kind": kind, "text": text}})
+        };
+        hear(part("text", "Let me "));
+        assert_eq!(hear(part("text", "see.")), ["Let me see./true"]);
+        // A kind from a later version is not displayed as something else.
+        assert_eq!(hear(part("new", "?")), ["Let me see./true"]);
+        assert_eq!(
+            hear(json!({"event": "partial", "id": "1", "text": "Yes"})),
+            ["Let me see./true", "Yes"]
+        );
+        let reply = json!({"event": "reply", "id": "1", "ms": 1, "seq": 1, "text": "Yes.",
+            "cost": {"kind": "not_metered"}, "differs": "a deviation",
+            "reasoning": {"kind": "text", "text": "Let me see."}});
+        assert_eq!(hear(reply), ["Let me see./false", "Yes.", "a deviation"]);
+    }
 
     #[test]
     fn lost_event_uses_engine_wording_and_preserves_legacy_fallback() {

@@ -33,6 +33,16 @@ pub fn roles(g: &Arguments) -> Result<i32, Fail> {
             Fail::from("-e can't be combined with -s, --prune or --preview").hint("skein role -h"),
         );
     }
+    if let Some(from) = g.value("--from") {
+        let others = g.has_flag("-e") || g.value("-r").is_some() || !changes.is_empty() || prune;
+        return match g.operands.first() {
+            Some(name) if preview && !others => preview_switch(&config, from, name, &here),
+            _ => Err(
+                Fail::from("--from requires --preview and a role, without other changes")
+                    .hint("skein role -h"),
+            ),
+        };
+    }
     if let (Some(name), true) = (g.operands.first(), g.has_flag("-e")) {
         if g.has_flag("-j") {
             return edit_json(&config, name, g.value("-r"), &here);
@@ -1555,33 +1565,52 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
     {
         out.push(format!("{n}, which is metered, becomes the default model"));
     }
-    let mut paid_subagent_routes: Vec<String> = Vec::new();
-    for own in new.routes.iter().filter(|n| old.routes.contains(n)) {
-        let before = old.paid_subagents(config, own);
-        paid_subagent_routes.extend(
-            new.paid_subagents(config, own)
-                .into_iter()
-                .filter(|n| !before.contains(n)),
-        );
+    // Which models subagents can use depends on the model of the thread. A model that only the new
+    // role allows is compared with everything that the old role allowed.
+    let (mut starts, mut subagent_routes) = (false, Vec::new());
+    for own in &new.routes {
+        let before: Vec<String> = if old.routes.contains(own) {
+            old.subagent_routes(config, own)
+        } else {
+            let all = old.routes.iter();
+            all.flat_map(|own| old.subagent_routes(config, own))
+                .collect()
+        };
+        let after = new.subagent_routes(config, own);
+        starts |= before.is_empty() && !after.is_empty();
+        subagent_routes.extend(after.into_iter().filter(|n| !before.contains(n)));
     }
-    paid_subagent_routes.sort();
-    paid_subagent_routes.dedup();
-    if !paid_subagent_routes.is_empty() {
+    subagent_routes.sort();
+    subagent_routes.dedup();
+    if starts {
+        out.push("the model can start subagents".into());
+    }
+    let (metered, others): (Vec<String>, Vec<String>) = subagent_routes.into_iter().partition(paid);
+    if !metered.is_empty() {
         out.push(format!(
             "subagents can use {}, which is metered",
-            paid_subagent_routes.join(", ")
+            metered.join(", ")
         ));
+    }
+    // The routes that the new role adds are already listed above.
+    let others: Vec<String> = others
+        .into_iter()
+        .filter(|n| old.routes.contains(n))
+        .collect();
+    if !others.is_empty() {
+        out.push(format!("subagents can use {}", others.join(", ")));
     }
     let mut longer = |now: u64, then: u64, unit: &str| {
         if then > now {
             out.push(format!("a turn can take {then} {unit} instead of {now}"));
         }
     };
-    longer(
-        was.max_wall_seconds.div_ceil(60),
-        limits.max_wall_seconds.div_ceil(60),
-        "minutes",
-    );
+    let (now, then) = (was.max_wall_seconds, limits.max_wall_seconds);
+    if now % 60 == 0 && then % 60 == 0 {
+        longer(now / 60, then / 60, "minutes");
+    } else {
+        longer(now, then, "seconds");
+    }
     longer(
         was.max_requests.into(),
         limits.max_requests.into(),
@@ -1624,6 +1653,27 @@ fn additional_permissions(config: &Path, old: &Role, new: &Role) -> Vec<String> 
         ));
     }
     out
+}
+
+/// Report what a thread in role `from` would additionally be allowed to do in role `name`. The
+/// output is the document that `--preview` writes for a change to a single role.
+fn preview_switch(config: &Path, from: &str, name: &str, here: &Path) -> Result<i32, Fail> {
+    let open = |name: &str| {
+        role::open(config, name, here)
+            .map_err(|e| Fail::from(format!("role {name:?}: {e}")).hint("skein role"))
+    };
+    let (old, new) = (open(from)?, open(name)?);
+    let page = json!({
+        "skein_role_preview": 1,
+        "name": name,
+        "adds_permissions": additional_permissions(config, &old, &new),
+        "followers": role::followers(config, name, here),
+        "pruned": [],
+        "user": new.from == From::User,
+    });
+    write_stdout(&format!("{page}\n"))
+        .map(|()| 0)
+        .map_err(Fail::from)
 }
 
 /// Change settings of a user role. A built-in role is first copied to the user's roles, and a
