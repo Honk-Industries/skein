@@ -312,7 +312,7 @@ def pack(files, top, when):
             info.mtime, info.size = when, len(data)
             tar.addfile(info, io.BytesIO(data))
     out = io.BytesIO()
-    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0, filename="") as z:
+    with gzip.GzipFile(fileobj=out, mode="wb", mtime=0, filename="", compresslevel=6) as z:
         z.write(raw.getvalue())
     return out.getvalue()
 
