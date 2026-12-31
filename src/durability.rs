@@ -239,11 +239,10 @@ pub fn holder(path: &Path) -> io::Result<Option<libc::pid_t>> {
 /// `/proc/locks`.
 #[cfg(target_os = "linux")]
 pub fn is_locked(path: &Path) -> io::Result<bool> {
-    let file = match plain_file(path, OpenOptions::new().read(true)) {
+    let metadata = match fs::metadata(path) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
         other => other?,
     };
-    let metadata = file.metadata()?;
     listed(
         &fs::read_to_string("/proc/locks")?,
         libc::major(metadata.dev()),

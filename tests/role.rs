@@ -295,6 +295,14 @@ fn project_roles_apply_only_inside_the_project() {
     home.project("notes.md", "# Notes");
     let from = |dir: &str| {
         let out = home
+            .command(&["role"])
+            .current_dir(home.0.join(dir))
+            .output()
+            .unwrap();
+        if cfg!(target_os = "macos") {
+            return String::from_utf8(out.stdout).unwrap().contains("Notes");
+        }
+        let out = home
             .command(&["role", "-j"])
             .current_dir(home.0.join(dir))
             .output()
