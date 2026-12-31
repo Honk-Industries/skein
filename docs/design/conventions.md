@@ -2,8 +2,9 @@
 
 Skein adapted its development conventions from the sources listed here, without
 claiming formal compliance. The rules in [AGENTS.md](../../AGENTS.md),
-[Specifications and manual pages](../writing.md), and [Releases](../releasing.md)
-replace these sources for work on Skein. Reading the sources is not required.
+[Specifications and manual pages](../writing.md), and
+[Releases](../releasing.md) replace these sources for work on Skein. Reading the
+sources is not required.
 
 | Source | Edition | Used for |
 | --- | --- | --- |
@@ -21,7 +22,8 @@ Skein differs from its sources in these points.
 
 - `rustfmt.toml` sets a line width of 100 characters and four spaces of
   indentation for Rust. style(9) prefers 80 characters and tabs.
-- Skein expresses requirements with BCP 14 words. ISO/IEC uses "shall", and the
+- Skein expresses requirements with BCP 14 words in specifications and with
+  plain imperatives in development instructions. ISO/IEC uses "shall", and the
   Documentation Project advises against "should".
 - Skein wraps paragraphs. The Documentation Project puts one sentence on each
   line.

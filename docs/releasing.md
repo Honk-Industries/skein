@@ -3,7 +3,7 @@
 This document defines version numbers and the release procedure.
 [AGENTS.md](../AGENTS.md#releases) states when to read it, which activities need
 the owner's approval, and which rules protect published releases. Imperative
-sentences in this document are instructions, as they are in AGENTS.md.
+sentences in this document are binding instructions, as they are in AGENTS.md.
 
 ## Versions
 
@@ -53,9 +53,10 @@ git -C DIR checkout --quiet -B main
    tag is `vX.Y.Z`.
 2. Push the commit to `main` and start the workflow `release` with its full
    hash, the release notes, and `publish=true` for publication. Omit
-   `publish=true` to verify and build without publishing. The commit must be on
-   `main`. Later commits on `main` do not affect the release. The workflow
-   verifies the commit, builds it twice, tests the archive, and stores it.
+   `publish=true` to verify and build without publishing. The workflow accepts
+   only a commit on `main`. Later commits on `main` do not affect the release.
+   The workflow verifies the commit, builds it twice, tests the archive, and
+   stores it.
 3. If the runner uses an older macOS version than the current one, run
    `sh scripts/check.sh` on the current version before the approval.
 4. Wait for the approval that [AGENTS.md](../AGENTS.md#releases) requires for

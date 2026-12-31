@@ -4,9 +4,8 @@ This document defines how people and language models develop Skein. It applies
 to human and generated contributions alike. Existing wording and past commits do
 not establish exceptions.
 
-Imperative sentences in this document are instructions. Only uppercase MUST,
-MUST NOT, SHOULD, SHOULD NOT, and MAY have the meanings defined in BCP 14.
-Examples add no requirements.
+Imperative sentences in this document are binding instructions. They do not need
+a keyword such as MUST to be binding. Examples add no requirements.
 
 Read AGENTS.md completely. Use bounded reads with explicit offsets and limits,
 continue until the entire file has been read, and verify that no portion was
@@ -83,8 +82,10 @@ document, docs/writing.md, or docs/releasing.md.
 
 ## Workflow
 
-1. Create a Git worktree in `.worktrees/` for each independent task. Separate
-   worktrees keep concurrent sessions from editing the same uncommitted files.
+1. Create a separate Git worktree for each independent task. Separate worktrees
+   keep concurrent sessions from editing the same uncommitted files. Create it
+   in `.worktrees/` by default. If your harness manages worktrees, you can use
+   the location that it chooses.
 2. Keep changes focused. Preserve unrelated work. Do not edit or commit another
    session's uncommitted changes without the owner's approval.
 3. Follow [Verification](#verification) to run the checks for each affected
@@ -100,8 +101,8 @@ document, docs/writing.md, or docs/releasing.md.
    and amend the unpublished, unreviewed merge commit before you continue.
 5. Obtain an [independent review](#independent-review) if the change requires
    one. The review gates the push, not the task-branch commit. After the review,
-   do not rebase or amend a reviewed commit, because the reviewed commits must
-   stay unchanged. Commit corrections to the task branch. Follow the rules for
+   do not rebase or amend a reviewed commit, so that the reviewed commits stay
+   unchanged. Commit corrections to the task branch. Follow the rules for
    corrections under [Independent review](#independent-review). If `origin/main`
    changes before the push, repeat step 4. Repeat affected checks and reviews
    when the change invalidates their results.
@@ -126,16 +127,17 @@ accounting, or persistent storage, obtain independent review. Also require
 review at significant engineering milestones and before major releases. Other
 routine work needs no independent review.
 
-A human or a model approved for this task can review the changes. The reviewer
-must be independent of the authors and examine the accumulated diff since the
-last relevant review. A review is complete when the reviewer states a result.
-Lack of a response is not a result. A stated result completes the review; it is
-not an approval.
+A human or a model approved for this task can review the changes. Choose a
+reviewer who is independent of the authors. Have the reviewer examine the
+accumulated diff since the last relevant review. A review is complete when the
+reviewer states a result. Lack of a response is not a result. A stated result
+completes the review; it is not an approval.
 
-Resolve material findings. The author rechecks fixes. A substantive correction
-requires independent re-review. A purely mechanical correction needs
-verification but no independent re-review, whether the reviewer was a human or a
-model. Report remaining limitations.
+Resolve material findings. The author rechecks fixes. Obtain independent
+re-review of each substantive correction. Limit the re-review to the correction
+and the requirements that it affects. Verify a purely mechanical correction, but
+do not repeat the review for it, whether the reviewer was a human or a model.
+Report remaining limitations.
 
 ## Engineering
 
@@ -153,10 +155,10 @@ model. Report remaining limitations.
 Performance is a first-class engineering requirement. Preserve responsiveness,
 minimize resource consumption, and avoid unnecessary computational complexity.
 
-Performance improvements MUST NOT compromise correctness, security, durability,
-consent, or accounting guarantees.
+Never compromise correctness, security, durability, consent, or accounting
+guarantees to improve performance.
 
-Unbounded workloads MUST NOT incur quadratic or worse complexity without a
+Do not give an unbounded workload quadratic or worse complexity without a
 justification in a comment beside the code. State the expected input size and
 the reason.
 
@@ -173,7 +175,7 @@ the reason.
   inputs. Avoid unnecessary allocation, process creation, and I/O.
 - Reuse derived state within an explicit validity scope. Use a bounded cache
   when measurements show that the reduction in computation or I/O outweighs its
-  complexity. A cache must not become a second authoritative source of data.
+  complexity. Never let a cache become a second authoritative source of data.
 - Do not recompute unchanged data only to save memory.
 - Consider latency, processor time, memory, energy, and correct invalidation.
 - Prefer linear algorithms where practical.
@@ -218,7 +220,7 @@ Follow established Cargo and Unix conventions.
   JSON, checksums, TOML, or archive metadata in shell.
 - Use Python for development tooling only where its standard library provides a
   material advantage. Python is a development prerequisite for the Python tools.
-  Installed products must not require Python.
+  Do not make installed products require Python.
 - Use another language only where the operating system interface justifies it.
 - Keep each directory responsible for one kind of artifact.
 - Do not add miscellaneous utility directories, duplicated helpers,
@@ -288,7 +290,8 @@ explains why the order matters.
   exception to the complete-sentence comment rule.
 - Give enough context in a failure message to distinguish the expected result
   from the observed result.
-- Use loopback mocks only. Tests must not contact real providers or spend money.
+- Use loopback mocks only. Never contact a real provider or spend money in a
+  test.
 - Do not add ignored tests.
 - Test scaling when work depends on input size or collection cardinality. Where
   practical, count operations deterministically instead of relying solely on
@@ -356,8 +359,8 @@ python3 -B -W ignore -m unittest scripts/test_terminal.py
 python3 scripts/check_language.py
 ```
 
-The header of each script describes how to use it. Exit statuses follow the rules
-under [Implementation](#implementation).
+The header of each script describes how to use it. Exit statuses follow the
+rules under [Implementation](#implementation).
 
 | Script | Purpose |
 | --- | --- |
@@ -390,8 +393,8 @@ documentation with behavior changes.
 
 The rules for sentences, words, and structure apply to technical documentation,
 comments, and commit messages. They set neither a restricted vocabulary nor
-fixed word counts. Commit-specific conventions take precedence over general prose
-conventions in commit messages.
+fixed word counts. Commit-specific conventions take precedence over general
+prose conventions in commit messages.
 
 Preserve qualifications and uncertainty in all text, in particular about
 outcomes and charges. Preserve intentional humor and the voices of Gossamer,
@@ -465,8 +468,8 @@ Commit messages explain what changed and why.
 - Keep editorial, formatting, and pure-move changes separate from behavior
   changes.
 - Add or change a dependency and `Cargo.lock` in the same commit.
-- A commit must build and pass its affected checks so that the history is
-  bisectable.
+- Make sure that each commit builds and passes its affected checks, so that the
+  history is bisectable.
 - Inspect `git diff --cached` before committing.
 - Never commit credentials, personal information, private paths, raw reviews,
   transcripts, handoff notes, or generated scratch output.
@@ -496,15 +499,15 @@ Separate the body from the subject with a blank line, and wrap it at 72 columns.
 ## Releases
 
 [docs/releasing.md](docs/releasing.md) defines version numbers and the release
-procedure. [Authorization](#authorization) lists the release activities that need
-the owner's approval.
+procedure. [Authorization](#authorization) lists the release activities that
+need the owner's approval.
 
 - Never modify a released version. Any change after publication requires a new
   version.
 - **Publication requires owner approval.** The owner inspects the commit, the
   checksum, and the formula, and approves the environment `release`.
-- Keep `honk-industries/homebrew-tap` public. Only the owner, or a release
-  workflow explicitly approved by the owner, may write to the tap.
+- Keep `honk-industries/homebrew-tap` public. Do not write to the tap unless you
+  are the owner or a release workflow that the owner explicitly approved.
 - Retain standalone archives.
 - Preserve repository visibility, `~/.config/skein`, and
   `~/.local/state/skein`.

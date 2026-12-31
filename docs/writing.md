@@ -2,13 +2,15 @@
 
 This document defines how to word requirements and how to write `skein.1`.
 [AGENTS.md](../AGENTS.md) states when to read it and contains the general rules
-for writing. Imperative sentences in this document are instructions, as they are
-in AGENTS.md.
+for writing. Imperative sentences in this document are binding instructions, as
+they are in AGENTS.md.
 
 ## Requirements
 
 Use IETF BCP 14 (RFC 2119 and RFC 8174) in normative specifications throughout
 the repository, including the guarantees in DESIGN.md and the JSON interface.
+Use plain imperatives instead in AGENTS.md, docs/releasing.md, and this
+document.
 
 | Word | Meaning |
 | --- | --- |
