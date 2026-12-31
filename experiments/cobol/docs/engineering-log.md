@@ -282,6 +282,47 @@ State after `af7f2e9`:
   unwatched; synchronous DNS outside deadline; sandbox polls in 50 ms slices;
   context shortening, lead-terms intersection, shared batch budgets,
   non-`exec` tools, and other documented gaps remain.
+
+### Lifecycle verification review and final fixes (`27622ba`)
+
+A further Mistral 5 Flash verification of `af7f2e9` found accounting and
+sandbox-race gaps, fixed in `27622ba`:
+
+| Finding | Issue / reproduction | Fix |
+| --- | --- | --- |
+| Partial HTTP writes classified `not_sent`/verified-zero | Server read 1024 bytes of 3 MB request then reset; provider returned `not_sent` verified-zero. | Connect failure before any bytes remains `not_sent`/verified-zero; write/short-write failures with `PR-WRITTEN > 0` and post-send read/timeout/lead-loss failures return `no_reply` with `unknown/http_transport_error`. |
+| Interrupted sent local request accounted verified-zero | Active lead-death test recorded `no_reply` with default `verified_zero/local_route`. | Provider emits explicit unknown billing; worker missing-billing default for local is now `unknown/missing_usage_cost`. Test asserts unknown billing. |
+| Sandbox spawn race; side-effect test ineffective | Lead check far before spawn; test lacked `changes:true` so write was denied by read-only view. | Checks immediately before/after spawn; post-spawn loss kills/reaps child; cancelled `endval` distinguishes spawned vs not; test uses writable view with delayed side effect and asserts marker absent. |
+| Pre-spawn lead loss journaled `ran:true` | Early cancelled sandbox returns had no child but tool reported ran true. | Tool checks cancel/lead-loss before `SANDBOX-RUN`; sandbox cancelled `endval=0` becomes `ran:false`; tests added. |
+| Repeated `Retry-After` fields failed open | `garbage` then `1` or `61` then `1` accepted last value. | First `Retry-After` header wins; repeated tests added. |
+| Docs inaccurate on write-failure `not_sent` | Limitations generalized not_sent to write failures. | Limitations/parity updated to distinguish connect-only `not_sent` vs post-send `no_reply`/unknown. |
+
+State after `27622ba`:
+
+- **201 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 81.885 s), including 50 acceptance tests, 34 provider tests,
+  and 15 tool tests.
+- Production source: 33,494 COBOL lines + 1,784 C lines = 35,278 lines
+  (C shims 5.1%).
+- Tests/harness: 1,581 COBOL probe lines + 83 C shim probe lines, 12,399
+  Python test lines, 991 benchmark lines, 1,266 Rust differential harness
+  lines; total 16,320 lines.
+- Worker benchmark (five repetitions, median, macOS `/usr/bin/time -l` max RSS
+  across process and waited-for children): direct one-request 0.048 s / 174.7
+  MiB; direct two-request tool loop 0.086 s / 174.9 MiB; lead + one worker
+  0.090 s / 174.9 MiB; lead + two read-only workers 0.107 s / 174.9 MiB. Mock
+  cost `$0.000001` per request; real paid cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T11:44:23Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle
+  $3.931566 = **$6.543429**.
+- Residual limitations: narrow OS-level race between final pre-spawn check and
+  `posix_spawn` (post-spawn kill/reap mitigates but immediate side effect could
+  race); narrow sandbox `endval=0` path exercised via tool pre-check not direct
+  injection; provider parse/validation missing billing defaults to unknown
+  `missing_usage_cost` rather than Rust's specific reason; `X-RateLimit-Reset`
+  fallback absent; busy timeout term from `timeout_ms/1000`; `pid <= 1`
+  synthetic placeholder; DNS outside deadline; context shortening, lead-terms
+  intersection, shared budgets, non-`exec` tools, and other documented gaps.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP

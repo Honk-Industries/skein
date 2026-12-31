@@ -15,7 +15,7 @@ delegation policy, history rendering, sandboxed tool execution, a multi-turn
 COBOL worker engine, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 196 automated tests, including differential tests against
+shims in C. It passes 201 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
 sandbox confinement/validation/termination, configuration validation, role
@@ -54,22 +54,22 @@ artifacts):
 | `src/journal_write.cob` | 376 | Hash-chained append, blobs, run-level writer lock |
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,299 | Subprocess orchestration, cancellation, dispatch rules |
-| `src/worker.cob` | 4,904 | Multi-turn worker: policy, history, tool loop, lifecycle, locks, journal records |
+| `src/worker.cob` | 4,896 | Multi-turn worker: policy, history, tool loop, lifecycle, locks, journal records |
 | `src/history.cob` | 1,298 | Journal-to-chat message history rendering and `tell_last` |
-| `src/tool.cob` | 1,163 | `exec` tool schema and sandboxed result construction |
+| `src/tool.cob` | 1,187 | `exec` tool schema, sandboxed result construction, pre-spawn refusal |
 | `src/role_policy.cob` | 2,276 | Worker delegation, route, view and limit policy |
-| `src/provider.cob` | 2,816 | HTTP/1.1 chat and SSE/chunked protocol, strict validation, bounds, refused billing |
+| `src/provider.cob` | 2,842 | HTTP/1.1 chat and SSE/chunked protocol, strict validation, bounds, refused billing |
 | `src/config.cob` | 4,494 | Strict config/route parsing, validation, canonicalized JSON |
 | `src/role.cob` | 4,236 | Role precedence, discovery, parsing, inheritance and listing |
-| `src/sandbox.cob` | 3,532 | Seatbelt profiles, view validation, confined command runner, lead-loss watch |
+| `src/sandbox.cob` | 3,581 | Seatbelt profiles, view validation, confined command runner, lead-loss watch |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **33,403** | |
+| **COBOL production total** | **33,494** | |
 | `src/osshim.c` | 1,210 | POSIX syscall/spawn/poll/signal/file/role/sandbox/lock/lead-watch/CommonCrypto shim |
 | `src/netshim.c` | 303 | TCP and SecureTransport TLS shim with deadline/cancellation/lead-loss polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
 | **C shim total** | **1,784** | 5.1% of production source lines |
-| **Production total** | **35,187** | COBOL + C shim |
+| **Production total** | **35,278** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
@@ -77,10 +77,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 1,581 |
 | `tests/osshim_probe.c` | 83 |
-| `tests/test_*.py` | 12,017 |
+| `tests/test_*.py` | 12,399 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 991 |
 | `diff/src/main.rs` differential harness | 1,266 |
-| **Test/harness total** | **15,938** |
+| **Test/harness total** | **16,320** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
@@ -232,10 +232,10 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   `docs/orchestrator-benchmark.md`.
 - Multi-turn worker against a deterministic loopback mock (five repetitions,
   median, macOS `/usr/bin/time -l` max RSS across the process and waited-for
-  children): direct COBOL worker one request 0.048 s and 174.6 MiB; direct
-  two-request tool loop 0.089 s and 174.8 MiB; COBOL lead plus one COBOL
-  worker 0.090 s and 174.8 MiB; COBOL lead plus two concurrent read-only COBOL
-  workers (four requests) 0.109 s and 174.9 MiB. The fixed
+  children): direct COBOL worker one request 0.048 s and 174.7 MiB; direct
+  two-request tool loop 0.086 s and 174.9 MiB; COBOL lead plus one COBOL
+  worker 0.090 s and 174.9 MiB; COBOL lead plus two concurrent read-only COBOL
+  workers (four requests) 0.107 s and 174.9 MiB. The fixed
   multi-megabyte buffers in the worker (JSON, provider, history, tool, sandbox,
   role policy, journal) dominate memory. Mock accounting was `$0.000001` per
   request (`$0.000002` per two-turn worker, `$0.000004` for two workers); real

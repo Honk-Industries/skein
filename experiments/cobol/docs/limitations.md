@@ -77,10 +77,11 @@ job's own limits.
   unwatched placeholders), and async lead loss interrupts active HTTP and
   sandboxed command execution. It retries bounded busy responses only for
   verified-zero billing (for example OpenRouter 503), honoring
-  `X-Should-Retry: false` and strict numeric `Retry-After` (malformed/date
-  values disable retry; `X-RateLimit-Reset` fallback is not implemented). It
-  clears unauthorized `again_in` before recording a receipt and adds the
-  over-cap retry error. It injects the Rust `answer_now` instruction and
+  `X-Should-Retry: false` and strict numeric `Retry-After` (first header wins;
+  malformed/date values disable retry; `X-RateLimit-Reset` fallback is not
+  implemented). It clears unauthorized `again_in` before recording a receipt
+  and adds the over-cap retry error. Pre-spawn cancellation/lead loss is
+  refused with `ran:false`. It injects the Rust `answer_now` instruction and
   `params["last"]` on the reserved request, refuses tools after that
   instruction, and supports Rust's spare request with `tool_choice: "none"`
   when a request-driven final step has a spare request; otherwise it records
@@ -104,8 +105,12 @@ job's own limits.
   dispatched alone) is enforced by the orchestrator.
 - `SUB-09` worker-side lead-death watching is implemented for `pid > 1`; the
   orchestrator renewal exception check during SIGKILL escalation remains not
-  covered by an automated timed test. The sandbox polls lead-loss/cancellation
-  in 50 ms slices while commands run.
+  covered by an automated timed test. The sandbox checks lead-loss/cancellation
+  immediately before and after spawn, kills/reaps after a lost spawn, and
+  polls in 50 ms slices while commands run; a narrow OS-level race remains
+  between the final pre-spawn check and `posix_spawn` if the lead exits in that
+  window and the command performs an immediate side effect before the
+  post-spawn kill.
 - The wait-limit fallback path is implemented but not covered by a timed
   differential test; cancellation and SIGKILL escalation are covered.
 - Worker stdout is drained into a bounded buffer but not reported in results,
@@ -147,8 +152,14 @@ job's own limits.
   as verified-zero/unknown according to billing mode, token counts, and cached
   token consistency (including free-cache-hit), with reasons emitted. Cached
   and reasoning token counts are emitted and recorded.
-- Connection/write failures before a response are recorded as `not_sent` with
+- Connect failures before any bytes are sent are recorded as `not_sent` with
   verified-zero billing (`reason: not_sent`) and excluded from request counts.
+  Write failures/short writes after a nonzero prefix and read/timeout/lead-loss
+  failures after sending are recorded as `no_reply` with
+  `unknown/http_transport_error` billing, so they remain counted as possibly
+  chargeable. All non-2xx statuses follow Rust `refused_cost` billing rules.
+  Missing billing on local routes defaults to `unknown/missing_usage_cost`, not
+  verified zero.
 - The HTTP reader reads until EOF rather than stopping at Content-Length or
   chunk terminator, so a keep-alive server that ignores `Connection: close`
   would wait for the timeout.
