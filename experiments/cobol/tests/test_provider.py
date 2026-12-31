@@ -115,21 +115,43 @@ class Handler(BaseHTTPRequestHandler):
         Handler.seen.append((self.path, dict(self.headers), body))
         mode = Handler.mode
         if mode == "json":
-            cost = Handler.cost
-            reply = json.dumps(
-                {
-                    "model": Handler.model,
-                    "provider": Handler.provider,
-                    "choices": [
-                        {"message": {"role": "assistant", "content": Handler.text}}
-                    ],
-                    "usage": {
-                        "prompt_tokens": 5,
-                        "completion_tokens": 7,
-                        "cost": cost,
-                    },
+            obj = {}
+            if Handler.model is not None:
+                obj["model"] = Handler.model
+            if Handler.provider is not None:
+                obj["provider"] = Handler.provider
+            if Handler.choices_kind == "normal":
+                choice = {
+                    "message": {
+                        "role": "assistant",
+                        "content": Handler.text,
+                    }
                 }
-            ).encode()
+                if Handler.finish_reason is not None:
+                    choice["finish_reason"] = Handler.finish_reason
+                obj["choices"] = [choice]
+            elif Handler.choices_kind == "empty":
+                obj["choices"] = []
+            elif Handler.choices_kind == "no_message":
+                obj["choices"] = [{}]
+            if Handler.usage_present:
+                usage = {}
+                if Handler.prompt_tokens is not None:
+                    usage["prompt_tokens"] = Handler.prompt_tokens
+                if Handler.completion_tokens is not None:
+                    usage["completion_tokens"] = Handler.completion_tokens
+                if Handler.cost is not None:
+                    usage["cost"] = Handler.cost
+                if Handler.cached is not None:
+                    usage["prompt_tokens_details"] = {
+                        "cached_tokens": Handler.cached
+                    }
+                if Handler.reasoning is not None:
+                    usage["completion_tokens_details"] = {
+                        "reasoning_tokens": Handler.reasoning
+                    }
+                obj["usage"] = usage
+            reply = json.dumps(obj).encode()
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(reply)))
@@ -163,13 +185,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(reply)
-        elif mode in ("sse", "sse_len"):
-            chunks = [
-                b'data: {"model":"mock","choices":[{"delta":{"content":"hel"}}]}\n\n',
-                b'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n',
-                b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7,"cost":"0.000001"}}\n\n',
-                b"data: [DONE]\n\n",
-            ]
+        elif mode in ("sse", "sse_len", "sse_no_done",
+                      "sse_missing_delta", "sse_truncated"):
+            if mode == "sse_missing_delta":
+                chunks = [
+                    b'data: {"model":"mock","choices":[{"finish_reason":"stop"}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_truncated":
+                chunks = [
+                    b'data: {"model":"mock","choices":[{"delta":{"content":"hi"},"finish_reason":"length"}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            else:
+                chunks = [
+                    b'data: {"model":"mock","choices":[{"delta":{"content":"hel"}}]}\n\n',
+                    b'data: {"choices":[{"delta":{"content":"lo"}}]}\n\n',
+                    b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7,"cost":"0.000001"}}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+                if mode == "sse_no_done":
+                    chunks = chunks[:-1]
             body = b"".join(chunks)
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
@@ -223,6 +259,13 @@ class Handler(BaseHTTPRequestHandler):
     text = "hello from mock"
     cost = "0.000001"
     mode = "json"
+    choices_kind = "normal"
+    finish_reason = None
+    cached = None
+    reasoning = None
+    prompt_tokens = 5
+    completion_tokens = 7
+    usage_present = True
 
 
 class ProviderTests(unittest.TestCase):
@@ -247,6 +290,13 @@ class ProviderTests(unittest.TestCase):
         Handler.provider = kw.get("provider", "Mock")
         Handler.text = kw.get("text", "hello from mock")
         Handler.cost = kw.get("cost", "0.000001")
+        Handler.choices_kind = kw.get("choices_kind", "normal")
+        Handler.finish_reason = kw.get("finish_reason")
+        Handler.cached = kw.get("cached")
+        Handler.reasoning = kw.get("reasoning")
+        Handler.prompt_tokens = kw.get("prompt_tokens", 5)
+        Handler.completion_tokens = kw.get("completion_tokens", 7)
+        Handler.usage_present = kw.get("usage_present", True)
         route = {
             "base_url": f"http://127.0.0.1:{self.port}/v1",
             "model": "mock",
@@ -354,14 +404,18 @@ class ProviderTests(unittest.TestCase):
         )
         self.assertEqual(r["status"], "completed")
 
-    def run_probe(self, profile):
+    def run_probe(self, profile, env=None):
         path = BUILD / "probe_profile.json"
         path.write_text(canonical_json(profile))
+        run_env = dict(os.environ)
+        if env:
+            run_env.update(env)
         out = subprocess.run(
             [str(PROBE), str(path)],
             capture_output=True,
             check=True,
             timeout=10,
+            env=run_env,
         ).stdout
         data = {}
         for line in out.split(b"\n"):
@@ -550,6 +604,241 @@ class ProviderTests(unittest.TestCase):
         reply = json.loads(data["OUT"])
         self.assertEqual(reply["status"], "no_reply")
         self.assertIn("redirect refused", reply["error"])
+
+    def test_missing_model_and_malformed_choices(self):
+        r = self.run_provider("json", model=None)
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("provider model mismatch", r["error"])
+        for kind in ("missing", "empty", "no_message"):
+            with self.subTest(kind=kind):
+                r = self.run_provider("json", choices_kind=kind)
+                self.assertEqual(r["status"], "no_reply")
+                self.assertIn("missing assistant message", r["error"])
+
+    def test_sse_requires_done_and_choice_delta(self):
+        r = self.run_provider("sse_no_done", stream=True)
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("the response ended prematurely", r["error"])
+        r = self.run_provider("sse_missing_delta", stream=True)
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("missing assistant message", r["error"])
+
+    def test_empty_answer_and_truncated_finish_reason(self):
+        r = self.run_provider("json", text="  \n\t ")
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["error"], "the response was empty")
+        r = self.run_provider("json", finish_reason="length")
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["error"], "the response was truncated: length")
+        r = self.run_provider("json", finish_reason="stop")
+        self.assertEqual(r["status"], "completed")
+        r = self.run_provider("sse_truncated", stream=True)
+        self.assertEqual(r["status"], "failed")
+        self.assertEqual(r["error"], "the response was truncated: length")
+
+    def test_billing_reasons_for_cost_and_zero_cost(self):
+        local_zero = self.run_provider("json", cost="0.00")
+        self.assertEqual(
+            local_zero["billing"],
+            {"status": "verified_zero", "reason": "local_route_zero_cost"},
+        )
+        local_no_cost = self.run_provider("json", cost=None)
+        self.assertEqual(
+            local_no_cost["billing"],
+            {"status": "verified_zero", "reason": "local_route"},
+        )
+        local_bad_cost = self.run_provider("json", cost="-0.01")
+        self.assertEqual(
+            local_bad_cost["billing"],
+            {"status": "verified_zero", "reason": "local_route"},
+        )
+        sub_no_cost = self.run_provider(
+            "json", cost=None, route_extra={"billing": "subscription"}
+        )
+        self.assertEqual(sub_no_cost["billing"]["status"], "not_metered")
+        self.assertEqual(sub_no_cost["billing"]["reason"], "subscription_route")
+        sub_zero = self.run_provider(
+            "json", cost="0.00", route_extra={"billing": "subscription"}
+        )
+        self.assertEqual(sub_zero["billing"]["status"], "not_metered")
+        metered_no_cost = self.run_provider(
+            "json", cost=None, route_extra={"billing": "metered"}
+        )
+        self.assertEqual(
+            metered_no_cost["billing"],
+            {"status": "unknown", "reason": "missing_usage_cost"},
+        )
+        metered_bad = self.run_provider(
+            "json", cost="-0.01", route_extra={"billing": "metered"}
+        )
+        self.assertEqual(
+            metered_bad["billing"],
+            {"status": "unknown", "reason": "missing_usage_cost"},
+        )
+        metered_zero_tokens = self.run_provider(
+            "json",
+            cost="0.00",
+            prompt_tokens=0,
+            completion_tokens=0,
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            metered_zero_tokens["billing"],
+            {"status": "verified_zero", "reason": "zero_tokens_zero_cost"},
+        )
+        metered_zero_reasoning = self.run_provider(
+            "json",
+            cost="0.00",
+            prompt_tokens=0,
+            completion_tokens=0,
+            reasoning=1,
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            metered_zero_reasoning["billing"]["status"], "unknown"
+        )
+        self.assertEqual(
+            metered_zero_reasoning["billing"]["reason"],
+            "zero_cost_on_paid_route_with_nonzero_tokens",
+        )
+        metered_nonzero = self.run_provider(
+            "json", cost="0.00", route_extra={"billing": "metered"}
+        )
+        self.assertEqual(
+            metered_nonzero["billing"],
+            {
+                "status": "unknown",
+                "reason": "zero_cost_on_paid_route_with_nonzero_tokens",
+            },
+        )
+        metered_missing_tokens = self.run_provider(
+            "json",
+            cost="0.00",
+            prompt_tokens=None,
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            metered_missing_tokens["billing"],
+            {
+                "status": "unknown",
+                "reason": "unverified_zero_token_counts",
+            },
+        )
+
+    def test_sub_pico_and_overflow_costs_are_unknown(self):
+        for cost in (
+            "0.0000000000001",
+            "0.00000000000001",
+            "-0.01",
+            "not-a-number",
+            "999999999999999999999999999999999999999",
+        ):
+            with self.subTest(cost=cost):
+                r = self.run_provider(
+                    "json", cost=cost, route_extra={"billing": "metered"}
+                )
+                self.assertEqual(
+                    r["billing"],
+                    {"status": "unknown", "reason": "missing_usage_cost"},
+                )
+        r = self.run_provider(
+            "json",
+            cost="0.0000000000000",
+            route_extra={"billing": "metered"},
+        )
+        self.assertEqual(
+            r["billing"],
+            {
+                "status": "unknown",
+                "reason": "zero_cost_on_paid_route_with_nonzero_tokens",
+            },
+        )
+
+    def test_cached_and_reasoning_tokens_emitted(self):
+        r = self.run_provider("json", cached=3, reasoning=2)
+        self.assertEqual(r["cached_tokens"], 3)
+        self.assertEqual(r["reasoning_tokens"], 2)
+        r = self.run_provider("json")
+        self.assertNotIn("cached_tokens", r)
+        self.assertNotIn("reasoning_tokens", r)
+
+    def test_connection_failure_is_not_sent_verified_zero(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        closed_port = sock.getsockname()[1]
+        sock.close()
+        r = self.run_provider(
+            "json",
+            route_extra={"base_url": f"http://127.0.0.1:{closed_port}/v1"},
+        )
+        self.assertEqual(r["status"], "not_sent")
+        self.assertIsNone(r["http_status"])
+        self.assertEqual(
+            r["billing"], {"status": "verified_zero", "reason": "not_sent"}
+        )
+        self.assertIn("connection failed", r["error"])
+
+    def test_large_body_dry_run_and_request(self):
+        content = "x" * 1_100_000
+        profile = {
+            "route": {
+                "base_url": f"http://127.0.0.1:{self.port}/v1",
+                "model": "mock",
+                "billing": "local",
+                "stream": False,
+            },
+            "messages": [{"role": "user", "content": content}],
+            "dry_run": True,
+            "timeout_ms": 3000,
+        }
+        data = self.run_probe(profile)
+        self.assertEqual(int(data["ERRLEN"]), 0)
+        self.assertEqual(len(data["REQBODY"]), len(expected_body(profile)))
+        self.assertGreater(len(data["REQBODY"]), 1048576)
+        profile["dry_run"] = False
+        Handler.mode = "json"
+        Handler.seen = []
+        Handler.model = "mock"
+        Handler.provider = "Mock"
+        Handler.text = "hello from mock"
+        Handler.cost = "0.000001"
+        Handler.choices_kind = "normal"
+        Handler.finish_reason = None
+        Handler.cached = None
+        Handler.reasoning = None
+        Handler.prompt_tokens = 5
+        Handler.completion_tokens = 7
+        Handler.usage_present = True
+        path = BUILD / "profile.json"
+        path.write_text(canonical_json(profile))
+        out = subprocess.run(
+            [str(PROVIDER), str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        ).stdout
+        self.assertEqual(json.loads(out)["status"], "completed")
+        self.assertEqual(Handler.seen[0][2], expected_body(profile))
+
+    def test_probe_request_too_large_is_explicit_error(self):
+        profile = {
+            "route": {
+                "base_url": f"http://127.0.0.1:{self.port}/v1",
+                "model": "mock",
+                "billing": "local",
+                "stream": False,
+            },
+            "messages": [{"role": "user", "content": "hi"}],
+            "dry_run": True,
+            "timeout_ms": 3000,
+        }
+        data = self.run_probe(profile, env={"PROBE_REQMAX": "10"})
+        self.assertEqual(int(data["REQLEN"]), 0)
+        self.assertEqual(data["REQBODY"], b"")
+        reply = json.loads(data["OUT"])
+        self.assertEqual(reply["status"], "no_reply")
+        self.assertIn("resource_limit: request too large", reply["error"])
 
     def test_trailing_slash_path(self):
         Handler.mode = "json"

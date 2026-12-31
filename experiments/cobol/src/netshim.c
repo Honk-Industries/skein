@@ -28,6 +28,10 @@
 static SSLContextRef g_ssl[MAX_CONN];
 static int g_timeout_ms[MAX_CONN];
 
+extern int sp_cancel_requested(int *out);
+
+#define SP_ERR_CANCELLED 9000
+
 static long long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -36,12 +40,20 @@ static long long now_ms(void) {
 
 static int wait_fd(int fd, short events, long long deadline) {
     for (;;) {
+        int cancelled = 0;
+        sp_cancel_requested(&cancelled);
+        if (cancelled) return SP_ERR_CANCELLED;
         long long left = deadline - now_ms();
         if (left <= 0) return ETIMEDOUT;
+        int slice = left > 50 ? 50 : (int)left;
         struct pollfd p = { fd, events, 0 };
-        int rc = poll(&p, 1, (int)left);
-        if (rc > 0) return 0;
-        if (rc == 0) return ETIMEDOUT;
+        int rc = poll(&p, 1, slice);
+        if (rc > 0) {
+            sp_cancel_requested(&cancelled);
+            if (cancelled) return SP_ERR_CANCELLED;
+            return 0;
+        }
+        if (rc == 0) continue;
         if (errno != EINTR) return errno;
     }
 }
@@ -69,6 +81,9 @@ int sp_http_connect(const char *host, int *host_len, int *port,
                     int *use_tls, int *timeout_ms, int *conn_out, int *err_out) {
     *conn_out = -1;
     *err_out = 0;
+    int cancelled = 0;
+    sp_cancel_requested(&cancelled);
+    if (cancelled) { *err_out = SP_ERR_CANCELLED; return 0; }
     char hostbuf[512];
     if (*host_len <= 0 || *host_len >= (int)sizeof(hostbuf)) { *err_out = EINVAL; return 0; }
     memcpy(hostbuf, host, (size_t)*host_len);
@@ -97,7 +112,13 @@ int sp_http_connect(const char *host, int *host_len, int *port,
         if (rc != 0 && errno != EINPROGRESS) { last_err = errno; close(fd); fd = -1; continue; }
         if (rc != 0) {
             int w = wait_fd(fd, POLLOUT, deadline);
-            if (w != 0) { last_err = w; close(fd); fd = -1; continue; }
+            if (w != 0) {
+                last_err = w;
+                close(fd);
+                fd = -1;
+                if (w == SP_ERR_CANCELLED) break;
+                continue;
+            }
             int soerr = 0; socklen_t sl = sizeof(soerr);
             getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl);
             if (soerr != 0) { last_err = soerr; close(fd); fd = -1; continue; }
@@ -123,7 +144,16 @@ int sp_http_connect(const char *host, int *host_len, int *port,
             st = SSLHandshake(ctx);
             if (st == errSSLWouldBlock) {
                 int w = wait_fd(fd, POLLIN | POLLOUT, deadline);
-                if (w != 0) { st = (OSStatus)w; break; }
+                if (w != 0) {
+                    if (w == SP_ERR_CANCELLED) {
+                        CFRelease(ctx);
+                        close(fd);
+                        *err_out = SP_ERR_CANCELLED;
+                        return 0;
+                    }
+                    st = (OSStatus)w;
+                    break;
+                }
             }
         } while (st == errSSLWouldBlock);
         if (st != errSecSuccess) {
@@ -146,6 +176,9 @@ int sp_http_write(int *conn, const char *buf, int *len, int *written, int *err_o
     long long deadline = now_ms() + g_timeout_ms[fd];
     int off = 0;
     while (off < *len) {
+        int cancelled = 0;
+        sp_cancel_requested(&cancelled);
+        if (cancelled) { *written = off; *err_out = SP_ERR_CANCELLED; return 0; }
         if (g_ssl[fd]) {
             size_t processed = 0;
             OSStatus st = SSLWrite(g_ssl[fd], buf + off, (size_t)(*len - off), &processed);
@@ -182,6 +215,9 @@ int sp_http_read(int *conn, char *buf, int *max, int *err_out) {
     if (fd < 0 || fd >= MAX_CONN) { *err_out = EBADF; return -1; }
     long long deadline = now_ms() + g_timeout_ms[fd];
     for (;;) {
+        int cancelled = 0;
+        sp_cancel_requested(&cancelled);
+        if (cancelled) { *err_out = SP_ERR_CANCELLED; return -1; }
         if (g_ssl[fd]) {
             size_t processed = 0;
             OSStatus st = SSLRead(g_ssl[fd], buf, (size_t)*max, &processed);

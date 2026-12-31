@@ -6,6 +6,8 @@
        01 PR-ARGSLEN PIC S9(9) COMP-5.
        01 PR-CALL-MODE PIC S9(4) COMP-5 VALUE 0.
        01 PR-HTTP-STATUS PIC S9(9) COMP-5.
+       01 PR-HTTP-PRESENT PIC S9(4) COMP-5.
+       01 PR-NOT-SENT PIC S9(4) COMP-5.
        01 PR-RAWMAX PIC S9(9) COMP-5 VALUE 4194304.
        01 PR-LENBUF PIC X(4096).
        01 PR-LENBUF-LEN PIC S9(9) COMP-5.
@@ -26,6 +28,7 @@
        01 PR-RAW PIC X(4194304).
        01 PR-RAWLEN PIC S9(9) COMP-5.
        01 PR-BODY PIC X(4194304).
+       01 PR-BODYMAX PIC S9(9) COMP-5 VALUE 4194304.
        01 PR-BODYLEN PIC S9(9) COMP-5.
        01 PR-HEADERS PIC X(65536).
        01 PR-HDRLEN PIC S9(9) COMP-5.
@@ -85,7 +88,8 @@
        01 PR-USE-TLS PIC S9(9) COMP-5.
        01 PR-CONN PIC S9(9) COMP-5.
        01 PR-NETERR PIC S9(9) COMP-5.
-       01 PR-REQ PIC X(1048576).
+       01 PR-REQ PIC X(4259840).
+       01 PR-REQMAX PIC S9(9) COMP-5 VALUE 4259840.
        01 PR-REQLEN PIC S9(9) COMP-5.
        01 PR-WRITTEN PIC S9(9) COMP-5.
        01 PR-READBUF PIC X(65536).
@@ -117,6 +121,8 @@
        01 PR-REASONING-PRESENT PIC S9(4) COMP-5.
        01 PR-BILL-STATUS PIC X(32).
        01 PR-BILL-STATUSLEN PIC S9(9) COMP-5.
+       01 PR-BILL-REASON PIC X(128).
+       01 PR-BILL-REASONLEN PIC S9(9) COMP-5.
        01 PR-COST-PICOS PIC 9(30) COMP-3.
        01 PR-COST-PRESENT PIC S9(4) COMP-5.
        01 PR-ERROR-PRESENT PIC S9(4) COMP-5.
@@ -146,6 +152,10 @@
        01 PR-TOOL-IDX PIC S9(9) COMP-5.
        01 PR-TOOL-NODE PIC S9(9) COMP-5.
        01 PR-SSE-DONE PIC S9(4) COMP-5.
+       01 PR-CHUNK-USAGE PIC S9(4) COMP-5.
+       01 PR-FINISH-PRESENT PIC S9(4) COMP-5.
+       01 PR-FINISH-REASON PIC X(256).
+       01 PR-FINISH-REASONLEN PIC S9(9) COMP-5.
        01 PR-DATA-START PIC S9(9) COMP-5.
        01 PR-DATA-LEN PIC S9(9) COMP-5.
        01 PR-USE-BODY PIC S9(4) COMP-5.
@@ -217,8 +227,9 @@
               EXIT PARAGRAPH
            END-IF
            IF PR-CALL-MODE = 1
-              IF PR-BODYLEN > L-REQBODYMAX
-                 MOVE "request body too large" TO PR-ERR
+              IF PR-BODYLEN > L-REQBODYMAX OR
+                 PR-BODYLEN > PR-BODYMAX
+                 MOVE "resource_limit: request too large" TO PR-ERR
                  MOVE 1 TO PR-FAIL
                  PERFORM PR-EMIT-ERROR
                  EXIT PARAGRAPH
@@ -237,6 +248,10 @@
               EXIT PARAGRAPH
            END-IF
            PERFORM PR-SEND-REQUEST
+           IF PR-NOT-SENT = 1
+              PERFORM PR-EMIT-REPLY
+              EXIT PARAGRAPH
+           END-IF
            IF PR-FAIL = 1
               PERFORM PR-EMIT-ERROR
               EXIT PARAGRAPH
@@ -574,6 +589,9 @@
            STRING '{' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-BODY-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            IF PR-MAX-TOKENS-PRESENT = 1
               MOVE SPACES TO PR-TMP
               MOVE PR-MAX-TOKENS TO PR-FMT-VAL
@@ -590,39 +608,69 @@
                 DELIMITED BY SIZE INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            MOVE SPACES TO PR-TMP
            STRING '"messages":[' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-BODY-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            CALL "JSON-ARRAY-COUNT" USING PR-MESSAGES-NODE PR-MSG-COUNT
            PERFORM VARYING PR-MSG-IDX FROM 1 BY 1
-              UNTIL PR-MSG-IDX > PR-MSG-COUNT
+              UNTIL PR-MSG-IDX > PR-MSG-COUNT OR PR-FAIL = 1
               CALL "JSON-ARRAY-AT" USING PR-MESSAGES-NODE PR-MSG-IDX
                 PR-MSG-NODE
               CALL "JSON-RAW" USING PR-MSG-NODE PR-RAW PR-RAWMAX
                 PR-RAWLEN PR-JERR
               IF PR-MSG-IDX > 1
+                 IF PR-BODYLEN + 1 > PR-BODYMAX
+                    PERFORM PR-REQ-OVERFLOW
+                    EXIT PARAGRAPH
+                 END-IF
                  STRING "," DELIMITED BY SIZE
                    INTO PR-BODY(PR-BODYLEN + 1:1)
                  END-STRING
                  ADD 1 TO PR-BODYLEN
               END-IF
+              IF PR-BODYLEN + PR-RAWLEN > PR-BODYMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-RAW(1:PR-RAWLEN)
                 TO PR-BODY(PR-BODYLEN + 1:PR-RAWLEN)
               ADD PR-RAWLEN TO PR-BODYLEN
            END-PERFORM
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            STRING ']' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-BODY-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            STRING ',"model":"' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-BODY-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE PR-MODEL(1:PR-MODELLEN) TO PR-ESC-IN(1:PR-MODELLEN)
            MOVE PR-MODELLEN TO PR-ESC-INLEN
            PERFORM PR-ESC-APPEND-BODY
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-BODYLEN + 1 > PR-BODYMAX
+              PERFORM PR-REQ-OVERFLOW
+              EXIT PARAGRAPH
+           END-IF
            STRING '"' DELIMITED BY SIZE
              INTO PR-BODY(PR-BODYLEN + 1:1)
            END-STRING
@@ -633,10 +681,20 @@
                 INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-EFFORT(1:PR-EFFORTLEN)
                 TO PR-ESC-IN(1:PR-EFFORTLEN)
               MOVE PR-EFFORTLEN TO PR-ESC-INLEN
               PERFORM PR-ESC-APPEND-BODY
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-BODYLEN + 1 > PR-BODYMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
               STRING '"' DELIMITED BY SIZE
                 INTO PR-BODY(PR-BODYLEN + 1:1)
               END-STRING
@@ -648,25 +706,41 @@
                 DELIMITED BY SIZE INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
               MOVE SPACES TO PR-TMP
               STRING '{"include_usage":true}'
                 DELIMITED BY SIZE INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            ELSE
               MOVE SPACES TO PR-TMP
               STRING ',"stream":false' DELIMITED BY SIZE
                 INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            IF PR-TOOLS-PRESENT = 1
               MOVE SPACES TO PR-TMP
               STRING ',"tools":' DELIMITED BY SIZE INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
               CALL "JSON-RAW" USING PR-TOOLS-NODE PR-RAW PR-RAWMAX
                 PR-RAWLEN PR-JERR
+              IF PR-BODYLEN + PR-RAWLEN > PR-BODYMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-RAW(1:PR-RAWLEN)
                 TO PR-BODY(PR-BODYLEN + 1:PR-RAWLEN)
               ADD PR-RAWLEN TO PR-BODYLEN
@@ -675,12 +749,18 @@
            STRING '}' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-BODY-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
       * Request line.
            MOVE SPACES TO PR-TMP
            STRING "POST " PR-PATH(1:PR-PATHLEN) " HTTP/1.1"
              DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            MOVE PR-PORT TO PR-FMT-VAL
            PERFORM PR-FMT
@@ -696,11 +776,17 @@
              PR-FMT-X2(1:PR-N) DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            STRING "Content-Type: application/json"
              DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            IF PR-STREAM = 1
               STRING "Accept: text/event-stream"
@@ -712,6 +798,9 @@
               END-STRING
            END-IF
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            MOVE PR-BODYLEN TO PR-FMT-VAL
            PERFORM PR-FMT
@@ -727,10 +816,16 @@
              DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO PR-TMP
            STRING "Connection: close" DELIMITED BY SIZE INTO PR-TMP
            END-STRING
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            IF PR-APIKEYLEN > 0
               MOVE SPACES TO PR-TMP
               STRING "Authorization: Bearer "
@@ -738,15 +833,28 @@
                 DELIMITED BY SIZE INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-REQ-TMP
+              IF PR-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            MOVE SPACES TO PR-TMP
            PERFORM PR-APPEND-REQ-TMP
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-REQLEN + PR-BODYLEN > PR-REQMAX
+              PERFORM PR-REQ-OVERFLOW
+              EXIT PARAGRAPH
+           END-IF
            MOVE PR-BODY(1:PR-BODYLEN)
              TO PR-REQ(PR-REQLEN + 1:PR-BODYLEN)
            ADD PR-BODYLEN TO PR-REQLEN
            EXIT.
 
        PR-APPEND-REQ-TMP.
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE PR-TMP TO PR-LENBUF
            MOVE 0 TO PR-LENBUF-LEN
            PERFORM VARYING PR-J FROM 4096 BY -1 UNTIL PR-J < 1
@@ -756,9 +864,17 @@
               END-IF
            END-PERFORM
            IF PR-LENBUF-LEN > 0
+              IF PR-REQLEN + PR-LENBUF-LEN > PR-REQMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-LENBUF(1:PR-LENBUF-LEN)
                 TO PR-REQ(PR-REQLEN + 1:PR-LENBUF-LEN)
               ADD PR-LENBUF-LEN TO PR-REQLEN
+           END-IF
+           IF PR-REQLEN + 2 > PR-REQMAX
+              PERFORM PR-REQ-OVERFLOW
+              EXIT PARAGRAPH
            END-IF
            MOVE SPACES TO PR-TMP
            MOVE X"0D0A" TO PR-TMP(1:2)
@@ -770,6 +886,9 @@
            EXIT.
 
        PR-APPEND-BODY-TMP.
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE PR-TMP TO PR-LENBUF
            MOVE 0 TO PR-LENBUF-LEN
            PERFORM VARYING PR-J FROM 4096 BY -1 UNTIL PR-J < 1
@@ -779,6 +898,10 @@
               END-IF
            END-PERFORM
            IF PR-LENBUF-LEN > 0
+              IF PR-BODYLEN + PR-LENBUF-LEN > PR-BODYMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-LENBUF(1:PR-LENBUF-LEN)
                 TO PR-BODY(PR-BODYLEN + 1:PR-LENBUF-LEN)
               ADD PR-LENBUF-LEN TO PR-BODYLEN
@@ -786,35 +909,55 @@
            EXIT.
 
        PR-ESC-APPEND-BODY.
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            CALL "JSON-ESCAPE" USING PR-ESC-IN PR-ESC-INLEN PR-ESC
              PR-ESCMAX PR-ESCLEN PR-JERR
            IF PR-ESCLEN > 0
+              IF PR-BODYLEN + PR-ESCLEN > PR-BODYMAX
+                 PERFORM PR-REQ-OVERFLOW
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-ESC(1:PR-ESCLEN)
                 TO PR-BODY(PR-BODYLEN + 1:PR-ESCLEN)
               ADD PR-ESCLEN TO PR-BODYLEN
            END-IF
            EXIT.
 
+       PR-REQ-OVERFLOW.
+           MOVE "resource_limit: request too large" TO PR-ERR
+           MOVE 1 TO PR-FAIL
+           EXIT.
+
        PR-SEND-REQUEST.
            CALL "sp_http_connect" USING PR-HOST PR-HOSTLEN PR-PORT
              PR-USE-TLS PR-TIMEOUT PR-CONN PR-NETERR
            IF PR-CONN < 0 OR PR-NETERR NOT = 0
-              MOVE PR-NETERR TO PR-FMT-VAL
-              PERFORM PR-FMT
-              MOVE SPACES TO PR-ERR
-              STRING "connection failed: error "
-                FUNCTION TRIM(PR-FMT-X)
-                DELIMITED BY SIZE INTO PR-ERR
-              END-STRING
-              MOVE 1 TO PR-FAIL
+              IF PR-NETERR = 9000
+                 MOVE "stopped_by_owner: you stopped it" TO PR-ERR
+              ELSE
+                 MOVE PR-NETERR TO PR-FMT-VAL
+                 PERFORM PR-FMT
+                 MOVE SPACES TO PR-ERR
+                 STRING "connection failed: error "
+                   FUNCTION TRIM(PR-FMT-X)
+                   DELIMITED BY SIZE INTO PR-ERR
+                 END-STRING
+              END-IF
+              PERFORM PR-SET-NOT-SENT-REPLY
               EXIT PARAGRAPH
            END-IF
            CALL "sp_http_write" USING PR-CONN PR-REQ PR-REQLEN
              PR-WRITTEN PR-NETERR
            IF PR-NETERR NOT = 0 OR PR-WRITTEN NOT = PR-REQLEN
               CALL "sp_http_close" USING PR-CONN
-              MOVE "request write failed" TO PR-ERR
-              MOVE 1 TO PR-FAIL
+              IF PR-NETERR = 9000
+                 MOVE "stopped_by_owner: you stopped it" TO PR-ERR
+              ELSE
+                 MOVE "request write failed" TO PR-ERR
+              END-IF
+              PERFORM PR-SET-NOT-SENT-REPLY
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO PR-RAWLEN PR-EOF
@@ -835,12 +978,32 @@
                  WHEN PR-READN = 0
                     MOVE 1 TO PR-EOF
                  WHEN OTHER
-                    MOVE "response read failed" TO PR-ERR
+                    IF PR-NETERR = 9000
+                       MOVE "stopped_by_owner: you stopped it"
+                         TO PR-ERR
+                    ELSE
+                       MOVE "response read failed" TO PR-ERR
+                    END-IF
                     MOVE 1 TO PR-FAIL
                     EXIT PERFORM
               END-EVALUATE
            END-PERFORM
            CALL "sp_http_close" USING PR-CONN
+           EXIT.
+
+       PR-SET-NOT-SENT-REPLY.
+           MOVE "not_sent" TO PR-REPLY-STATUS
+           MOVE 8 TO PR-REPLY-STATUSLEN
+           MOVE 0 TO PR-HTTP-PRESENT
+           MOVE "verified_zero" TO PR-BILL-STATUS
+           MOVE 13 TO PR-BILL-STATUSLEN
+           MOVE SPACES TO PR-BILL-REASON
+           MOVE "not_sent" TO PR-BILL-REASON
+           PERFORM PR-TRIM-BILL-REASON
+           MOVE 0 TO PR-COST-PRESENT PR-AGAIN-PRESENT
+           MOVE PR-ERR TO PR-ERROR-STR
+           PERFORM PR-TRIM-ERROR-STR
+           MOVE 1 TO PR-NOT-SENT
            EXIT.
 
        PR-PARSE-RESPONSE.
@@ -977,6 +1140,8 @@
            IF PR-STATUS < 100 OR PR-STATUS > 599
               MOVE "malformed HTTP status code" TO PR-ERR
               MOVE 1 TO PR-FAIL
+           ELSE
+              MOVE 1 TO PR-HTTP-PRESENT
            END-IF
            EXIT.
 
@@ -1146,6 +1311,7 @@
            MOVE 0 TO PR-SSE-DONE
            MOVE 1 TO PR-I
            PERFORM UNTIL PR-I > PR-BODYLEN OR PR-SSE-DONE = 1
+                    OR PR-FAIL = 1
               MOVE 0 TO PR-LINELEN
               MOVE SPACES TO PR-LINE
               PERFORM UNTIL PR-I > PR-BODYLEN
@@ -1182,16 +1348,28 @@
                  END-IF
               END-IF
            END-PERFORM
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-SSE-DONE NOT = 1
+              MOVE "the response ended prematurely" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+           END-IF
            EXIT.
 
        PR-PARSE-CHUNK.
+           MOVE 0 TO PR-CHUNK-USAGE
            CALL "JSON-PARSE" USING PR-RAW PR-DATA-LEN PR-NODE
              PR-JERR PR-JERRPOS
            IF PR-NODE = 0
+              MOVE "invalid provider response JSON" TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-TYPE" USING PR-NODE PR-TYPE
            IF PR-TYPE NOT = 1
+              MOVE "invalid provider response JSON" TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            MOVE PR-NODE TO PR-SAVE2
@@ -1235,6 +1413,7 @@
               MOVE PR-CHILD TO PR-NODE
               CALL "JSON-TYPE" USING PR-SAVE1 PR-TYPE
               IF PR-TYPE = 1
+                 MOVE 1 TO PR-CHUNK-USAGE
                  PERFORM PR-PARSE-USAGE
               END-IF
            END-IF
@@ -1242,33 +1421,99 @@
            MOVE "choices" TO PR-KEY MOVE 7 TO PR-KEYLEN
            PERFORM PR-LOOKUP-KEY
            IF PR-CHILD = 0
+              IF PR-ERROR-PRESENT = 1 OR PR-CHUNK-USAGE = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "missing assistant message: missing choices"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            MOVE PR-CHILD TO PR-SAVE1
+           CALL "JSON-TYPE" USING PR-SAVE1 PR-TYPE
+           IF PR-TYPE NOT = 2
+              IF PR-ERROR-PRESENT = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "missing assistant message: invalid choices"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
            CALL "JSON-ARRAY-COUNT" USING PR-SAVE1 PR-N
            IF PR-N < 1
+              IF PR-CHUNK-USAGE = 1 OR PR-ERROR-PRESENT = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "missing assistant message: empty choices"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-ARRAY-AT" USING PR-SAVE1 1 PR-ITEM-NODE
+           IF PR-ITEM-NODE = 0
+              MOVE "missing assistant message" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           MOVE PR-ITEM-NODE TO PR-NODE
+           PERFORM PR-PARSE-FINISH-REASON
            MOVE PR-ITEM-NODE TO PR-NODE
            MOVE "delta" TO PR-KEY MOVE 5 TO PR-KEYLEN
            PERFORM PR-LOOKUP-KEY
            IF PR-CHILD = 0
-              MOVE PR-SAVE1 TO PR-NODE
+              MOVE PR-ITEM-NODE TO PR-NODE
               MOVE "message" TO PR-KEY MOVE 7 TO PR-KEYLEN
               PERFORM PR-LOOKUP-KEY
            END-IF
            IF PR-CHILD = 0
+              MOVE "missing assistant message: missing delta"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
+           IF PR-TYPE NOT = 1
+              MOVE "missing assistant message: invalid delta"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            MOVE PR-CHILD TO PR-NODE
            MOVE "content" TO PR-KEY MOVE 7 TO PR-KEYLEN
            PERFORM PR-GET-STR-KEY
            IF PR-CHILD > 0 AND PR-JERR = SPACES AND PR-STRLEN > 0
+              IF PR-TEXTLEN + PR-STRLEN > 1048576
+                 MOVE "resource_limit: response text too large"
+                   TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-STR(1:PR-STRLEN)
                 TO PR-TEXT(PR-TEXTLEN + 1:PR-STRLEN)
               ADD PR-STRLEN TO PR-TEXTLEN
            END-IF
+           EXIT.
+
+       PR-PARSE-FINISH-REASON.
+           MOVE "finish_reason" TO PR-KEY MOVE 13 TO PR-KEYLEN
+           PERFORM PR-LOOKUP-KEY
+           IF PR-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
+           IF PR-TYPE NOT = 3
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO PR-FINISH-REASON
+           MOVE 0 TO PR-FINISH-REASONLEN
+           CALL "JSON-GET-STRING" USING PR-CHILD PR-FINISH-REASON
+             256 PR-FINISH-REASONLEN PR-JERR
+           IF FUNCTION TRIM(PR-JERR) NOT = SPACES
+              MOVE 0 TO PR-FINISH-REASONLEN
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO PR-FINISH-PRESENT
            EXIT.
 
        PR-PARSE-JSON-REPLY.
@@ -1327,18 +1572,54 @@
            MOVE "choices" TO PR-KEY MOVE 7 TO PR-KEYLEN
            PERFORM PR-LOOKUP-KEY
            IF PR-CHILD = 0
+              IF PR-ERROR-PRESENT = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "missing assistant message: missing choices"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            MOVE PR-CHILD TO PR-SAVE1
+           CALL "JSON-TYPE" USING PR-SAVE1 PR-TYPE
+           IF PR-TYPE NOT = 2
+              IF PR-ERROR-PRESENT = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "missing assistant message: invalid choices"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
            CALL "JSON-ARRAY-COUNT" USING PR-SAVE1 PR-N
            IF PR-N < 1
+              IF PR-ERROR-PRESENT = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "missing assistant message: empty choices"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-ARRAY-AT" USING PR-SAVE1 1 PR-ITEM-NODE
+           IF PR-ITEM-NODE = 0
+              MOVE "missing assistant message" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
            MOVE PR-ITEM-NODE TO PR-NODE
            MOVE "message" TO PR-KEY MOVE 7 TO PR-KEYLEN
            PERFORM PR-LOOKUP-KEY
            IF PR-CHILD = 0
+              MOVE "missing assistant message" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
+           IF PR-TYPE NOT = 1
+              MOVE "missing assistant message: invalid message"
+                TO PR-ERR
+              MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
            END-IF
            MOVE PR-CHILD TO PR-SAVE1
@@ -1346,6 +1627,12 @@
            MOVE "content" TO PR-KEY MOVE 7 TO PR-KEYLEN
            PERFORM PR-GET-STR-KEY
            IF PR-CHILD > 0 AND PR-JERR = SPACES
+              IF PR-TEXTLEN + PR-STRLEN > 1048576
+                 MOVE "resource_limit: response text too large"
+                   TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-STR(1:PR-STRLEN)
                 TO PR-TEXT(PR-TEXTLEN + 1:PR-STRLEN)
               ADD PR-STRLEN TO PR-TEXTLEN
@@ -1358,11 +1645,21 @@
               IF PR-TYPE = 2
                  CALL "JSON-RAW" USING PR-CHILD PR-RAW PR-RAWMAX
                    PR-RAWLEN PR-JERR
-                 MOVE PR-RAW(1:PR-RAWLEN)
-                   TO PR-TOOLCALLS-JSON(1:PR-RAWLEN)
+                 IF PR-RAWLEN > 1048576
+                    MOVE "resource_limit: tool call data too large"
+                      TO PR-ERR
+                    MOVE 1 TO PR-FAIL
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-RAWLEN > 0
+                    MOVE PR-RAW(1:PR-RAWLEN)
+                      TO PR-TOOLCALLS-JSON(1:PR-RAWLEN)
+                 END-IF
                  MOVE PR-RAWLEN TO PR-TOOLCALLS-LEN
               END-IF
            END-IF
+           MOVE PR-ITEM-NODE TO PR-NODE
+           PERFORM PR-PARSE-FINISH-REASON
            EXIT.
 
        PR-PARSE-USAGE.
@@ -1417,12 +1714,12 @@
               IF PR-TYPE = 4 OR PR-TYPE = 3
                  CALL "JSON-RAW" USING PR-CHILD PR-RAW PR-RAWMAX
                    PR-RAWLEN PR-JERR
-                 MOVE SPACES TO PR-COST-RAW
-                 IF PR-RAWLEN > 0
+                 IF PR-RAWLEN > 0 AND PR-RAWLEN <= 128
+                    MOVE SPACES TO PR-COST-RAW
                     MOVE PR-RAW(1:PR-RAWLEN) TO PR-COST-RAW
+                    MOVE PR-RAWLEN TO PR-COST-RAWLEN
+                    PERFORM PR-PARSE-COST
                  END-IF
-                 MOVE PR-RAWLEN TO PR-COST-RAWLEN
-                 PERFORM PR-PARSE-COST
               END-IF
            END-IF
            EXIT.
@@ -1435,6 +1732,12 @@
               EXIT PARAGRAPH
            END-IF
            IF PR-COST-RAW(1:1) = '"'
+              IF PR-COST-RAWLEN < 3
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-COST-RAW(PR-COST-RAWLEN:1) NOT = '"'
+                 EXIT PARAGRAPH
+              END-IF
               MOVE PR-COST-RAW(2:PR-COST-RAWLEN - 2)
                 TO PR-STR
               COMPUTE PR-STRLEN = PR-COST-RAWLEN - 2
@@ -1457,14 +1760,30 @@
               IF PR-ORD >= 48 AND PR-ORD <= 57
                  COMPUTE PR-COST-DIGIT = PR-ORD - 48
                  IF PR-COST-DOT = 1
-                    ADD 1 TO PR-COST-SCALE
+                    IF PR-COST-SCALE < 12
+                       ADD 1 TO PR-COST-SCALE
+                       IF PR-COST-OK = 1
+                          COMPUTE PR-COST-PICOS =
+                             PR-COST-PICOS * 10 + PR-COST-DIGIT
+                             ON SIZE ERROR MOVE 0 TO PR-COST-OK
+                          END-COMPUTE
+                       END-IF
+                    ELSE
+                       IF PR-COST-DIGIT NOT = 0
+                          MOVE 0 TO PR-COST-OK
+                       END-IF
+                    END-IF
+                 ELSE
+                    IF PR-COST-OK = 1
+                       COMPUTE PR-COST-PICOS =
+                          PR-COST-PICOS * 10 + PR-COST-DIGIT
+                          ON SIZE ERROR MOVE 0 TO PR-COST-OK
+                       END-COMPUTE
+                    END-IF
                  END-IF
-                 IF PR-COST-PICOS > 999999999999999999999999999
-                    MOVE 0 TO PR-COST-OK
+                 IF PR-COST-OK = 0
                     EXIT PERFORM
                  END-IF
-                 COMPUTE PR-COST-PICOS =
-                    PR-COST-PICOS * 10 + PR-COST-DIGIT
               ELSE
                  IF PR-ORD = 46
                     IF PR-COST-DOT = 1
@@ -1485,24 +1804,28 @@
            COMPUTE PR-N = 12 - PR-COST-SCALE
            IF PR-N > 0
               PERFORM PR-N TIMES
-                 COMPUTE PR-COST-PICOS = PR-COST-PICOS * 10
+                 IF PR-COST-OK = 1
+                    COMPUTE PR-COST-PICOS = PR-COST-PICOS * 10
+                       ON SIZE ERROR MOVE 0 TO PR-COST-OK
+                    END-COMPUTE
+                 END-IF
               END-PERFORM
            END-IF
-           IF PR-N < 0
-              COMPUTE PR-N = 0 - PR-N
-              PERFORM PR-N TIMES
-                 DIVIDE PR-COST-PICOS BY 10
-                   GIVING PR-COST-PICOS
-              END-PERFORM
+           IF PR-COST-OK NOT = 1
+              EXIT PARAGRAPH
            END-IF
            MOVE 1 TO PR-COST-PRESENT
            EXIT.
 
        PR-VALIDATE-RESPONSE.
-           IF PR-RESP-MODELLEN > 0 AND
-              (PR-RESP-MODELLEN NOT = PR-MODELLEN OR
-               PR-RESP-MODEL(1:PR-RESP-MODELLEN) NOT =
-               PR-MODEL(1:PR-MODELLEN))
+           IF PR-RESP-MODELLEN = 0
+              MOVE "provider model mismatch" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-RESP-MODELLEN NOT = PR-MODELLEN OR
+              PR-RESP-MODEL(1:PR-RESP-MODELLEN) NOT =
+              PR-MODEL(1:PR-MODELLEN)
               MOVE "provider model mismatch" TO PR-ERR
               MOVE 1 TO PR-FAIL
               EXIT PARAGRAPH
@@ -1530,23 +1853,152 @@
               MOVE 6 TO PR-REPLY-STATUSLEN
               EXIT PARAGRAPH
            END-IF
+           IF PR-FINISH-PRESENT = 1
+              IF NOT ((PR-FINISH-REASONLEN = 4 AND
+                       PR-FINISH-REASON(1:4) = "stop") OR
+                      (PR-FINISH-REASONLEN = 10 AND
+                       PR-FINISH-REASON(1:10) = "tool_calls"))
+                 MOVE "failed" TO PR-REPLY-STATUS
+                 MOVE 6 TO PR-REPLY-STATUSLEN
+                 MOVE SPACES TO PR-ERROR-STR
+                 IF PR-FINISH-REASONLEN > 0
+                    STRING "the response was truncated: "
+                      PR-FINISH-REASON(1:PR-FINISH-REASONLEN)
+                      DELIMITED BY SIZE INTO PR-ERROR-STR
+                    END-STRING
+                 ELSE
+                    MOVE "the response was truncated: "
+                      TO PR-ERROR-STR
+                 END-IF
+                 PERFORM PR-TRIM-ERROR-STR
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+      * An empty answer with no tool calls is not a completed turn.
+           MOVE 0 TO PR-N
+           PERFORM VARYING PR-I FROM 1 BY 1
+              UNTIL PR-I > PR-TEXTLEN OR PR-N = 1
+              MOVE PR-TEXT(PR-I:1) TO PR-CH
+              MOVE FUNCTION ORD(PR-CH) TO PR-ORD
+              SUBTRACT 1 FROM PR-ORD
+              IF PR-ORD NOT = 32 AND PR-ORD NOT = 9 AND
+                 PR-ORD NOT = 10 AND PR-ORD NOT = 13
+                 MOVE 1 TO PR-N
+              END-IF
+           END-PERFORM
+           IF PR-N = 0 AND
+              (PR-TOOLCALLS-LEN < 1 OR
+               (PR-TOOLCALLS-LEN = 2 AND
+                PR-TOOLCALLS-JSON(1:2) = "[]"))
+              MOVE "failed" TO PR-REPLY-STATUS
+              MOVE 6 TO PR-REPLY-STATUSLEN
+              MOVE "the response was empty" TO PR-ERROR-STR
+              PERFORM PR-TRIM-ERROR-STR
+              EXIT PARAGRAPH
+           END-IF
            MOVE "completed" TO PR-REPLY-STATUS
            MOVE 9 TO PR-REPLY-STATUSLEN
            EXIT.
 
        PR-SET-BILLING.
+           MOVE SPACES TO PR-BILL-REASON
+           MOVE 0 TO PR-BILL-REASONLEN
            IF PR-COST-PRESENT = 1
-              MOVE "settled" TO PR-BILL-STATUS
+              IF PR-COST-PICOS > 0
+                 MOVE "settled" TO PR-BILL-STATUS
+                 MOVE 7 TO PR-BILL-STATUSLEN
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-BILLINGLEN = 5 AND
+                 PR-BILLING(1:5) = "local"
+                 MOVE "verified_zero" TO PR-BILL-STATUS
+                 MOVE 13 TO PR-BILL-STATUSLEN
+                 MOVE "local_route_zero_cost" TO PR-BILL-REASON
+                 PERFORM PR-TRIM-BILL-REASON
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-BILLINGLEN = 12 AND
+                 PR-BILLING(1:12) = "subscription"
+                 MOVE "not_metered" TO PR-BILL-STATUS
+                 MOVE 11 TO PR-BILL-STATUSLEN
+                 MOVE "subscription_route" TO PR-BILL-REASON
+                 PERFORM PR-TRIM-BILL-REASON
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-BILLINGLEN = 7 AND
+                 PR-BILLING(1:7) = "metered"
+                 IF PR-PROMPT-PRESENT NOT = 1 OR
+                    PR-COMPLETION-PRESENT NOT = 1
+                    MOVE "unknown" TO PR-BILL-STATUS
+                    MOVE 7 TO PR-BILL-STATUSLEN
+                    MOVE "unverified_zero_token_counts"
+                      TO PR-BILL-REASON
+                    PERFORM PR-TRIM-BILL-REASON
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-PROMPT = 0 AND PR-COMPLETION = 0 AND
+                    (PR-REASONING-PRESENT NOT = 1 OR
+                     PR-REASONING = 0)
+                    MOVE "verified_zero" TO PR-BILL-STATUS
+                    MOVE 13 TO PR-BILL-STATUSLEN
+                    MOVE "zero_tokens_zero_cost" TO PR-BILL-REASON
+                    PERFORM PR-TRIM-BILL-REASON
+                    EXIT PARAGRAPH
+                 END-IF
+                 MOVE "unknown" TO PR-BILL-STATUS
+                 MOVE 7 TO PR-BILL-STATUSLEN
+                 MOVE "zero_cost_on_paid_route_with_nonzero_tokens"
+                   TO PR-BILL-REASON
+                 PERFORM PR-TRIM-BILL-REASON
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE "unknown" TO PR-BILL-STATUS
               MOVE 7 TO PR-BILL-STATUSLEN
+              MOVE "zero_cost_on_paid_route_with_nonzero_tokens"
+                TO PR-BILL-REASON
+              PERFORM PR-TRIM-BILL-REASON
               EXIT PARAGRAPH
            END-IF
            IF PR-BILLINGLEN = 5 AND PR-BILLING(1:5) = "local"
               MOVE "verified_zero" TO PR-BILL-STATUS
               MOVE 13 TO PR-BILL-STATUSLEN
-           ELSE
-              MOVE "unknown" TO PR-BILL-STATUS
-              MOVE 7 TO PR-BILL-STATUSLEN
+              MOVE "local_route" TO PR-BILL-REASON
+              PERFORM PR-TRIM-BILL-REASON
+              EXIT PARAGRAPH
            END-IF
+           IF PR-BILLINGLEN = 12 AND
+              PR-BILLING(1:12) = "subscription"
+              MOVE "not_metered" TO PR-BILL-STATUS
+              MOVE 11 TO PR-BILL-STATUSLEN
+              MOVE "subscription_route" TO PR-BILL-REASON
+              PERFORM PR-TRIM-BILL-REASON
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "unknown" TO PR-BILL-STATUS
+           MOVE 7 TO PR-BILL-STATUSLEN
+           MOVE "missing_usage_cost" TO PR-BILL-REASON
+           PERFORM PR-TRIM-BILL-REASON
+           EXIT.
+
+       PR-TRIM-BILL-REASON.
+           MOVE 0 TO PR-BILL-REASONLEN
+           PERFORM VARYING PR-I FROM 128 BY -1 UNTIL PR-I < 1
+              IF PR-BILL-REASON(PR-I:1) NOT = SPACE
+                 MOVE PR-I TO PR-BILL-REASONLEN
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       PR-TRIM-ERROR-STR.
+           MOVE 0 TO PR-ERROR-LEN
+           PERFORM VARYING PR-I FROM 1024 BY -1 UNTIL PR-I < 1
+              IF PR-ERROR-STR(PR-I:1) NOT = SPACE
+                 MOVE PR-I TO PR-ERROR-LEN
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
+           MOVE 1 TO PR-ERROR-PRESENT
            EXIT.
 
        PR-FMT.
@@ -1617,20 +2069,27 @@
              INTO PR-REPLY(PR-REPLYLEN + 1:17)
            END-STRING
            ADD 17 TO PR-REPLYLEN
-           MOVE PR-STATUS TO PR-FMT-VAL
-           PERFORM PR-FMT
-           MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
-           MOVE 0 TO PR-N
-           PERFORM VARYING PR-I FROM 1 BY 1 UNTIL PR-I > 18
-              IF PR-FMT-X2(PR-I:1) = SPACE
-                 EXIT PERFORM
-              END-IF
-              ADD 1 TO PR-N
-           END-PERFORM
-           STRING PR-FMT-X2(1:PR-N) DELIMITED BY SIZE
-             INTO PR-REPLY(PR-REPLYLEN + 1:PR-N)
-           END-STRING
-           ADD PR-N TO PR-REPLYLEN
+           IF PR-HTTP-PRESENT = 1
+              MOVE PR-STATUS TO PR-FMT-VAL
+              PERFORM PR-FMT
+              MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
+              MOVE 0 TO PR-N
+              PERFORM VARYING PR-I FROM 1 BY 1 UNTIL PR-I > 18
+                 IF PR-FMT-X2(PR-I:1) = SPACE
+                    EXIT PERFORM
+                 END-IF
+                 ADD 1 TO PR-N
+              END-PERFORM
+              STRING PR-FMT-X2(1:PR-N) DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:PR-N)
+              END-STRING
+              ADD PR-N TO PR-REPLYLEN
+           ELSE
+              STRING 'null' DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:4)
+              END-STRING
+              ADD 4 TO PR-REPLYLEN
+           END-IF
            STRING ',"response_model":' DELIMITED BY SIZE
              INTO PR-REPLY(PR-REPLYLEN + 1:19)
            END-STRING
@@ -1735,6 +2194,46 @@
               END-STRING
               ADD PR-N TO PR-REPLYLEN
            END-IF
+           IF PR-CACHED-PRESENT = 1
+              STRING ',"cached_tokens":' DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:18)
+              END-STRING
+              ADD 18 TO PR-REPLYLEN
+              MOVE PR-CACHED TO PR-FMT-VAL
+              PERFORM PR-FMT
+              MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
+              MOVE 0 TO PR-N
+              PERFORM VARYING PR-I FROM 1 BY 1 UNTIL PR-I > 18
+                 IF PR-FMT-X2(PR-I:1) = SPACE
+                    EXIT PERFORM
+                 END-IF
+                 ADD 1 TO PR-N
+              END-PERFORM
+              STRING PR-FMT-X2(1:PR-N) DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:PR-N)
+              END-STRING
+              ADD PR-N TO PR-REPLYLEN
+           END-IF
+           IF PR-REASONING-PRESENT = 1
+              STRING ',"reasoning_tokens":' DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:21)
+              END-STRING
+              ADD 21 TO PR-REPLYLEN
+              MOVE PR-REASONING TO PR-FMT-VAL
+              PERFORM PR-FMT
+              MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
+              MOVE 0 TO PR-N
+              PERFORM VARYING PR-I FROM 1 BY 1 UNTIL PR-I > 18
+                 IF PR-FMT-X2(PR-I:1) = SPACE
+                    EXIT PERFORM
+                 END-IF
+                 ADD 1 TO PR-N
+              END-PERFORM
+              STRING PR-FMT-X2(1:PR-N) DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:PR-N)
+              END-STRING
+              ADD PR-N TO PR-REPLYLEN
+           END-IF
            STRING ',"billing":{"status":"' DELIMITED BY SIZE
              INTO PR-REPLY(PR-REPLYLEN + 1:22)
            END-STRING
@@ -1742,7 +2241,8 @@
            MOVE PR-BILL-STATUS(1:PR-BILL-STATUSLEN)
              TO PR-REPLY(PR-REPLYLEN + 1:PR-BILL-STATUSLEN)
            ADD PR-BILL-STATUSLEN TO PR-REPLYLEN
-           IF PR-COST-PRESENT = 1
+           IF PR-BILL-STATUSLEN = 7 AND
+              PR-BILL-STATUS(1:7) = "settled"
               STRING '","cost_picos":' DELIMITED BY SIZE
                 INTO PR-REPLY(PR-REPLYLEN + 1:16)
               END-STRING
@@ -1751,6 +2251,15 @@
               MOVE 30 TO PR-STRLEN
               PERFORM PR-EMIT-PICOS
            ELSE
+              STRING '","reason":"' DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:12)
+              END-STRING
+              ADD 12 TO PR-REPLYLEN
+              IF PR-BILL-REASONLEN > 0
+                 MOVE PR-BILL-REASON(1:PR-BILL-REASONLEN)
+                   TO PR-REPLY(PR-REPLYLEN + 1:PR-BILL-REASONLEN)
+                 ADD PR-BILL-REASONLEN TO PR-REPLYLEN
+              END-IF
               STRING '"' DELIMITED BY SIZE
                 INTO PR-REPLY(PR-REPLYLEN + 1:1)
               END-STRING
