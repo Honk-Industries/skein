@@ -281,6 +281,43 @@ class Handler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(reply)
             self.wfile.flush()
+        elif mode == "flood":
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            chunk = b"x" * 65536
+            stop = time.monotonic() + 3.0
+            try:
+                while time.monotonic() < stop:
+                    self.wfile.write(chunk)
+                    self.wfile.flush()
+                    time.sleep(0.005)
+            except (BrokenPipeError, ConnectionResetError, OSError):
+                pass
+        elif mode == "bad_content_length":
+            reply = json.dumps(
+                {
+                    "model": "mock",
+                    "provider": "Mock",
+                    "choices": [
+                        {
+                            "message": {
+                                "role": "assistant",
+                                "content": "hello from mock",
+                            }
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 5, "completion_tokens": 7},
+                }
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", "nope")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(reply)
+            self.wfile.flush()
         elif mode == "slow_drip":
             reply = json.dumps(
                 {
@@ -311,7 +348,10 @@ class Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError, OSError):
                 pass
         elif mode in ("sse_finish_override", "sse_numeric_finish",
-                      "sse_null_finish"):
+                      "sse_null_finish", "sse_model_conflict",
+                      "sse_provider_conflict", "sse_bad_model_type",
+                      "sse_bad_provider_type", "sse_usage_ambiguous",
+                      "sse_usage_malformed_then_valid"):
             if mode == "sse_finish_override":
                 chunks = [
                     b'data: {"model":"mock","choices":[{"delta":{"content":"hi"},"finish_reason":"length"}]}\n\n',
@@ -321,6 +361,40 @@ class Handler(BaseHTTPRequestHandler):
             elif mode == "sse_numeric_finish":
                 chunks = [
                     b'data: {"model":"mock","choices":[{"delta":{"content":"hi"},"finish_reason":7}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_model_conflict":
+                chunks = [
+                    b'data: {"model":"evil","provider":"Evil","choices":[{"delta":{"content":"hi"}}]}\n\n',
+                    b'data: {"model":"mock","provider":"Mock","choices":[{"delta":{"content":"!"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_provider_conflict":
+                chunks = [
+                    b'data: {"model":"mock","provider":"Evil","choices":[{"delta":{"content":"hi"}}]}\n\n',
+                    b'data: {"model":"mock","provider":"Mock","choices":[{"delta":{"content":"!"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_bad_model_type":
+                chunks = [
+                    b'data: {"model":7,"choices":[{"delta":{"content":"hi"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_bad_provider_type":
+                chunks = [
+                    b'data: {"provider":[],"choices":[{"delta":{"content":"hi"}}]}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_usage_ambiguous":
+                chunks = [
+                    b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7,"cost":"-0.01"}}\n\n',
+                    b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7,"cost":"0.00"}}\n\n',
+                    b"data: [DONE]\n\n",
+                ]
+            elif mode == "sse_usage_malformed_then_valid":
+                chunks = [
+                    b'data: {"choices":[],"usage":{"prompt_tokens":"bad","completion_tokens":7,"cost":"0.000001"}}\n\n',
+                    b'data: {"choices":[],"usage":{"prompt_tokens":5,"completion_tokens":7,"cost":"0.00"}}\n\n',
                     b"data: [DONE]\n\n",
                 ]
             else:
@@ -431,6 +505,10 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(r["billing"]["cost_picos"], 1)
         r = self.run_provider("json", cost="1.5")
         self.assertEqual(r["billing"]["cost_picos"], 1500000000000)
+        r = self.run_provider("json", cost=".5")
+        self.assertEqual(r["billing"]["cost_picos"], 500000000000)
+        r = self.run_provider("json", cost="1.")
+        self.assertEqual(r["billing"]["cost_picos"], 1000000000000)
 
     def test_streaming_chunked_and_content_length(self):
         for mode in ["sse", "sse_len"]:
@@ -767,6 +845,63 @@ class ProviderTests(unittest.TestCase):
         self.assertIn("response read failed", r["error"])
         self.assertGreaterEqual(elapsed, 0.2)
         self.assertLess(elapsed, 1.5)
+
+    def test_flooding_response_hits_absolute_deadline(self):
+        began = time.monotonic()
+        r = self.run_provider("flood", timeout_ms=40)
+        elapsed = time.monotonic() - began
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("response read failed", r["error"])
+        self.assertGreaterEqual(elapsed, 0.02)
+        self.assertLess(elapsed, 0.25)
+
+    def test_sse_chunks_cannot_change_model_or_provider(self):
+        r = self.run_provider(
+            "sse_model_conflict",
+            stream=True,
+            route_extra={"only_from": "Mock"},
+        )
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("conflicting response model", r["error"])
+        r = self.run_provider(
+            "sse_provider_conflict",
+            stream=True,
+            route_extra={"only_from": "Mock"},
+        )
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("conflicting response provider", r["error"])
+        for mode, what in (
+            ("sse_bad_model_type", "model"),
+            ("sse_bad_provider_type", "provider"),
+        ):
+            with self.subTest(mode=mode):
+                r = self.run_provider(mode, stream=True)
+                self.assertEqual(r["status"], "no_reply")
+                self.assertIn(f"invalid reply: {what} is not text", r["error"])
+
+    def test_sse_repeated_usage_is_ambiguous(self):
+        for mode in ("sse_usage_ambiguous", "sse_usage_malformed_then_valid"):
+            with self.subTest(mode=mode):
+                r = self.run_provider(mode, stream=True)
+                self.assertEqual(r["status"], "no_reply")
+                self.assertIn("ambiguous usage", r["error"])
+
+    def test_malformed_cost_dot_is_unknown(self):
+        for cost in (".", "+", ""):
+            with self.subTest(cost=cost):
+                r = self.run_provider("json", cost=cost)
+                self.assertEqual(
+                    r["billing"],
+                    {
+                        "status": "unknown",
+                        "reason": "malformed_or_negative_usage_cost",
+                    },
+                )
+
+    def test_malformed_content_length_rejected(self):
+        r = self.run_provider("bad_content_length")
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIn("malformed Content-Length", r["error"])
 
     def test_empty_answer_and_truncated_finish_reason(self):
         r = self.run_provider("json", text="  \n\t ")

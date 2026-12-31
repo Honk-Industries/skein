@@ -26,7 +26,7 @@
 
 #define MAX_CONN 1024
 static SSLContextRef g_ssl[MAX_CONN];
-/* Absolute monotonic deadline for each connection, fixed after connect/handshake. */
+/* Absolute monotonic deadline for each connection, fixed at connect start. */
 static long long g_deadline_ms[MAX_CONN];
 
 extern int sp_cancel_requested(int *out);
@@ -80,6 +80,7 @@ static OSStatus ssl_write_cb(SSLConnectionRef conn, const void *data, size_t *le
 
 int sp_http_connect(const char *host, int *host_len, int *port,
                     int *use_tls, int *timeout_ms, int *conn_out, int *err_out) {
+    long long deadline = now_ms() + *timeout_ms;
     *conn_out = -1;
     *err_out = 0;
     int cancelled = 0;
@@ -107,8 +108,8 @@ int sp_http_connect(const char *host, int *host_len, int *port,
     if (gai != 0) { *err_out = 1000 + gai; return 0; }
     int fd = -1;
     int last_err = ECONNREFUSED;
-    long long deadline = now_ms() + *timeout_ms;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (now_ms() >= deadline) { last_err = ETIMEDOUT; break; }
         fd = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (fd < 0) { last_err = errno; continue; }
         int one = 1;
@@ -136,6 +137,7 @@ int sp_http_connect(const char *host, int *host_len, int *port,
     freeaddrinfo(res);
     if (fd < 0) { *err_out = last_err; return 0; }
     if (fd >= MAX_CONN) { close(fd); *err_out = EMFILE; return 0; }
+    if (now_ms() >= deadline) { close(fd); *err_out = ETIMEDOUT; return 0; }
     if (*use_tls) {
         SSLContextRef ctx = SSLCreateContext(NULL, kSSLClientSide, kSSLStreamType);
         if (!ctx) { close(fd); *err_out = ENOMEM; return 0; }
@@ -146,24 +148,39 @@ int sp_http_connect(const char *host, int *host_len, int *port,
         SSLSetConnection(ctx, (SSLConnectionRef)&fd_slot[fd]);
         SSLSetPeerDomainName(ctx, hostbuf, (size_t)*host_len);
         SSLSetProtocolVersionMin(ctx, kTLSProtocol12);
-        OSStatus st;
-        do {
-            st = SSLHandshake(ctx);
+        for (;;) {
+            int cancelled = 0;
+            sp_cancel_requested(&cancelled);
+            if (cancelled) {
+                CFRelease(ctx);
+                close(fd);
+                *err_out = SP_ERR_CANCELLED;
+                return 0;
+            }
+            if (now_ms() >= deadline) {
+                CFRelease(ctx);
+                close(fd);
+                *err_out = ETIMEDOUT;
+                return 0;
+            }
+            OSStatus st = SSLHandshake(ctx);
+            if (now_ms() >= deadline) {
+                CFRelease(ctx);
+                close(fd);
+                *err_out = ETIMEDOUT;
+                return 0;
+            }
+            if (st == errSecSuccess) break;
             if (st == errSSLWouldBlock) {
                 int w = wait_fd(fd, POLLIN | POLLOUT, deadline);
                 if (w != 0) {
-                    if (w == SP_ERR_CANCELLED) {
-                        CFRelease(ctx);
-                        close(fd);
-                        *err_out = SP_ERR_CANCELLED;
-                        return 0;
-                    }
-                    st = (OSStatus)w;
-                    break;
+                    CFRelease(ctx);
+                    close(fd);
+                    *err_out = w;
+                    return 0;
                 }
+                continue;
             }
-        } while (st == errSSLWouldBlock);
-        if (st != errSecSuccess) {
             CFRelease(ctx);
             close(fd);
             *err_out = 2000 + (int)st;
@@ -171,7 +188,7 @@ int sp_http_connect(const char *host, int *host_len, int *port,
         }
         g_ssl[fd] = ctx;
     }
-    g_deadline_ms[fd] = now_ms() + *timeout_ms;
+    g_deadline_ms[fd] = deadline;
     *conn_out = fd;
     return 0;
 }
@@ -187,10 +204,12 @@ int sp_http_write(int *conn, const char *buf, int *len, int *written, int *err_o
         int cancelled = 0;
         sp_cancel_requested(&cancelled);
         if (cancelled) { *written = off; *err_out = SP_ERR_CANCELLED; return 0; }
+        if (now_ms() >= deadline) { *written = off; *err_out = ETIMEDOUT; return 0; }
         if (g_ssl[fd]) {
             size_t processed = 0;
             OSStatus st = SSLWrite(g_ssl[fd], buf + off, (size_t)(*len - off), &processed);
             off += (int)processed;
+            if (now_ms() >= deadline) { *written = off; *err_out = ETIMEDOUT; return 0; }
             if (st == errSecSuccess) continue;
             if (st == errSSLWouldBlock) {
                 int w = wait_fd(fd, POLLOUT, deadline);
@@ -202,7 +221,12 @@ int sp_http_write(int *conn, const char *buf, int *len, int *written, int *err_o
             return 0;
         }
         ssize_t n = send(fd, buf + off, (size_t)(*len - off), 0);
-        if (n > 0) { off += (int)n; continue; }
+        if (n > 0) {
+            off += (int)n;
+            if (now_ms() >= deadline) { *written = off; *err_out = ETIMEDOUT; return 0; }
+            continue;
+        }
+        if (now_ms() >= deadline) { *written = off; *err_out = ETIMEDOUT; return 0; }
         if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             int w = wait_fd(fd, POLLOUT, deadline);
             if (w != 0) { *written = off; *err_out = w; return 0; }
@@ -226,9 +250,11 @@ int sp_http_read(int *conn, char *buf, int *max, int *err_out) {
         int cancelled = 0;
         sp_cancel_requested(&cancelled);
         if (cancelled) { *err_out = SP_ERR_CANCELLED; return -1; }
+        if (now_ms() >= deadline) { *err_out = ETIMEDOUT; return -1; }
         if (g_ssl[fd]) {
             size_t processed = 0;
             OSStatus st = SSLRead(g_ssl[fd], buf, (size_t)*max, &processed);
+            if (now_ms() >= deadline) { *err_out = ETIMEDOUT; return -1; }
             if (processed > 0) return (int)processed;
             if (st == errSecSuccess) return 0;
             if (st == errSSLClosedGraceful || st == errSSLClosedNoNotify) return 0;
@@ -241,6 +267,7 @@ int sp_http_read(int *conn, char *buf, int *max, int *err_out) {
             return -1;
         }
         ssize_t n = recv(fd, buf, (size_t)*max, 0);
+        if (now_ms() >= deadline) { *err_out = ETIMEDOUT; return -1; }
         if (n > 0) return (int)n;
         if (n == 0) return 0;
         if (errno == EAGAIN || errno == EWOULDBLOCK) {

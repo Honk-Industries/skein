@@ -39,6 +39,7 @@
        01 PR-CHILD PIC S9(9) COMP-5.
        01 PR-SAVE1 PIC S9(9) COMP-5.
        01 PR-SAVE2 PIC S9(9) COMP-5.
+       01 PR-SAVE3 PIC S9(9) COMP-5.
        01 PR-ITEM-NODE PIC S9(9) COMP-5.
        01 PR-KEY PIC X(256).
        01 PR-KEYLEN PIC S9(9) COMP-5.
@@ -157,6 +158,7 @@
        01 PR-TOOL-NODE PIC S9(9) COMP-5.
        01 PR-SSE-DONE PIC S9(4) COMP-5.
        01 PR-CHUNK-USAGE PIC S9(4) COMP-5.
+       01 PR-USAGE-SEEN PIC S9(4) COMP-5.
        01 PR-FINISH-PRESENT PIC S9(4) COMP-5.
        01 PR-FINISH-REASON PIC X(256).
        01 PR-FINISH-REASONLEN PIC S9(9) COMP-5.
@@ -173,6 +175,7 @@
        01 PR-COST-RAWLEN PIC S9(9) COMP-5.
        01 PR-COST-EXP PIC S9(9) COMP-5.
        01 PR-COST-DOT PIC S9(4) COMP-5.
+       01 PR-COST-DIGIT-SEEN PIC S9(4) COMP-5.
        01 PR-COST-NEG PIC S9(4) COMP-5.
        01 PR-COST-OK PIC S9(4) COMP-5.
        01 PR-COST-DIGIT PIC S9(9) COMP-5.
@@ -296,7 +299,8 @@
            MOVE 0 TO PR-RAWLEN PR-BODYLEN PR-REQLEN PR-WRITTEN
            MOVE 0 TO PR-READN PR-EOF PR-NETERR PR-HDRLEN
            MOVE 0 TO PR-LINELEN PR-NODE PR-ROOT PR-CHILD
-           MOVE 0 TO PR-SAVE1 PR-SAVE2 PR-ITEM-NODE PR-KEYLEN
+           MOVE 0 TO PR-SAVE1 PR-SAVE2 PR-SAVE3 PR-ITEM-NODE
+           MOVE 0 TO PR-KEYLEN
            MOVE 0 TO PR-VAL PR-OK PR-TYPE PR-JERRPOS
            MOVE 0 TO PR-I PR-J PR-K PR-N PR-ORD PR-ERRPOS
            MOVE 0 TO PR-BASEURLLEN PR-SCHEMELEN PR-HOSTLEN
@@ -312,11 +316,13 @@
            MOVE 0 TO PR-MSG-COUNT PR-MSG-IDX PR-MSG-NODE
            MOVE 0 TO PR-TOOL-COUNT PR-TOOL-IDX PR-TOOL-NODE
            MOVE 0 TO PR-SSE-DONE PR-DATA-START PR-DATA-LEN
+           MOVE 0 TO PR-USAGE-SEEN
            MOVE 0 TO PR-USE-BODY PR-CHUNK-SIZE PR-CHUNK-OFF
            MOVE 0 TO PR-HEX-OK PR-HEX-VAL PR-HEX-ORD
            MOVE 0 TO PR-CHUNKED PR-CL-PRESENT PR-CONTENT-LENGTH
            MOVE 0 TO PR-RETRY-AFTER PR-RETRY-PRESENT
            MOVE 0 TO PR-COST-RAWLEN PR-COST-EXP PR-COST-DOT
+           MOVE 0 TO PR-COST-DIGIT-SEEN
            MOVE 0 TO PR-COST-NEG PR-COST-OK PR-COST-DIGIT
            MOVE 0 TO PR-COST-SCALE
            MOVE SPACE TO PR-CH PR-HEX-CH
@@ -585,6 +591,133 @@
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-GET-BOOL" USING PR-CHILD PR-VAL PR-OK
+           EXIT.
+
+       PR-ABSORB-IDENTITY.
+           MOVE PR-NODE TO PR-SAVE3
+           MOVE "model" TO PR-KEY
+           MOVE 5 TO PR-KEYLEN
+           PERFORM PR-LOOKUP-KEY
+           IF PR-CHILD > 0
+              CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
+              IF PR-TYPE = 7
+                 CONTINUE
+              ELSE
+                 IF PR-TYPE NOT = 3
+                    MOVE "invalid reply: model is not text"
+                      TO PR-ERR
+                    MOVE 1 TO PR-FAIL
+                    EXIT PARAGRAPH
+                 END-IF
+                 MOVE SPACES TO PR-STR
+                 MOVE 0 TO PR-STRLEN
+                 CALL "JSON-GET-STRING" USING PR-CHILD PR-STR
+                   512 PR-STRLEN PR-JERR
+                 IF FUNCTION TRIM(PR-JERR) NOT = SPACES
+                    MOVE "invalid reply: model is not text"
+                      TO PR-ERR
+                    MOVE 1 TO PR-FAIL
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-STRLEN > 0
+                    IF PR-RESP-MODELLEN > 0
+                       IF PR-RESP-MODELLEN NOT = PR-STRLEN
+                          MOVE "conflicting response model"
+                            TO PR-ERR
+                          MOVE 1 TO PR-FAIL
+                          EXIT PARAGRAPH
+                       END-IF
+                       IF PR-RESP-MODEL(1:PR-RESP-MODELLEN)
+                          NOT = PR-STR(1:PR-STRLEN)
+                          MOVE "conflicting response model"
+                            TO PR-ERR
+                          MOVE 1 TO PR-FAIL
+                          EXIT PARAGRAPH
+                       END-IF
+                    ELSE
+                       MOVE PR-STR(1:PR-STRLEN)
+                         TO PR-RESP-MODEL(1:PR-STRLEN)
+                       MOVE PR-STRLEN TO PR-RESP-MODELLEN
+                    END-IF
+                 END-IF
+              END-IF
+           END-IF
+           MOVE PR-SAVE3 TO PR-NODE
+           MOVE "provider" TO PR-KEY
+           MOVE 8 TO PR-KEYLEN
+           PERFORM PR-LOOKUP-KEY
+           IF PR-CHILD > 0
+              CALL "JSON-TYPE" USING PR-CHILD PR-TYPE
+              IF PR-TYPE = 7
+                 CONTINUE
+              ELSE
+                 IF PR-TYPE NOT = 3
+                    MOVE "invalid reply: provider is not text"
+                      TO PR-ERR
+                    MOVE 1 TO PR-FAIL
+                    EXIT PARAGRAPH
+                 END-IF
+                 MOVE SPACES TO PR-STR
+                 MOVE 0 TO PR-STRLEN
+                 CALL "JSON-GET-STRING" USING PR-CHILD PR-STR
+                   256 PR-STRLEN PR-JERR
+                 IF FUNCTION TRIM(PR-JERR) NOT = SPACES
+                    MOVE "invalid reply: provider is not text"
+                      TO PR-ERR
+                    MOVE 1 TO PR-FAIL
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-STRLEN > 0
+                    IF PR-RESP-PROVIDERLEN > 0
+                       IF PR-RESP-PROVIDERLEN NOT = PR-STRLEN
+                          MOVE "conflicting response provider"
+                            TO PR-ERR
+                          MOVE 1 TO PR-FAIL
+                          EXIT PARAGRAPH
+                       END-IF
+                       IF PR-RESP-PROVIDER(1:PR-RESP-PROVIDERLEN)
+                          NOT = PR-STR(1:PR-STRLEN)
+                          MOVE "conflicting response provider"
+                            TO PR-ERR
+                          MOVE 1 TO PR-FAIL
+                          EXIT PARAGRAPH
+                       END-IF
+                    ELSE
+                       MOVE PR-STR(1:PR-STRLEN)
+                         TO PR-RESP-PROVIDER(1:PR-STRLEN)
+                       MOVE PR-STRLEN TO PR-RESP-PROVIDERLEN
+                    END-IF
+                 END-IF
+              END-IF
+           END-IF
+           MOVE PR-SAVE3 TO PR-NODE
+           EXIT.
+
+       PR-ABSORB-USAGE.
+           MOVE "usage" TO PR-KEY
+           MOVE 5 TO PR-KEYLEN
+           PERFORM PR-LOOKUP-KEY
+           IF PR-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           MOVE PR-CHILD TO PR-SAVE1
+           CALL "JSON-TYPE" USING PR-SAVE1 PR-TYPE
+           IF PR-TYPE = 7
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-TYPE NOT = 1
+              MOVE "ambiguous usage" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-USAGE-SEEN = 1
+              MOVE "ambiguous usage" TO PR-ERR
+              MOVE 1 TO PR-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO PR-USAGE-SEEN PR-CHUNK-USAGE
+           MOVE PR-CHILD TO PR-NODE
+           PERFORM PR-PARSE-USAGE
            EXIT.
 
        PR-BUILD-REQUEST.
@@ -1034,6 +1167,9 @@
            MOVE 0 TO PR-CHUNKED PR-CL-PRESENT PR-CONTENT-LENGTH
            MOVE 0 TO PR-RETRY-PRESENT PR-RETRY-AFTER
            PERFORM PR-PARSE-HEADERS
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            IF PR-STATUS >= 300 AND PR-STATUS < 400
               MOVE "redirect refused" TO PR-ERR
               MOVE 1 TO PR-FAIL
@@ -1158,7 +1294,7 @@
 
        PR-PARSE-HEADERS.
            MOVE 0 TO PR-I
-           PERFORM UNTIL PR-I >= PR-HDRLEN
+           PERFORM UNTIL PR-I >= PR-HDRLEN OR PR-FAIL = 1
               MOVE 0 TO PR-LINELEN
               MOVE SPACES TO PR-LINE
               PERFORM UNTIL PR-I >= PR-HDRLEN
@@ -1213,11 +1349,23 @@
            END-IF
            IF PR-TMP(1:PR-N) = "content-length"
               MOVE 0 TO PR-CONTENT-LENGTH
+              IF PR-STRLEN < 1
+                 MOVE "malformed Content-Length" TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 EXIT PARAGRAPH
+              END-IF
               PERFORM VARYING PR-J FROM 1 BY 1 UNTIL PR-J > PR-STRLEN
                  MOVE PR-STR(PR-J:1) TO PR-CH
                  MOVE FUNCTION ORD(PR-CH) TO PR-ORD
                  SUBTRACT 1 FROM PR-ORD
                  IF PR-ORD < 48 OR PR-ORD > 57
+                    MOVE "malformed Content-Length" TO PR-ERR
+                    MOVE 1 TO PR-FAIL
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF PR-CONTENT-LENGTH > 922337203685477579
+                    MOVE "malformed Content-Length" TO PR-ERR
+                    MOVE 1 TO PR-FAIL
                     EXIT PARAGRAPH
                  END-IF
                  COMPUTE PR-CONTENT-LENGTH =
@@ -1384,19 +1532,9 @@
               EXIT PARAGRAPH
            END-IF
            MOVE PR-NODE TO PR-SAVE2
-           MOVE "model" TO PR-KEY MOVE 5 TO PR-KEYLEN
-           PERFORM PR-GET-STR-KEY
-           IF PR-CHILD > 0 AND PR-STRLEN > 0
-              MOVE PR-STR(1:PR-STRLEN) TO PR-RESP-MODEL(1:PR-STRLEN)
-              MOVE PR-STRLEN TO PR-RESP-MODELLEN
-           END-IF
-           MOVE PR-SAVE2 TO PR-NODE
-           MOVE "provider" TO PR-KEY MOVE 8 TO PR-KEYLEN
-           PERFORM PR-GET-STR-KEY
-           IF PR-CHILD > 0 AND PR-STRLEN > 0
-              MOVE PR-STR(1:PR-STRLEN)
-                TO PR-RESP-PROVIDER(1:PR-STRLEN)
-              MOVE PR-STRLEN TO PR-RESP-PROVIDERLEN
+           PERFORM PR-ABSORB-IDENTITY
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
            END-IF
            MOVE PR-SAVE2 TO PR-NODE
            MOVE "error" TO PR-KEY MOVE 5 TO PR-KEYLEN
@@ -1417,16 +1555,9 @@
               END-IF
            END-IF
            MOVE PR-SAVE2 TO PR-NODE
-           MOVE "usage" TO PR-KEY MOVE 5 TO PR-KEYLEN
-           PERFORM PR-LOOKUP-KEY
-           IF PR-CHILD > 0
-              MOVE PR-CHILD TO PR-SAVE1
-              MOVE PR-CHILD TO PR-NODE
-              CALL "JSON-TYPE" USING PR-SAVE1 PR-TYPE
-              IF PR-TYPE = 1
-                 MOVE 1 TO PR-CHUNK-USAGE
-                 PERFORM PR-PARSE-USAGE
-              END-IF
+           PERFORM PR-ABSORB-USAGE
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
            END-IF
            MOVE PR-SAVE2 TO PR-NODE
            MOVE "choices" TO PR-KEY MOVE 7 TO PR-KEYLEN
@@ -1558,19 +1689,9 @@
               EXIT PARAGRAPH
            END-IF
            MOVE PR-NODE TO PR-SAVE2
-           MOVE "model" TO PR-KEY MOVE 5 TO PR-KEYLEN
-           PERFORM PR-GET-STR-KEY
-           IF PR-CHILD > 0 AND PR-STRLEN > 0
-              MOVE PR-STR(1:PR-STRLEN) TO PR-RESP-MODEL(1:PR-STRLEN)
-              MOVE PR-STRLEN TO PR-RESP-MODELLEN
-           END-IF
-           MOVE PR-SAVE2 TO PR-NODE
-           MOVE "provider" TO PR-KEY MOVE 8 TO PR-KEYLEN
-           PERFORM PR-GET-STR-KEY
-           IF PR-CHILD > 0 AND PR-STRLEN > 0
-              MOVE PR-STR(1:PR-STRLEN)
-                TO PR-RESP-PROVIDER(1:PR-STRLEN)
-              MOVE PR-STRLEN TO PR-RESP-PROVIDERLEN
+           PERFORM PR-ABSORB-IDENTITY
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
            END-IF
            MOVE PR-SAVE2 TO PR-NODE
            MOVE "error" TO PR-KEY MOVE 5 TO PR-KEYLEN
@@ -1591,15 +1712,9 @@
               END-IF
            END-IF
            MOVE PR-SAVE2 TO PR-NODE
-           MOVE "usage" TO PR-KEY MOVE 5 TO PR-KEYLEN
-           PERFORM PR-LOOKUP-KEY
-           IF PR-CHILD > 0
-              MOVE PR-CHILD TO PR-SAVE1
-              MOVE PR-CHILD TO PR-NODE
-              CALL "JSON-TYPE" USING PR-SAVE1 PR-TYPE
-              IF PR-TYPE = 1
-                 PERFORM PR-PARSE-USAGE
-              END-IF
+           PERFORM PR-ABSORB-USAGE
+           IF PR-FAIL = 1
+              EXIT PARAGRAPH
            END-IF
            MOVE PR-SAVE2 TO PR-NODE
            MOVE "choices" TO PR-KEY MOVE 7 TO PR-KEYLEN
@@ -1696,6 +1811,13 @@
            EXIT.
 
        PR-PARSE-USAGE.
+           MOVE 0 TO PR-PROMPT-PRESENT PR-COMPLETION-PRESENT
+           MOVE 0 TO PR-CACHED-PRESENT PR-CACHED-INVALID
+           MOVE 0 TO PR-REASONING-PRESENT PR-REASONING-INVALID
+           MOVE 0 TO PR-PROMPT PR-COMPLETION PR-CACHED
+           MOVE 0 TO PR-REASONING
+           MOVE 0 TO PR-COST-PRESENT PR-COST-INVALID
+           MOVE 0 TO PR-COST-PICOS
            MOVE "prompt_tokens" TO PR-KEY MOVE 13 TO PR-KEYLEN
            PERFORM PR-GET-INT-KEY
            IF PR-CHILD > 0 AND PR-OK = 1
@@ -1781,6 +1903,7 @@
            MOVE 0 TO PR-COST-PICOS PR-COST-PRESENT
            MOVE 1 TO PR-COST-INVALID
            MOVE 0 TO PR-COST-DOT PR-COST-NEG PR-COST-EXP
+           MOVE 0 TO PR-COST-DIGIT-SEEN
            MOVE 0 TO PR-COST-OK PR-COST-SCALE
            IF PR-COST-RAWLEN < 1
               EXIT PARAGRAPH
@@ -1805,13 +1928,19 @@
            IF PR-STR(1:1) = "-"
               EXIT PARAGRAPH
            END-IF
+           MOVE 1 TO PR-K
+           IF PR-STR(1:1) = "+"
+              MOVE 2 TO PR-K
+           END-IF
            MOVE 1 TO PR-COST-OK
            MOVE 0 TO PR-COST-SCALE
-           PERFORM VARYING PR-J FROM 1 BY 1 UNTIL PR-J > PR-STRLEN
+           PERFORM VARYING PR-J FROM PR-K BY 1
+              UNTIL PR-J > PR-STRLEN
               MOVE PR-STR(PR-J:1) TO PR-CH
               MOVE FUNCTION ORD(PR-CH) TO PR-ORD
               SUBTRACT 1 FROM PR-ORD
               IF PR-ORD >= 48 AND PR-ORD <= 57
+                 MOVE 1 TO PR-COST-DIGIT-SEEN
                  COMPUTE PR-COST-DIGIT = PR-ORD - 48
                  IF PR-COST-DOT = 1
                     IF PR-COST-SCALE < 12
@@ -1851,7 +1980,7 @@
                  END-IF
               END-IF
            END-PERFORM
-           IF PR-COST-OK NOT = 1
+           IF PR-COST-OK NOT = 1 OR PR-COST-DIGIT-SEEN NOT = 1
               EXIT PARAGRAPH
            END-IF
       * Shift decimal digits to pico-dollars (12 fractional digits).
