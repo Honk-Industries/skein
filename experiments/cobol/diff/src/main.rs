@@ -658,6 +658,14 @@ fn main() {
             };
             println!("{}", out);
         }
+        Some("journal-recover") => {
+            let dir = Path::new(&args[2]);
+            let out = match journal::recover(dir) {
+                Ok(removed) => json!({"ok": true, "removed": removed, "error": null}),
+                Err(e) => json!({"ok": false, "removed": 0, "error": e}),
+            };
+            println!("{}", out);
+        }
         Some("make-basic") => {
             let dir = Path::new(&args[2]);
             let mut j = Journal::open(dir).unwrap();
@@ -1259,7 +1267,7 @@ fn main() {
             }));
         }
         _ => {
-            eprintln!("usage: journal-read DIR | journal-render DIR [SYSTEM|-] [LAST|-] | request-check DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");
+            eprintln!("usage: journal-read DIR | journal-recover DIR | journal-render DIR [SYSTEM|-] [LAST|-] | request-check DIR | make-basic DIR | make-blob DIR | make-tool DIR | make-records DIR FILE");
             std::process::exit(2);
         }
     }

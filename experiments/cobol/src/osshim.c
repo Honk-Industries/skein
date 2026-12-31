@@ -929,6 +929,42 @@ int sp_append_file(const char *path, int *path_len, const char *buf, int *len, i
     return rc;
 }
 
+/*
+ * Truncate a regular file to *len bytes and sync it to storage. This is only
+ * the OS interface (open, ftruncate, fsync, close); the recovery policy that
+ * decides when and by how much to truncate lives in COBOL. Sets *err_out to
+ * errno or 0 and always returns 0.
+ */
+int sp_truncate_sync(const char *path, int *path_len, long long *len,
+                     int *err_out) {
+    *err_out = 0;
+    if (*path_len < 0 || *len < 0) { *err_out = EINVAL; return 0; }
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) { *err_out = ENOMEM; return 0; }
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_WRONLY | O_CLOEXEC);
+    free(p);
+    if (fd < 0) { *err_out = errno; return 0; }
+    if (ftruncate(fd, (off_t)*len) != 0) {
+        *err_out = errno;
+        close(fd);
+        return 0;
+    }
+#ifdef F_FULLFSYNC
+    if (fcntl(fd, F_FULLFSYNC) != 0) { /* fall back to fsync */ }
+#endif
+    if (fsync(fd) != 0) {
+        *err_out = errno;
+        close(fd);
+        return 0;
+    }
+    if (close(fd) != 0) {
+        *err_out = errno;
+        return 0;
+    }
+    return 0;
+}
+
 int sp_sync_dir(const char *path, int *path_len) {
     char *p = malloc((size_t)*path_len + 1);
     if (!p) return ENOMEM;

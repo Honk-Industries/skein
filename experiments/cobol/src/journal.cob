@@ -112,6 +112,8 @@
        01 JR-FSIZE PIC S9(18) COMP-5.
        01 JR-BLOB-NAME PIC X(256).
        01 JR-BLOB-NAMELEN PIC S9(9) COMP-5.
+       01 JR-BLOB-HEX PIC X(64).
+       01 JR-BLOB-HEXOK PIC S9(4) COMP-5.
        01 JR-BLOB-LEN PIC 9(18).
        01 JR-BLOB-LEN2 PIC S9(18) COMP-5.
        01 JR-BLOB-ACT PIC S9(9) COMP-5.
@@ -754,6 +756,21 @@
            END-PERFORM
            EXIT.
 
+       JR-CHECK-BLOB-HEX.
+           MOVE 1 TO JR-BLOB-HEXOK
+           PERFORM VARYING JR-I FROM 1 BY 1 UNTIL JR-I > 64
+              MOVE JR-BLOB-HEX(JR-I:1) TO JR-CH
+              MOVE FUNCTION ORD(JR-CH) TO JR-ORD
+              SUBTRACT 1 FROM JR-ORD
+              IF NOT ((JR-ORD >= 48 AND JR-ORD <= 57) OR
+                 (JR-ORD >= 65 AND JR-ORD <= 70) OR
+                 (JR-ORD >= 97 AND JR-ORD <= 102))
+                 MOVE 0 TO JR-BLOB-HEXOK
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
+           EXIT.
+
        JR-CHECK-HEX-PARTIAL.
            MOVE 1 TO JR-HEX-OK
            PERFORM VARYING JR-I FROM 1 BY 1 UNTIL JR-I > JR-TMPSTRLEN
@@ -923,9 +940,9 @@
               MOVE 1 TO JR-FAIL
               EXIT PARAGRAPH
            END-IF
-           MOVE JR-BLOB-NAME(1:64) TO JR-SHA
-           PERFORM JR-CHECK-HEX64
-           IF JR-SHA-HEXOK NOT = 1
+           MOVE JR-BLOB-NAME(1:64) TO JR-BLOB-HEX
+           PERFORM JR-CHECK-BLOB-HEX
+           IF JR-BLOB-HEXOK NOT = 1
               STRING "refused_dangling_blob (seq=" JR-SEQ
                 "): invalid blob sha256"
                 DELIMITED BY SIZE INTO JR-ERR

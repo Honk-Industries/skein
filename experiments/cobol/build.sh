@@ -18,6 +18,9 @@ cobc -x -fixed -Wcolumn-overflow -o build/history_probe \
 cobc -x -fixed -Wcolumn-overflow -o build/journal_write_probe \
   tests/journal_write_probe.cob src/journal_write.cob src/journal.cob \
   src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/recover_probe \
+  tests/recover_probe.cob src/recover.cob src/journal.cob \
+  src/json.cob src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/orchestrator \
   src/orchestrator.cob src/result.cob src/journal.cob src/json.cob \
   src/osshim.c
