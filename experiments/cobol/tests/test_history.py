@@ -683,7 +683,12 @@ class HistoryTests(unittest.TestCase):
         content_full = json.dumps(
             {
                 "exit_code": 0,
-                "nested": {"b": [1, True, None, "x"], "a": {"z": "é"}},
+                "nested": {
+                    "b": [1, True, None, "x"],
+                    "a": {"z": "é"},
+                    "output": "KEEP",
+                    "omitted_bytes": 7,
+                },
                 "output": unicode_output,
                 "omitted_bytes": 12,
             },
@@ -747,7 +752,12 @@ class HistoryTests(unittest.TestCase):
         expected_full = json.dumps(
             {
                 "exit_code": 0,
-                "nested": {"a": {"z": "é"}, "b": [1, True, None, "x"]},
+                "nested": {
+                    "a": {"z": "é"},
+                    "b": [1, True, None, "x"],
+                    "omitted_bytes": 7,
+                    "output": "KEEP",
+                },
                 "output": notice,
             },
             separators=(",", ":"),
@@ -755,7 +765,10 @@ class HistoryTests(unittest.TestCase):
             ensure_ascii=False,
         )
         self.assertEqual(tools[0], expected_full)
-        self.assertNotIn("omitted_bytes", tools[0])
+        parsed_full = json.loads(tools[0])
+        self.assertNotIn("omitted_bytes", parsed_full)
+        self.assertEqual(parsed_full["nested"]["omitted_bytes"], 7)
+        self.assertEqual(parsed_full["nested"]["output"], "KEEP")
         self.assertEqual(tools[1], exact_300)
         notice_string = shortened_notice("q" * 301, True)
         self.assertEqual(
@@ -776,6 +789,71 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual(tools[4], missing_output)
         self.assertEqual(tools[5], not_json)
         self.assertEqual(tools[6], output_number)
+
+    def test_shortened_duplicate_keys_last_wins(self):
+        output = "line\n" + "d" * 320
+        content = (
+            '{"metric":1,"metric":2,"nested":{"k":1,"k":2},'
+            '"output":' + json.dumps(output) + ',"exit_code":0}'
+        )
+        call = tool_call("call_1", "exec", "{}")
+        records = [
+            say("go", "owner"),
+            model_intent("m1"),
+            model_receipt("m1", "", [call]),
+            tool_intent("t1", call),
+            tool_receipt("t1", content),
+            shortened(),
+            model_intent("m2"),
+            model_receipt("m2", "done"),
+        ]
+        _, rust, cobol = self.assert_same(records)
+        self.assertEqual(cobol, rust)
+        messages = json.loads(cobol)
+        tool = [m for m in messages if m["role"] == "tool"][0]
+        notice = shortened_notice(output, True)
+        self.assertEqual(
+            tool["content"],
+            json.dumps(
+                {
+                    "exit_code": 0,
+                    "metric": 2,
+                    "nested": {"k": 2},
+                    "output": notice,
+                },
+                separators=(",", ":"),
+                sort_keys=True,
+            ),
+        )
+
+    def test_shortened_omitted_images_notice(self):
+        pictures = [
+            {"name": "a.png", "kind": "image/png", "data": "AA=="},
+            {"name": "b.jpg", "kind": "image/jpeg", "data": "AA=="},
+        ]
+        names = "a.png, b.jpg"
+        cases = [
+            (
+                shortened(),
+                f"\n\n[from Skein: the user omitted the attached images to free context: {names}]",
+            ),
+            (
+                shortened({"after": 2, "tokens": 10}),
+                f"\n\n[from Skein: Skein omitted the attached images to free context: {names}]",
+            ),
+        ]
+        for record, notice in cases:
+            with self.subTest(record=record):
+                records = [
+                    say("look", "owner", pictures=pictures),
+                    record,
+                    model_intent("m1"),
+                    model_receipt("m1", "done"),
+                ]
+                _, rust, cobol = self.assert_same(records)
+                self.assertEqual(cobol, rust)
+                messages = json.loads(cobol)
+                self.assertEqual(messages[0], {"content": "look" + notice, "role": "user"})
 
     def test_last_shortened_wins_and_large_after_clamps(self):
         content_a = json.dumps(

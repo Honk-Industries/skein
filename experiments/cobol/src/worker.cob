@@ -3082,6 +3082,14 @@
        WK-MODEL-REQUEST.
            MOVE 0 TO WK-BUSY-RETRY WK-BUSY-DELAY-S WK-BUSY-ALLOWED
            MOVE 0 TO WK-BUSY-ASKED
+           PERFORM WK-MAYBE-SHORTEN
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CHECK-WALL
+           IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM WK-COMPUTE-ANSWER-NOW
            MOVE 0 TO WK-LAST-PRESENT WK-LASTLEN
            IF WK-ANSWER-NOW = 1
@@ -3091,10 +3099,6 @@
               END-IF
               MOVE WK-ANSWER-NOW-LEN TO WK-LASTLEN
               MOVE 1 TO WK-LAST-PRESENT
-           END-IF
-           PERFORM WK-MAYBE-SHORTEN
-           IF WK-FAIL = 1
-              EXIT PARAGRAPH
            END-IF
            MOVE 0 TO WK-HISTORYLEN
            MOVE SPACES TO WK-HIST-ERR

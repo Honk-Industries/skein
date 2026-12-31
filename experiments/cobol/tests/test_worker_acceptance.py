@@ -5934,6 +5934,78 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         tool = [m for m in messages if m["role"] == "tool"][0]
         self.assertEqual(tool["content"], receipt)
 
+    def test_automatic_shortening_saving_filter_noop(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "saving filter " + "x" * 4500
+        cmd_a = "printf 'a%0300d' 0"
+        cmd_b = "printf 'b%0890d' 0"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_a", cmd_a)], cost="0.000001"
+                    ),
+                    tool_response(
+                        [exec_call("call_b", cmd_b)], cost="0.000002"
+                    ),
+                    final("filtered answer", cost="0.000003"),
+                ]
+            }
+        )
+        route = self.route()
+        route["context_tokens"] = 4000
+        route["shorten_at"] = 1000
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "filtered answer", sub)
+        self.assertEqual(sub["requests"], 3, sub)
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        kinds = [record["kind"] for record in r["records"]]
+        self.assertNotIn("shortened", kinds)
+        checked = self.assert_bodies_match(thread_dir, [task])
+        self.assertEqual(len(checked["checks"]), 3)
+        requests = Handler.seen_for(task)
+        messages = requests[2]["request"]["messages"]
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(tool_messages), 2)
+        receipts = [
+            record["outcome"]["content"]
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual([m["content"] for m in tool_messages], receipts)
+
     def test_route_context_fields_validation(self):
         lead, _dirs = self.new_lead(("work",))
         cases = [

@@ -1052,7 +1052,7 @@
            MOVE 0 TO CT-SH-OMIT-PRESENT CT-SH-OMIT
            MOVE SPACES TO CT-SH-ERR CT-JERR
            MOVE CT-STRLEN TO CT-SH-INLEN
-           CALL "JSON-PARSE" USING CT-STR CT-SH-INLEN CT-ROOT
+           CALL "JSON-PARSE-LAST" USING CT-STR CT-SH-INLEN CT-ROOT
              CT-JERR CT-JERRPOS
            IF CT-ROOT = 0
               EXIT PARAGRAPH
@@ -1376,7 +1376,7 @@
               MOVE CT-BESTKEY TO CT-SS-KEY(CT-SS-DEPTH)
               MOVE CT-BESTKEYLEN TO CT-SS-KEYLEN(CT-SS-DEPTH)
               MOVE 1 TO CT-SS-HASKEY(CT-SS-DEPTH)
-              IF CT-BESTKEYLEN = 13 AND
+              IF CT-SS-DEPTH = 1 AND CT-BESTKEYLEN = 13 AND
                  CT-BESTKEY(1:13) = "omitted_bytes"
                  CONTINUE
               ELSE
@@ -1397,7 +1397,7 @@
                  PERFORM CT-SER-PUT-ESC
                  MOVE '":' TO CT-LIT
                  PERFORM CT-SER-PUT-LIT
-                 IF CT-BESTKEYLEN = 6 AND
+                 IF CT-SS-DEPTH = 1 AND CT-BESTKEYLEN = 6 AND
                     CT-BESTKEY(1:6) = "output"
                     MOVE CT-NOTICE(1:CT-NOTICELEN)
                       TO CT-STR(1:CT-NOTICELEN)

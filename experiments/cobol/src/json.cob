@@ -37,6 +37,8 @@
              10 JS-KLEN PIC S9(9) COMP-5.
        01 J-TMP-IDX PIC S9(9) COMP-5.
        01 J-TMP-IDX2 PIC S9(9) COMP-5.
+       01 J-TMP-PREV PIC S9(9) COMP-5.
+       01 J-ALLOW-DUP PIC S9(4) COMP-5 VALUE 0.
        01 J-TMP-CH PIC X.
        01 J-TMP-ORD PIC S9(9) COMP-5.
        01 J-TMP-VAL PIC S9(9) COMP-5.
@@ -104,6 +106,16 @@
        01 L-COUNT PIC S9(9) COMP-5.
        PROCEDURE DIVISION.
        ENTRY "JSON-PARSE" USING L-TEXT L-LEN L-ROOT L-ERR L-POS.
+           MOVE 0 TO J-ALLOW-DUP
+           PERFORM P-PARSE-DOCUMENT
+           GOBACK.
+
+       ENTRY "JSON-PARSE-LAST" USING L-TEXT L-LEN L-ROOT L-ERR L-POS.
+           MOVE 1 TO J-ALLOW-DUP
+           PERFORM P-PARSE-DOCUMENT
+           GOBACK.
+
+       P-PARSE-DOCUMENT.
            MOVE 0 TO J-FAIL
            MOVE SPACES TO J-ERR
            MOVE 0 TO J-ERRPOS
@@ -116,7 +128,7 @@
               MOVE 1 TO J-FAIL
               MOVE J-ERR TO L-ERR
               MOVE 0 TO L-POS
-              GOBACK
+              EXIT PARAGRAPH
            END-IF
            IF L-LEN > 0
               MOVE L-TEXT(1:L-LEN) TO J-SRC(1:L-LEN)
@@ -169,7 +181,7 @@
               MOVE J-ROOT-IDX TO L-ROOT
               MOVE 0 TO L-POS
            END-IF
-           GOBACK.
+           EXIT PARAGRAPH.
 
        ENTRY "JSON-TYPE" USING L-NODE L-OK.
            IF L-NODE >= 1 AND L-NODE <= J-NEXT-NODE
@@ -1102,24 +1114,43 @@
            EXIT.
 
        P-CHECK-DUP.
+           MOVE 0 TO J-TMP-PREV
            MOVE JN-FIRST(J-TMP-IDX) TO J-TMP-IDX2
            PERFORM UNTIL J-TMP-IDX2 = 0
               IF JN-KLEN(J-TMP-IDX2) = J-PKEY-LEN
                  IF J-PKEY-LEN > 0
                     IF J-KEYS(JN-KSTART(J-TMP-IDX2):JN-KLEN(J-TMP-IDX2))
                        = J-KEYS(J-PKEY-START:J-PKEY-LEN)
-                       MOVE "duplicate_key" TO J-ERR
-                       PERFORM P-SET-ERR
+                       PERFORM P-DUP-FOUND
                        EXIT PERFORM
                     END-IF
                  ELSE
-                    MOVE "duplicate_key" TO J-ERR
-                    PERFORM P-SET-ERR
+                    PERFORM P-DUP-FOUND
                     EXIT PERFORM
                  END-IF
               END-IF
+              MOVE J-TMP-IDX2 TO J-TMP-PREV
               MOVE JN-NEXT(J-TMP-IDX2) TO J-TMP-IDX2
            END-PERFORM
+           EXIT.
+
+       P-DUP-FOUND.
+           IF J-ALLOW-DUP = 0
+              MOVE "duplicate_key" TO J-ERR
+              PERFORM P-SET-ERR
+              EXIT PARAGRAPH
+           END-IF
+      * Last duplicate wins: detach the earlier entry so lookups and
+      * serialization see only the newest value.
+           IF J-TMP-PREV = 0
+              MOVE JN-NEXT(J-TMP-IDX2) TO JN-FIRST(J-TMP-IDX)
+           ELSE
+              MOVE JN-NEXT(J-TMP-IDX2) TO JN-NEXT(J-TMP-PREV)
+           END-IF
+           IF JN-LAST(J-TMP-IDX) = J-TMP-IDX2
+              MOVE J-TMP-PREV TO JN-LAST(J-TMP-IDX)
+           END-IF
+           SUBTRACT 1 FROM JN-COUNT(J-TMP-IDX)
            EXIT.
 
        P-UNESCAPE.

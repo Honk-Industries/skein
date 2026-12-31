@@ -119,6 +119,10 @@
        01 HS-SHORTOUTLEN PIC S9(9) COMP-5.
        01 HS-SHORTPRESENT PIC S9(4) COMP-5.
        01 HS-SHORTERR PIC X(512).
+       01 HS-PIC-NODE PIC S9(9) COMP-5.
+       01 HS-PIC-COUNT PIC S9(9) COMP-5.
+       01 HS-PIC-IDX PIC S9(9) COMP-5.
+       01 HS-PIC-ITEM PIC S9(9) COMP-5.
        LINKAGE SECTION.
        01 L-DIR PIC X(4096).
        01 L-DIRLEN PIC S9(9) COMP-5.
@@ -797,6 +801,10 @@
            IF HS-FAIL = 1
               EXIT PARAGRAPH
            END-IF
+           PERFORM HS-SAY-OMITTED-IMAGES
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM HS-BEGIN-MESSAGE
            MOVE '{"content":"' TO HS-LIT
            PERFORM HS-PUT-LIT
@@ -804,6 +812,92 @@
            MOVE '","role":"user"}' TO HS-LIT
            PERFORM HS-PUT-LIT
            MOVE 1 TO HS-LAST-USER
+           EXIT.
+
+       HS-SAY-OMITTED-IMAGES.
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF HS-SHORT-0 = 0 OR HS-IDX > HS-SHORT-0
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-ROOT TO HS-NODE
+           MOVE "pictures" TO HS-KEY
+           MOVE 8 TO HS-KEYLEN
+           PERFORM HS-LOOKUP
+           IF HS-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING HS-CHILD HS-TYPE
+           IF HS-TYPE NOT = 2
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-CHILD TO HS-PIC-NODE
+           CALL "JSON-ARRAY-COUNT" USING HS-PIC-NODE HS-PIC-COUNT
+           IF HS-PIC-COUNT <= 0
+              EXIT PARAGRAPH
+           END-IF
+           MOVE HS-LEAD-SEP TO HS-LIT
+           PERFORM HS-CONTENT-PUT-LIT
+           MOVE "[from Skein:" TO HS-LIT
+           PERFORM HS-CONTENT-PUT-LIT
+           IF HS-SHORT-USER = 1
+              MOVE " the user" TO HS-LIT
+           ELSE
+              MOVE " Skein" TO HS-LIT
+           END-IF
+           PERFORM HS-CONTENT-PUT-LIT
+           MOVE " omitted the attached images to free context:"
+             TO HS-LIT
+           PERFORM HS-CONTENT-PUT-LIT
+           PERFORM VARYING HS-PIC-IDX FROM 1 BY 1
+              UNTIL HS-PIC-IDX > HS-PIC-COUNT OR HS-FAIL = 1
+              CALL "JSON-ARRAY-AT" USING HS-PIC-NODE HS-PIC-IDX
+                HS-PIC-ITEM
+              IF HS-PIC-ITEM = 0
+                 MOVE "invalid record: missing array item" TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 EXIT PERFORM
+              END-IF
+              CALL "JSON-TYPE" USING HS-PIC-ITEM HS-TYPE
+              IF HS-TYPE NOT = 1
+                 MOVE "invalid record: expected object" TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 EXIT PERFORM
+              END-IF
+              IF HS-PIC-IDX = 1
+                 MOVE " " TO HS-STR(1:1)
+                 MOVE 1 TO HS-SLICE-START
+                 MOVE 1 TO HS-SLICE-LEN
+              ELSE
+                 MOVE ", " TO HS-STR(1:2)
+                 MOVE 1 TO HS-SLICE-START
+                 MOVE 2 TO HS-SLICE-LEN
+              END-IF
+              PERFORM HS-CONTENT-PUT-SLICE
+              MOVE HS-PIC-ITEM TO HS-NODE
+              MOVE "name" TO HS-KEY
+              MOVE 4 TO HS-KEYLEN
+              PERFORM HS-LOOKUP
+              IF HS-CHILD = 0
+                 MOVE "invalid record: missing string field"
+                   TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 EXIT PERFORM
+              END-IF
+              PERFORM HS-READ-STRING
+              IF HS-FAIL = 1
+                 EXIT PERFORM
+              END-IF
+              MOVE 1 TO HS-SLICE-START
+              MOVE HS-STRLEN TO HS-SLICE-LEN
+              PERFORM HS-CONTENT-PUT-SLICE
+           END-PERFORM
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "]" TO HS-LIT
+           PERFORM HS-CONTENT-PUT-LIT
            EXIT.
 
        HS-RENDER-RECEIPT.
