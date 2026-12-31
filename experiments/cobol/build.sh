@@ -29,6 +29,9 @@ cobc -x -fixed -Wcolumn-overflow -o build/terminal \
   src/terminal.cob src/termshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/sandbox_probe \
   tests/sandbox_probe.cob src/sandbox.cob src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/tool_probe \
+  tests/tool_probe.cob src/tool.cob src/sandbox.cob src/json.cob \
+  src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/config_probe \
   tests/config_probe.cob src/config.cob src/json.cob src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/role_probe \

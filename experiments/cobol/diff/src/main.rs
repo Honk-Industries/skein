@@ -218,6 +218,96 @@ fn worker(job: &SubagentJob) {
     drop(j);
 }
 
+fn open_view(path: &str, cred: Option<&str>) -> Result<View, String> {
+    let raw = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let wrapped = format!(
+        "{{\"route\":{{\"base_url\":\"http://127.0.0.1:9/v1\",\"model\":\"mock\",\"billing\":\"local\"}},\"view\":{}}}",
+        raw
+    );
+    let cfg = SkeinConfig::parse_strict_json(&wrapped)?;
+    let vs = RunConfig::from(cfg).view.ok_or_else(|| "missing view".to_string())?;
+    View::open(&vs, cred)
+}
+
+fn parse_exec_args(raw: &str) -> Result<String, String> {
+    skein::config::validate_no_duplicate_json_keys(raw)?;
+    let value: serde_json::Value = serde_json::from_str(raw).map_err(|e| e.to_string())?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "invalid type: expected an object".to_string())?;
+    if let Some((key, _)) = obj.iter().find(|(k, _)| k.as_str() != "command") {
+        return Err(format!("unknown field `{key}`, expected `command`"));
+    }
+    match obj.get("command") {
+        None => Err("missing field `command`".to_string()),
+        Some(serde_json::Value::String(s)) => Ok(s.clone()),
+        Some(_) => Err("invalid type: expected a string".to_string()),
+    }
+}
+
+fn run_exec_like(view: &View, raw_args: &str, limit_ms: u64) -> (ToolResult, Option<String>) {
+    let refuse = |ran: bool, error: String| {
+        (
+            ToolResult {
+                ran,
+                content: json!({"error": error}).to_string(),
+                error: Some(error),
+                used: None,
+            },
+            None,
+        )
+    };
+    let command = match parse_exec_args(raw_args) {
+        Ok(command) => command,
+        Err(e) => {
+            return refuse(
+                false,
+                format!("invalid_tool_arguments: expected {{\"command\":\"...\"}}: {e}"),
+            )
+        }
+    };
+    let done = match view.run(&command, Duration::from_millis(limit_ms), || false) {
+        Ok(done) => done,
+        Err(e) if e.starts_with("sandbox_unavailable:") => return refuse(false, e),
+        Err(e) => return refuse(true, format!("exec_failed: {e}")),
+    };
+    let mut content = json!({"output": done.output.text()});
+    if done.output.omitted() > 0 {
+        content["omitted_bytes"] = json!(done.output.omitted());
+    }
+    let error = match done.end {
+        End::Exited(code) => {
+            content["exit_code"] = json!(code);
+            None
+        }
+        End::Signalled(signal) => Some(format!("killed_by_signal: ended by signal {signal}")),
+        End::TimedOut => Some("timed_out: command exceeded its time limit".to_string()),
+        End::Cancelled => Some("stopped_by_owner: you stopped it".to_string()),
+    };
+    let error = match (error, done.left) {
+        (e, None) => e,
+        (e, Some(left)) => Some(format!(
+            "{}still_running: {left}",
+            e.map_or(String::new(), |e| format!("{e}; "))
+        )),
+    };
+    if let Some(e) = &error {
+        content["error"] = json!(e);
+    }
+    let moved = done
+        .kept
+        .map(|at| format!("a command moved protected files away. They are in {at}"));
+    (
+        ToolResult {
+            ran: true,
+            error,
+            content: content.to_string(),
+            used: done.used,
+        },
+        moved,
+    )
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
@@ -646,6 +736,46 @@ fn main() {
                         }
                     });
                     println!("{}", out);
+                }
+            }
+        }
+        Some("sandbox-schema") => {
+            let requests: u32 = args[3].parse().unwrap();
+            match open_view(&args[2], None) {
+                Ok(v) => println!("{}", v.tool_schema(requests)),
+                Err(e) => println!("{}", json!({"ok": false, "error": e})),
+            }
+        }
+        Some("tool-exec") => {
+            let raw_args = std::fs::read_to_string(&args[3]).unwrap();
+            let limit_ms: u64 = args[4].parse().unwrap();
+            let cred = args.get(5).map(String::as_str).filter(|s| !s.is_empty());
+            match open_view(&args[2], cred) {
+                Err(e) => println!("{}", json!({"ok": false, "error": e})),
+                Ok(v) => {
+                    let began = std::time::Instant::now();
+                    let (mut result, trouble) = run_exec_like(&v, &raw_args, limit_ms);
+                    if let Some(t) = trouble {
+                        result.error = result.error.or(Some(t));
+                    }
+                    let duration_ms = began.elapsed().as_millis() as u64;
+                    let ToolResult {
+                        ran,
+                        error,
+                        content,
+                        used,
+                    } = result;
+                    println!(
+                        "{}",
+                        json!({
+                            "ok": true,
+                            "ran": ran,
+                            "error": error,
+                            "content": content,
+                            "used": used,
+                            "duration_ms": duration_ms,
+                        })
+                    );
                 }
             }
         }
