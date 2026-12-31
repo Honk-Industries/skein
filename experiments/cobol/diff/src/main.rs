@@ -802,6 +802,35 @@ fn main() {
             println!("{}", out);
             std::process::exit(1);
         }
+        Some("context-usage") => {
+            let dir = Path::new(&args[2]);
+            let out = match journal::read(dir) {
+                Ok((thread, _tail)) => {
+                    let c = skein::context_usage::of_thread(&thread);
+                    json!({
+                        "ok": true,
+                        "measured": c.measured,
+                        "estimated": c.estimated,
+                        "outputs": c.outputs,
+                        "rest": c.rest,
+                    })
+                }
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+            println!("{}", out);
+        }
+        Some("journal-newest") => {
+            let dir = Path::new(&args[2]);
+            let room: u64 = args[3].parse().unwrap();
+            let out = match journal::read(dir) {
+                Ok((thread, _tail)) => match journal::newest(&thread.records, room) {
+                    Some(k) => json!({"ok": true, "kept": {"after": k.after, "tokens": k.tokens}}),
+                    None => json!({"ok": true, "kept": null}),
+                },
+                Err(e) => json!({"ok": false, "error": e}),
+            };
+            println!("{}", out);
+        }
         Some("request-check") => {
             if args.len() < 3 {
                 println!("{}", json!({"ok": false, "error": "usage: request-check DIR"}));

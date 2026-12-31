@@ -1,0 +1,51 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CONTEXT-USAGE-PROBE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 PMODE PIC X(16).
+       01 DIRBUF PIC X(4096).
+       01 DIRLEN PIC S9(9) COMP-5.
+       01 ROOM PIC S9(18) COMP-5.
+       01 MEAS-PRESENT PIC S9(4) COMP-5.
+       01 MEASURED PIC S9(18) COMP-5.
+       01 ESTIMATED PIC S9(18) COMP-5.
+       01 OUTPUTS PIC S9(18) COMP-5.
+       01 REST PIC S9(18) COMP-5.
+       01 KEPT-PRESENT PIC S9(4) COMP-5.
+       01 KEPT-AFTER PIC S9(18) COMP-5.
+       01 KEPT-TOKENS PIC S9(18) COMP-5.
+       01 ERRBUF PIC X(512).
+       01 I PIC S9(9) COMP-5.
+       PROCEDURE DIVISION.
+           ACCEPT PMODE FROM ENVIRONMENT "CTX_MODE"
+           ACCEPT DIRBUF FROM ENVIRONMENT "CTX_DIR"
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              DIRBUF(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO DIRLEN
+           IF PMODE = "usage"
+              CALL "CONTEXT-OF-THREAD" USING DIRBUF DIRLEN
+                MEAS-PRESENT MEASURED ESTIMATED OUTPUTS REST ERRBUF
+              IF ERRBUF NOT = SPACES
+                 DISPLAY "ERR " FUNCTION TRIM(ERRBUF)
+                 STOP RUN
+              END-IF
+              DISPLAY "OK USAGE " MEAS-PRESENT " " MEASURED " "
+                ESTIMATED " " OUTPUTS " " REST
+              STOP RUN
+           END-IF
+           IF PMODE = "newest"
+              ACCEPT ROOM FROM ENVIRONMENT "CTX_ROOM"
+              CALL "CONTEXT-NEWEST" USING DIRBUF DIRLEN ROOM
+                KEPT-PRESENT KEPT-AFTER KEPT-TOKENS ERRBUF
+              IF ERRBUF NOT = SPACES
+                 DISPLAY "ERR " FUNCTION TRIM(ERRBUF)
+                 STOP RUN
+              END-IF
+              DISPLAY "OK NEWEST " KEPT-PRESENT " " KEPT-AFTER " "
+                KEPT-TOKENS
+              STOP RUN
+           END-IF
+           DISPLAY "ERR bad mode"
+           STOP RUN.

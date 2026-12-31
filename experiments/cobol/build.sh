@@ -13,8 +13,11 @@ cobc -x -fixed -Wcolumn-overflow -o build/journal_probe \
 cobc -x -fixed -Wcolumn-overflow -o build/result_probe \
   tests/result_probe.cob src/result.cob src/journal.cob src/json.cob src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/history_probe \
-  tests/history_probe.cob src/history.cob src/journal.cob src/json.cob \
-  src/osshim.c
+  tests/history_probe.cob src/history.cob src/context_usage.cob \
+  src/journal.cob src/json.cob src/osshim.c
+cobc -x -fixed -Wcolumn-overflow -o build/context_usage_probe \
+  tests/context_usage_probe.cob src/context_usage.cob src/journal.cob \
+  src/json.cob src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/journal_write_probe \
   tests/journal_write_probe.cob src/journal_write.cob src/journal.cob \
   src/json.cob src/osshim.c
@@ -30,7 +33,8 @@ cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
 cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
   -Q "-framework Security -framework CoreFoundation" \
   -o build/worker src/worker.cob src/provider.cob src/history.cob \
-  src/tool.cob src/sandbox.cob src/role_policy.cob src/role.cob \
+  src/context_usage.cob src/tool.cob src/sandbox.cob \
+  src/role_policy.cob src/role.cob \
   src/config.cob src/role_prompts.c src/journal_write.cob \
   src/journal.cob src/json.cob src/netshim.c src/osshim.c
 cobc -x -fixed -Wcolumn-overflow -o build/terminal \

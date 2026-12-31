@@ -125,6 +125,7 @@ def build():
             str(ROOT / "src/worker.cob"),
             str(ROOT / "src/provider.cob"),
             str(ROOT / "src/history.cob"),
+            str(ROOT / "src/context_usage.cob"),
             str(ROOT / "src/tool.cob"),
             str(ROOT / "src/sandbox.cob"),
             str(ROOT / "src/role_policy.cob"),
@@ -5739,6 +5740,237 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             self.assertFalse(
                 (lead / "helpers" / name / "journal.hlog").exists()
             )
+
+    # ---- 7. context shortening ----
+
+    def test_automatic_context_shortening_shortens_older_tool_output(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "automatic context shortening"
+        cmd_a = "printf 'a%04999d' 0"
+        cmd_b = "printf 'b%04999d' 0"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_a", cmd_a)], cost="0.000001"
+                    ),
+                    tool_response(
+                        [exec_call("call_b", cmd_b)], cost="0.000002"
+                    ),
+                    final("shortened answer", cost="0.000003"),
+                ]
+            }
+        )
+        route = self.route()
+        route["context_tokens"] = 4000
+        route["shorten_at"] = 1000
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        self.assertTrue(result["ran"], result)
+        self.assertIsNone(result["error"], result)
+        self.assertEqual(result["requests"], 3, result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "shortened answer", sub)
+        self.assertEqual(sub["requests"], 3, sub)
+        self.assertEqual(sub["cost"], "$0.000006", sub)
+
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        records = r["records"]
+        kinds = [record["kind"] for record in records]
+        self.assertEqual(kinds.count("shortened"), 1, kinds)
+        shortened_index = kinds.index("shortened")
+        model_intents = [
+            i
+            for i, record in enumerate(records)
+            if record["kind"] == "intent"
+            and record["effect"]["effect"] == "model"
+        ]
+        self.assertEqual(len(model_intents), 3, kinds)
+        self.assertLess(shortened_index, model_intents[2])
+        shortened = records[shortened_index]
+        self.assertEqual(
+            sorted(shortened["kept"]), ["after", "tokens"], shortened
+        )
+        self.assertGreater(shortened["kept"]["tokens"], 0)
+        # context_tokens and shorten_at are job route extensions, not
+        # recorded Terms route settings.
+        terms = next(rec for rec in records if rec["kind"] == "terms")
+        self.assertNotIn("context_tokens", terms["route"])
+        self.assertNotIn("shorten_at", terms["route"])
+
+        tool_receipts = [
+            record["outcome"]["content"]
+            for record in records
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tool_receipts), 2)
+        output_a = json.loads(tool_receipts[0])["output"]
+        lines = output_a.count("\n") + (
+            0 if output_a.endswith("\n") else 1
+        )
+        notice = (
+            f"[from Skein: {lines} lines, "
+            f"{len(output_a.encode('utf-8'))} bytes "
+            "omitted by Skein to free context. "
+            "Re-read any needed lines.]"
+        )
+        expected_a = json.dumps(
+            {"exit_code": 0, "output": notice}, separators=(",", ":")
+        )
+        checked = self.assert_bodies_match(thread_dir, [task])
+        self.assertEqual(len(checked["checks"]), 3)
+        requests = Handler.seen_for(task)
+        self.assertEqual(len(requests), 3)
+        messages = requests[2]["request"]["messages"]
+        tool_messages = [m for m in messages if m["role"] == "tool"]
+        self.assertEqual(len(tool_messages), 2)
+        self.assertEqual(tool_messages[0]["content"], expected_a)
+        self.assertIn("omitted by Skein", tool_messages[0]["content"])
+        self.assertNotIn("omitted_bytes", tool_messages[0]["content"])
+        self.assertEqual(tool_messages[1]["content"], tool_receipts[1])
+        # The final history rendering matches the Rust renderer.
+        rendered = self.snapshot_render(records)
+        self.assertEqual(rendered[:-1], messages)
+        self.assertEqual(
+            rendered[-1],
+            {"content": "shortened answer", "role": "assistant"},
+        )
+
+    def test_automatic_shortening_threshold_noop(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "shortening below threshold"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_small", "printf small")],
+                        cost="0.000001",
+                    ),
+                    final("small answer", cost="0.000002"),
+                ]
+            }
+        )
+        route = self.route()
+        route["context_tokens"] = 4000
+        route["shorten_at"] = 1000
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    task,
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        self.assertTrue(result["ran"], result)
+        sub = self.subagent(result, "one")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "small answer", sub)
+        self.assertEqual(sub["requests"], 2, sub)
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        kinds = [record["kind"] for record in r["records"]]
+        self.assertNotIn("shortened", kinds)
+        self.assertEqual(r["ending"]["state"], "finished")
+        receipt = next(
+            record["outcome"]["content"]
+            for record in r["records"]
+            if record["kind"] == "receipt"
+            and record["outcome"]["outcome"] == "tool"
+        )
+        self.assert_bodies_match(thread_dir, [task])
+        requests = Handler.seen_for(task)
+        messages = requests[1]["request"]["messages"]
+        tool = [m for m in messages if m["role"] == "tool"][0]
+        self.assertEqual(tool["content"], receipt)
+
+    def test_route_context_fields_validation(self):
+        lead, _dirs = self.new_lead(("work",))
+        cases = [
+            (
+                {"context_tokens": 0},
+                "route.context_tokens must be positive",
+            ),
+            (
+                {"context_tokens": 1000, "shorten_at": 999},
+                "route.shorten_at must be at least 1000 and at most "
+                "route.context_tokens",
+            ),
+            (
+                {"context_tokens": 1000, "shorten_at": 1001},
+                "route.shorten_at must be at least 1000 and at most "
+                "route.context_tokens",
+            ),
+        ]
+        for extra, expected in cases:
+            with self.subTest(extra=extra):
+                route = self.route()
+                route.update(extra)
+                out = self.run_worker(
+                    job(
+                        lead,
+                        "one",
+                        "invalid route",
+                        route,
+                        role="look",
+                        lead_role="look",
+                        config_dir=lead / "config",
+                    )
+                )
+                self.assertEqual(out.returncode, 1, out)
+                error = json.loads(out.stderr.strip())["error"]
+                self.assertEqual(error, expected)
+        self.assertEqual(Handler.seen, [])
 
 
 if __name__ == "__main__":

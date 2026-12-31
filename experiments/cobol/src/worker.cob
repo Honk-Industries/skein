@@ -75,6 +75,10 @@
        01 WK-R-EFFORT-PRESENT PIC S9(4) COMP-5.
        01 WK-R-STREAM PIC S9(4) COMP-5.
        01 WK-R-STREAM-PRESENT PIC S9(4) COMP-5.
+       01 WK-R-CONTEXT-PRESENT PIC S9(4) COMP-5.
+       01 WK-R-CONTEXT PIC S9(18) COMP-5.
+       01 WK-R-SHORTEN-PRESENT PIC S9(4) COMP-5.
+       01 WK-R-SHORTEN PIC S9(18) COMP-5.
        01 WK-TIMEOUT PIC S9(18) COMP-5.
        01 WK-HELPERS-DIR PIC X(4096).
        01 WK-HELPERS-DIRLEN PIC S9(9) COMP-5.
@@ -361,6 +365,22 @@
        01 WK-SLEEP-FDS PIC S9(9) COMP-5.
        01 WK-SLEEP-EVENTS PIC S9(9) COMP-5.
        01 WK-SLEEP-REVS PIC S9(9) COMP-5.
+       01 WK-MAX64 PIC S9(18) COMP-5 VALUE 9223372036854775807.
+       01 WK-CT-MEAS-PRESENT PIC S9(4) COMP-5.
+       01 WK-CT-MEASURED PIC S9(18) COMP-5.
+       01 WK-CT-ESTIMATED PIC S9(18) COMP-5.
+       01 WK-CT-OUTPUTS PIC S9(18) COMP-5.
+       01 WK-CT-REST PIC S9(18) COMP-5.
+       01 WK-CT-ERR PIC X(512).
+       01 WK-CT-NEW-PRESENT PIC S9(4) COMP-5.
+       01 WK-CT-AFTER PIC S9(18) COMP-5.
+       01 WK-CT-TOKENS PIC S9(18) COMP-5.
+       01 WK-CT-ROOM PIC S9(18) COMP-5.
+       01 WK-CT-AT PIC S9(18) COMP-5.
+       01 WK-CT-AT-PRESENT PIC S9(4) COMP-5.
+       01 WK-CT-TOTAL PIC S9(18) COMP-5.
+       01 WK-CT-SAVED PIC S9(18) COMP-5.
+       01 WK-CT-THRESH PIC S9(18) COMP-5.
        PROCEDURE DIVISION.
            MOVE 0 TO WK-FAIL
            MOVE SPACES TO WK-ERRMSG
@@ -369,6 +389,8 @@
            MOVE 0 TO WK-GIVEN-PRESENT WK-SYSTEM-PRESENT
            MOVE 0 TO WK-R-EFFORT-PRESENT WK-R-STREAM-PRESENT
            MOVE 0 TO WK-R-STREAM
+           MOVE 0 TO WK-R-CONTEXT-PRESENT WK-R-CONTEXT
+           MOVE 0 TO WK-R-SHORTEN-PRESENT WK-R-SHORTEN
            MOVE 5000 TO WK-TIMEOUT
            MOVE 20 TO WK-JOB-REQUESTS
            MOVE 600 TO WK-JOB-SECONDS
@@ -898,6 +920,76 @@
                       TO WK-ERRMSG
                     EXIT PARAGRAPH
               END-EVALUATE
+           END-IF
+      * Optional route context window and shortening threshold.
+           MOVE "context_tokens" TO WK-KEY
+           MOVE 14 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              EVALUATE WK-TYPE
+                 WHEN 7
+                    CONTINUE
+                 WHEN 4
+                    CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                    IF WK-OK NOT = 1 OR WK-VAL < 0
+                       MOVE 1 TO WK-FAIL
+                       MOVE "field `context_tokens`: invalid value"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE 1 TO WK-R-CONTEXT-PRESENT
+                    MOVE WK-VAL TO WK-R-CONTEXT
+                 WHEN OTHER
+                    MOVE 1 TO WK-FAIL
+                    MOVE "field `context_tokens`: expected integer"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+              END-EVALUATE
+           END-IF
+           IF WK-R-CONTEXT-PRESENT = 1 AND WK-R-CONTEXT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "route.context_tokens must be positive"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "shorten_at" TO WK-KEY
+           MOVE 10 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              EVALUATE WK-TYPE
+                 WHEN 7
+                    CONTINUE
+                 WHEN 4
+                    CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                    IF WK-OK NOT = 1 OR WK-VAL < 0
+                       MOVE 1 TO WK-FAIL
+                       MOVE "field `shorten_at`: invalid value"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE 1 TO WK-R-SHORTEN-PRESENT
+                    MOVE WK-VAL TO WK-R-SHORTEN
+                 WHEN OTHER
+                    MOVE 1 TO WK-FAIL
+                    MOVE "field `shorten_at`: expected integer"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+              END-EVALUATE
+           END-IF
+           IF WK-R-SHORTEN-PRESENT = 1
+              IF WK-R-SHORTEN < 1000 OR
+                 (WK-R-CONTEXT-PRESENT = 1 AND
+                  WK-R-SHORTEN > WK-R-CONTEXT)
+                 MOVE 1 TO WK-FAIL
+                 MOVE SPACES TO WK-ERRMSG
+                 STRING "route.shorten_at must be at least 1000 and "
+                   "at most route.context_tokens" DELIMITED BY SIZE
+                   INTO WK-ERRMSG
+                 END-STRING
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            MOVE WK-ROOT TO WK-NODE
            MOVE "timeout_ms" TO WK-KEY
@@ -3000,6 +3092,10 @@
               MOVE WK-ANSWER-NOW-LEN TO WK-LASTLEN
               MOVE 1 TO WK-LAST-PRESENT
            END-IF
+           PERFORM WK-MAYBE-SHORTEN
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE 0 TO WK-HISTORYLEN
            MOVE SPACES TO WK-HIST-ERR
            CALL "HISTORY-RENDER" USING WK-THREAD-DIR
@@ -3077,6 +3173,88 @@
               EXIT PARAGRAPH
            END-IF
            ADD 1 TO WK-REQUESTS-USED
+           EXIT.
+
+       WK-MAYBE-SHORTEN.
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-CT-AT-PRESENT WK-CT-AT
+           IF WK-R-SHORTEN-PRESENT = 1
+              MOVE WK-R-SHORTEN TO WK-CT-AT
+              MOVE 1 TO WK-CT-AT-PRESENT
+           ELSE
+              IF WK-R-CONTEXT-PRESENT = 1
+                 COMPUTE WK-CT-AT = (WK-R-CONTEXT / 100) * 80
+                 MOVE 1 TO WK-CT-AT-PRESENT
+              END-IF
+           END-IF
+           IF WK-CT-AT-PRESENT NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-CT-MEAS-PRESENT WK-CT-MEASURED
+           MOVE 0 TO WK-CT-ESTIMATED WK-CT-OUTPUTS WK-CT-REST
+           MOVE SPACES TO WK-CT-ERR
+           CALL "CONTEXT-OF-THREAD" USING WK-THREAD-DIR
+             WK-THREAD-DIRLEN WK-CT-MEAS-PRESENT WK-CT-MEASURED
+             WK-CT-ESTIMATED WK-CT-OUTPUTS WK-CT-REST WK-CT-ERR
+           IF WK-CT-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-CT-ERR TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CT-MEAS-PRESENT = 1
+              MOVE WK-CT-MEASURED TO WK-CT-TOTAL
+           ELSE
+              MOVE 0 TO WK-CT-TOTAL
+           END-IF
+           IF WK-CT-TOTAL > WK-MAX64 - WK-CT-ESTIMATED
+              MOVE WK-MAX64 TO WK-CT-TOTAL
+           ELSE
+              ADD WK-CT-ESTIMATED TO WK-CT-TOTAL
+           END-IF
+           IF WK-CT-TOTAL < WK-CT-AT
+              EXIT PARAGRAPH
+           END-IF
+           COMPUTE WK-CT-ROOM = WK-CT-AT / 4
+           MOVE 0 TO WK-CT-NEW-PRESENT WK-CT-AFTER WK-CT-TOKENS
+           MOVE SPACES TO WK-CT-ERR
+           CALL "CONTEXT-NEWEST" USING WK-THREAD-DIR
+             WK-THREAD-DIRLEN WK-CT-ROOM WK-CT-NEW-PRESENT
+             WK-CT-AFTER WK-CT-TOKENS WK-CT-ERR
+           IF WK-CT-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE WK-CT-ERR TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CT-NEW-PRESENT NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CT-OUTPUTS > WK-CT-TOKENS
+              COMPUTE WK-CT-SAVED = WK-CT-OUTPUTS - WK-CT-TOKENS
+           ELSE
+              MOVE 0 TO WK-CT-SAVED
+           END-IF
+           COMPUTE WK-CT-THRESH = WK-CT-AT / 10
+           IF WK-CT-SAVED < WK-CT-THRESH
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "JOURNAL" TO WK-APPEND-CTX
+           MOVE 0 TO WK-PAYLOADLEN
+           MOVE '{"kind":"shortened","kept":{"after":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-CT-AFTER TO WK-NUM-VAL
+           PERFORM WK-APPEND-NUM
+           MOVE ',"tokens":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-CT-TOKENS TO WK-NUM-VAL
+           PERFORM WK-APPEND-NUM
+           MOVE '}}' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-APPEND-RECORD
            EXIT.
 
        WK-BUILD-MODEL-ID.

@@ -4,10 +4,11 @@
       * OpenAI Chat messages produced by provider::chat::render for
       * PromptVersion::CURRENT (V3). Only Say and completed model
       * Receipt
-      * records are rendered. Terms, Intents, tool Receipts, End,
-      * Shortened, Undone, Ask/Answer/Withdraw, pictures, offers,
-      * reasoning items, and delegate/shortened tool content are outside
-      * this experiment's scope and are ignored.
+      * records are rendered. Shortened records shorten older tool
+      * output with the V3 notice. Terms, Intents, tool Receipts, End,
+      * Undone, Ask/Answer/Withdraw, pictures, offers, reasoning items,
+      * and delegate tool content are outside this experiment's scope
+      * and are ignored or left unchanged.
       *
       * Explicit limits: journal input 4 MiB and 8192 records (enforced
       * by JOURNAL-READ); strings 1 MiB; built user content 3 MiB;
@@ -109,6 +110,15 @@
        01 HS-SCAN-INTENT PIC S9(9) COMP-5.
        01 HS-INTENT-DONE PIC S9(4) COMP-5.
        01 HS-INTENT-KIND PIC S9(4) COMP-5.
+       01 HS-SHORT-0 PIC S9(9) COMP-5.
+       01 HS-SHORT-USER PIC S9(4) COMP-5.
+       01 HS-SHORT-VAL PIC S9(18) COMP-5.
+       01 HS-SHORT-OK PIC S9(9) COMP-5.
+       01 HS-FOUND-IDX PIC S9(9) COMP-5.
+       01 HS-SHORT-OUT PIC X(4194304).
+       01 HS-SHORTOUTLEN PIC S9(9) COMP-5.
+       01 HS-SHORTPRESENT PIC S9(4) COMP-5.
+       01 HS-SHORTERR PIC X(512).
        LINKAGE SECTION.
        01 L-DIR PIC X(4096).
        01 L-DIRLEN PIC S9(9) COMP-5.
@@ -166,6 +176,11 @@
               GOBACK
            END-IF
            CALL "JOURNAL-RECORD-COUNT" USING HS-COUNT
+           PERFORM HS-FIND-SHORT
+           IF HS-FAIL = 1
+              PERFORM HS-FINISH
+              GOBACK
+           END-IF
            MOVE "[" TO HS-LIT
            PERFORM HS-PUT-LIT
            IF L-SYSTEM-PRESENT = 1
@@ -661,6 +676,61 @@
            END-IF
            EXIT.
 
+       HS-FIND-SHORT.
+           MOVE 0 TO HS-SHORT-0
+           MOVE 1 TO HS-SHORT-USER
+           MOVE 1 TO HS-IDX
+           PERFORM UNTIL HS-IDX > HS-COUNT OR HS-FAIL = 1
+              CALL "JOURNAL-RECORD-KIND" USING HS-IDX HS-KIND
+              IF HS-KIND = 11
+                 MOVE HS-IDX TO HS-LOAD-IDX
+                 PERFORM HS-LOAD-PAYLOAD
+                 IF HS-FAIL = 0
+                    MOVE HS-ROOT TO HS-NODE
+                    MOVE "kept" TO HS-KEY
+                    MOVE 4 TO HS-KEYLEN
+                    PERFORM HS-LOOKUP
+                    IF HS-CHILD = 0
+                       COMPUTE HS-SHORT-0 = HS-IDX - 1
+                       MOVE 1 TO HS-SHORT-USER
+                    ELSE
+                       CALL "JSON-TYPE" USING HS-CHILD HS-TYPE
+                       IF HS-TYPE = 7
+                          COMPUTE HS-SHORT-0 = HS-IDX - 1
+                          MOVE 1 TO HS-SHORT-USER
+                       ELSE
+                          IF HS-TYPE = 1
+                             MOVE HS-CHILD TO HS-NODE
+                             MOVE "after" TO HS-KEY
+                             MOVE 5 TO HS-KEYLEN
+                             PERFORM HS-LOOKUP
+                             COMPUTE HS-SHORT-0 = HS-IDX - 1
+                             IF HS-CHILD > 0
+                                CALL "JSON-TYPE" USING HS-CHILD HS-TYPE
+                                IF HS-TYPE = 4
+                                   CALL "JSON-GET-INT" USING HS-CHILD
+                                     HS-SHORT-VAL HS-SHORT-OK
+                                   IF HS-SHORT-OK = 1 AND
+                                      HS-SHORT-VAL >= 0
+                                      IF HS-SHORT-VAL < HS-SHORT-0
+                                         MOVE HS-SHORT-VAL TO HS-SHORT-0
+                                      END-IF
+                                   END-IF
+                                END-IF
+                             END-IF
+                             MOVE 0 TO HS-SHORT-USER
+                          ELSE
+                             COMPUTE HS-SHORT-0 = HS-IDX - 1
+                             MOVE 1 TO HS-SHORT-USER
+                          END-IF
+                       END-IF
+                    END-IF
+                 END-IF
+              END-IF
+              ADD 1 TO HS-IDX
+           END-PERFORM
+           EXIT.
+
        HS-RENDER-SAY.
            IF HS-FAIL = 1
               EXIT PARAGRAPH
@@ -1038,7 +1108,7 @@
               PERFORM HS-EMIT-TOOL-FIELDS
               EXIT PARAGRAPH
            END-IF
-           MOVE 0 TO HS-FOUND-CONTENT
+           MOVE 0 TO HS-FOUND-CONTENT HS-FOUND-IDX
            COMPUTE HS-SCAN-IDX = HS-IDX + 1
            MOVE 0 TO HS-SCAN-DONE
            PERFORM UNTIL HS-SCAN-IDX > HS-COUNT OR HS-SCAN-DONE = 1
@@ -1050,6 +1120,16 @@
               EXIT PARAGRAPH
            END-IF
            IF HS-FOUND-CONTENT = 1
+              IF HS-FOUND-IDX <= HS-SHORT-0
+                 IF NOT (HS-CUR-NAME-LEN = 8 AND
+                    HS-CALL-POOL(HS-CUR-NAME-OFF:HS-CUR-NAME-LEN)
+                       = "delegate")
+                    PERFORM HS-APPLY-SHORTEN
+                    IF HS-FAIL = 1
+                       EXIT PARAGRAPH
+                    END-IF
+                 END-IF
+              END-IF
               PERFORM HS-EMIT-TOOL-FIELDS
            ELSE
               MOVE SPACES TO HS-LIT
@@ -1059,6 +1139,34 @@
               END-STRING
               PERFORM HS-STR-FROM-LIT
               PERFORM HS-EMIT-TOOL-FIELDS
+           END-IF
+           EXIT.
+
+       HS-APPLY-SHORTEN.
+           IF HS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO HS-SHORTPRESENT HS-SHORTOUTLEN
+           MOVE SPACES TO HS-SHORTERR
+           CALL "CONTEXT-SHORTENED" USING HS-STR HS-STRLEN
+             HS-SHORT-USER HS-SHORT-OUT HS-SHORTOUTLEN
+             HS-SHORTPRESENT HS-SHORTERR
+           IF HS-SHORTERR NOT = SPACES
+              MOVE HS-SHORTERR TO HS-ERR
+              MOVE 1 TO HS-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           IF HS-SHORTPRESENT = 1
+              IF HS-SHORTOUTLEN > HS-STRMAX
+                 MOVE "resource_limit: string too long" TO HS-ERR
+                 MOVE 1 TO HS-FAIL
+                 EXIT PARAGRAPH
+              END-IF
+              IF HS-SHORTOUTLEN > 0
+                 MOVE HS-SHORT-OUT(1:HS-SHORTOUTLEN)
+                   TO HS-STR(1:HS-SHORTOUTLEN)
+              END-IF
+              MOVE HS-SHORTOUTLEN TO HS-STRLEN
            END-IF
            EXIT.
 
@@ -1292,6 +1400,7 @@
            IF HS-FAIL = 1
               EXIT PARAGRAPH
            END-IF
+           MOVE HS-SCAN-IDX TO HS-FOUND-IDX
            MOVE 1 TO HS-FOUND-CONTENT
            EXIT.
 
