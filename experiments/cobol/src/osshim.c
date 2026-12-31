@@ -820,6 +820,8 @@ int sp_wall_ms(long long *out) {
 static char *g_held_path = NULL;
 static int g_held_path_len = 0;
 static int g_held_fd = -1;
+static dev_t g_held_dev;
+static ino_t g_held_ino;
 
 /* Open a path as a regular file owned by this user with no additional hard links. */
 static int open_own_file(const char *path, int flags, mode_t mode, int *err_out) {
@@ -845,10 +847,55 @@ static int open_own_file(const char *path, int flags, mode_t mode, int *err_out)
     return fd;
 }
 
+/*
+ * Lock the whole file with a POSIX record lock, matching Rust
+ * durability::hold_path. On Linux also hold flock for compatibility with
+ * older workers. Errors are mapped to 35 for contention so COBOL callers
+ * can report writer_locked uniformly.
+ */
+static int lock_whole_file(int fd, int *err_out) {
+    struct flock all;
+    memset(&all, 0, sizeof all);
+    all.l_type = F_WRLCK;
+    all.l_whence = SEEK_SET;
+    all.l_start = 0;
+    all.l_len = 0;
+    if (fcntl(fd, F_SETLK, &all) != 0) {
+        int e = errno;
+        *err_out = (e == EAGAIN || e == EACCES) ? 35 : e;
+        return -1;
+    }
+#ifdef __linux__
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int e = errno;
+        all.l_type = F_UNLCK;
+        fcntl(fd, F_SETLK, &all);
+        *err_out = (e == EWOULDBLOCK || e == EAGAIN) ? 35 : e;
+        return -1;
+    }
+#endif
+    *err_out = 0;
+    return 0;
+}
+
+/* Whether path names the file already held by sp_flock_hold. */
+static int held_same_file(const char *path, int path_len) {
+    if (g_held_fd < 0 || path_len < 0) return 0;
+    char *p = malloc((size_t)path_len + 1);
+    if (!p) return 0;
+    memcpy(p, path, (size_t)path_len); p[path_len] = 0;
+    struct stat st;
+    int same = lstat(p, &st) == 0 && S_ISREG(st.st_mode) &&
+               st.st_dev == g_held_dev && st.st_ino == g_held_ino;
+    free(p);
+    return same;
+}
+
 int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out) {
     *fd_out = -1;
     *err_out = 0;
     if (*path_len < 0) { *err_out = EINVAL; return 0; }
+    if (held_same_file(path, *path_len)) { *err_out = 35; return 0; }
     char *p = malloc((size_t)*path_len + 1);
     if (!p) { *err_out = ENOMEM; return 0; }
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
@@ -860,10 +907,16 @@ int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out) {
         return 0;
     }
     free(p);
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        int e = errno;
+    if (lock_whole_file(fd, &e) != 0) {
         close(fd);
-        *err_out = (e == EWOULDBLOCK || e == EAGAIN) ? 35 : e;
+        *err_out = e;
+        return 0;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int se = errno;
+        close(fd);
+        *err_out = se;
         return 0;
     }
     char *copy = malloc((size_t)*path_len + 1);
@@ -878,6 +931,8 @@ int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out) {
     g_held_path = copy;
     g_held_path_len = *path_len;
     g_held_fd = fd;
+    g_held_dev = st.st_dev;
+    g_held_ino = st.st_ino;
     *fd_out = fd;
     *err_out = 0;
     return 0;
@@ -897,18 +952,16 @@ int sp_flock_release(int *fd) {
 }
 
 /*
- * Acquire an exclusive nonblocking flock on path. Returns the descriptor in
+ * Acquire an exclusive nonblocking lock on path. Returns the descriptor in
  * *fd_out and 0 in *err_out on success, or -1 and errno on failure. If this
- * process already holds a run lock for the exact same path through
- * sp_flock_hold, succeeds without opening or re-flocking and sets
- * *fd_out = -2, *err_out = 0. The -2 sentinel tells callers such as
- * journal_write that the append is covered by the run lock and the returned
- * descriptor must not be unlocked or closed.
+ * process already holds a run lock for the same file through sp_flock_hold,
+ * succeeds without opening or re-locking and sets *fd_out = -2, *err_out = 0.
+ * The -2 sentinel tells callers such as journal_write that the append is
+ * covered by the run lock and the returned descriptor must not be unlocked or
+ * closed.
  */
 int sp_flock_exclusive(const char *path, int *path_len, int *fd_out, int *err_out) {
-    if (g_held_fd >= 0 && g_held_path && *path_len >= 0 &&
-        g_held_path_len == *path_len &&
-        memcmp(g_held_path, path, (size_t)*path_len) == 0) {
+    if (held_same_file(path, *path_len)) {
         *fd_out = -2;
         *err_out = 0;
         return 0;
@@ -920,8 +973,8 @@ int sp_flock_exclusive(const char *path, int *path_len, int *fd_out, int *err_ou
     int fd = open_own_file(p, O_RDWR | O_CREAT, 0600, &e);
     free(p);
     if (fd < 0) { *err_out = e; *fd_out = -1; return 0; }
-    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
-        *err_out = errno;
+    if (lock_whole_file(fd, &e) != 0) {
+        *err_out = e;
         close(fd);
         *fd_out = -1;
         return 0;

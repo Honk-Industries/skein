@@ -282,31 +282,40 @@ class RecoverTests(unittest.TestCase):
 
     def test_writer_lock_contention(self):
         d = self.make_basic()
-        rdir = self.clone(d)
-        cdir = self.clone(d)
         before = (d / "journal.hlog").read_bytes()
-        with open(rdir / "writer.lock", "a+") as rf, open(
-            cdir / "writer.lock", "a+"
-        ) as cf:
-            fcntl.flock(rf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fcntl.flock(cf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                rr = self.rust_recover(rdir)
-                cc = self.cobol_recover(cdir)
-            finally:
-                fcntl.flock(rf.fileno(), fcntl.LOCK_UN)
-                fcntl.flock(cf.fileno(), fcntl.LOCK_UN)
-        self.assertFalse(rr["ok"], rr)
-        self.assertFalse(cc["ok"], cc)
-        self.assertIn("writer_locked", rr["error"])
-        self.assertIn("writer_locked", cc["error"])
-        self.assertEqual(cc["error"], rr["error"])
-        self.assertEqual((rdir / "journal.hlog").read_bytes(), before)
-        self.assertEqual((cdir / "journal.hlog").read_bytes(), before)
-        rr = self.rust_recover(rdir)
-        cc = self.cobol_recover(cdir)
-        self.assertEqual(rr, {"ok": True, "removed": 0, "error": None})
-        self.assertEqual(cc, rr)
+        for kind in ("flock", "lockf"):
+            rdir = self.clone(d)
+            cdir = self.clone(d)
+            with self.subTest(kind=kind), open(rdir / "writer.lock", "a+") as rf, open(
+                cdir / "writer.lock", "a+"
+            ) as cf:
+                if kind == "flock":
+                    fcntl.flock(rf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.flock(cf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    fcntl.lockf(rf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    fcntl.lockf(cf.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    rr = self.rust_recover(rdir)
+                    cc = self.cobol_recover(cdir)
+                finally:
+                    if kind == "flock":
+                        fcntl.flock(rf.fileno(), fcntl.LOCK_UN)
+                        fcntl.flock(cf.fileno(), fcntl.LOCK_UN)
+                    else:
+                        fcntl.lockf(rf.fileno(), fcntl.LOCK_UN)
+                        fcntl.lockf(cf.fileno(), fcntl.LOCK_UN)
+            self.assertFalse(rr["ok"], rr)
+            self.assertFalse(cc["ok"], cc)
+            self.assertIn("writer_locked", rr["error"])
+            self.assertIn("writer_locked", cc["error"])
+            self.assertEqual(cc["error"], rr["error"])
+            self.assertEqual((rdir / "journal.hlog").read_bytes(), before)
+            self.assertEqual((cdir / "journal.hlog").read_bytes(), before)
+            rr = self.rust_recover(rdir)
+            cc = self.cobol_recover(cdir)
+            self.assertEqual(rr, {"ok": True, "removed": 0, "error": None})
+            self.assertEqual(cc, rr)
 
     def test_torn_tail_after_blob_record(self):
         d = self.temp_dir()

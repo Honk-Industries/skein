@@ -510,18 +510,39 @@ class SandboxTests(unittest.TestCase):
 
     def test_run_lock_hold_reports_contention(self):
         lock_path = self.base / "run.lock"
-        with open(lock_path, "a+") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                out = subprocess.run(
-                    [str(SHIM_PROBE), "flock-hold", str(lock_path)],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                ).stdout
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
-        self.assertEqual(out, "HOLD -1 35\n")
+        for kind in ("flock", "lockf"):
+            with self.subTest(kind=kind), open(lock_path, "a+") as f:
+                if kind == "flock":
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    fcntl.lockf(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    out = subprocess.run(
+                        [str(SHIM_PROBE), "flock-hold", str(lock_path)],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    ).stdout
+                finally:
+                    if kind == "flock":
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    else:
+                        fcntl.lockf(f.fileno(), fcntl.LOCK_UN)
+            self.assertEqual(out, "HOLD -1 35\n")
+
+    def test_run_lock_is_not_inherited_by_forked_child(self):
+        lock_path = self.base / "fork.lock"
+        out = subprocess.run(
+            [str(SHIM_PROBE), "fork-lock", str(lock_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        line = out.strip().split()
+        self.assertEqual(len(line), 3, out)
+        self.assertEqual(line[0], "AFTER", out)
+        self.assertGreaterEqual(int(line[1]), 0, out)
+        self.assertEqual(line[2], "0", out)
 
 
 if __name__ == "__main__":

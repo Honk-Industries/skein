@@ -89,7 +89,7 @@
                        MOVE RC-FERR TO RC-N
                        PERFORM RC-FMT
                        MOVE SPACES TO RC-ERRMSG
-                       STRING "flock error: "
+                       STRING "lock error: "
                          FUNCTION TRIM(RC-FMT-X)
                          DELIMITED BY SIZE INTO RC-ERRMSG
                        END-STRING

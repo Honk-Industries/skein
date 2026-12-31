@@ -94,7 +94,7 @@
                     MOVE JW-ERR TO JW-N
                     PERFORM JW-FMT
                     MOVE SPACES TO JW-ERRMSG
-                    STRING "flock error: "
+                    STRING "lock error: "
                       FUNCTION TRIM(JW-FMT-X)
                       DELIMITED BY SIZE INTO JW-ERRMSG
                     END-STRING

@@ -1465,7 +1465,7 @@
                  MOVE WK-LOCK-ERR TO WK-NUM-VAL
                  PERFORM WK-FMT-NUM
                  MOVE SPACES TO WK-ERRMSG
-                 STRING "flock error: "
+                 STRING "lock error: "
                    WK-FMT-X2(1:WK-NUMLEN)
                    DELIMITED BY SIZE INTO WK-ERRMSG
                  END-STRING

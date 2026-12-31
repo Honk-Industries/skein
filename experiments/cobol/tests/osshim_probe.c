@@ -3,9 +3,12 @@
  * sandbox differential harness: bounded stdin reads and run-lock shims.
  */
 
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 int sp_read_stdin(char *buf, int *max, int *len_out);
 int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out);
@@ -67,6 +70,38 @@ static int flock_sequence_cmd(const char *path_a, const char *path_b) {
     return 0;
 }
 
+static int fork_lock_cmd(const char *path) {
+    int len = (int)strlen(path);
+    int fd = -1;
+    int err = -1;
+    sp_flock_hold(path, &len, &fd, &err);
+    if (fd < 0) {
+        printf("HOLD -1 %d\n", err);
+        return 0;
+    }
+    pid_t child = fork();
+    if (child < 0) {
+        printf("FORK -1\n");
+        return 1;
+    }
+    if (child == 0) {
+        for (;;) pause();
+    }
+    int released = fd;
+    sp_flock_release(&released);
+    int fd2 = -1;
+    int err2 = -1;
+    sp_flock_exclusive(path, &len, &fd2, &err2);
+    printf("AFTER %d %d\n", fd2, err2);
+    if (fd2 >= 0) {
+        int again = fd2;
+        sp_flock_release(&again);
+    }
+    kill(child, SIGKILL);
+    waitpid(child, NULL, 0);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "read-stdin") == 0) {
         return read_stdin_cmd(atoi(argv[2]));
@@ -77,7 +112,10 @@ int main(int argc, char **argv) {
     if (argc >= 4 && strcmp(argv[1], "flock-sequence") == 0) {
         return flock_sequence_cmd(argv[2], argv[3]);
     }
+    if (argc >= 3 && strcmp(argv[1], "fork-lock") == 0) {
+        return fork_lock_cmd(argv[2]);
+    }
     fprintf(stderr, "usage: osshim_probe read-stdin MAX | flock-hold PATH | "
-                    "flock-sequence PATH_A PATH_B\n");
+                    "flock-sequence PATH_A PATH_B | fork-lock PATH\n");
     return 2;
 }

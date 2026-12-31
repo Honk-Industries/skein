@@ -138,13 +138,20 @@ class JournalWriteTests(unittest.TestCase):
             },
         )
         lock_path = d / "writer.lock"
-        with open(lock_path, "a+") as f:
-            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            try:
-                out = self.append(d, {"kind": "say", "text": "blocked", "by": "owner"})
-                self.assertTrue(out.startswith("ERR writer_locked"), out)
-            finally:
-                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        for kind in ("flock", "lockf"):
+            with self.subTest(kind=kind), open(lock_path, "a+") as f:
+                if kind == "flock":
+                    fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                else:
+                    fcntl.lockf(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    out = self.append(d, {"kind": "say", "text": "blocked", "by": "owner"})
+                    self.assertTrue(out.startswith("ERR writer_locked"), out)
+                finally:
+                    if kind == "flock":
+                        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+                    else:
+                        fcntl.lockf(f.fileno(), fcntl.LOCK_UN)
         out = self.append(d, {"kind": "say", "text": "allowed", "by": "owner"})
         self.assertTrue(out.startswith("SHA "), out)
 
