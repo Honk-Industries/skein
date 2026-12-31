@@ -69,6 +69,7 @@
        01 PR-BILLING PIC X(32).
        01 PR-BILLINGLEN PIC S9(9) COMP-5.
        01 PR-STREAM PIC S9(4) COMP-5.
+       01 PR-DRY-RUN PIC S9(4) COMP-5.
        01 PR-EFFORT PIC X(256).
        01 PR-EFFORTLEN PIC S9(9) COMP-5.
        01 PR-EFFORT-PRESENT PIC S9(4) COMP-5.
@@ -171,6 +172,9 @@
        01 L-OUTMAX PIC S9(9) COMP-5.
        01 L-OUTLEN PIC S9(9) COMP-5.
        01 L-ERR PIC X(512).
+       01 L-REQBODY PIC X(4194304).
+       01 L-REQBODYMAX PIC S9(9) COMP-5.
+       01 L-REQBODYLEN PIC S9(9) COMP-5.
        PROCEDURE DIVISION.
            MOVE 0 TO PR-CALL-MODE
            ACCEPT PR-ARG FROM COMMAND-LINE
@@ -180,11 +184,13 @@
            GOBACK.
 
            ENTRY "PROVIDER-CALL" USING L-PROFILE L-PROFILELEN
-                 L-OUT L-OUTMAX L-OUTLEN L-ERR.
+                 L-OUT L-OUTMAX L-OUTLEN L-ERR
+                 L-REQBODY L-REQBODYMAX L-REQBODYLEN.
            MOVE 1 TO PR-CALL-MODE
            PERFORM PR-INIT
            MOVE SPACES TO L-ERR
            MOVE 0 TO L-OUTLEN
+           MOVE 0 TO L-REQBODYLEN
            IF L-PROFILELEN < 0 OR L-PROFILELEN > PR-INMAX
               MOVE "provider profile too large" TO PR-ERR
               MOVE 1 TO PR-FAIL
@@ -208,6 +214,26 @@
            PERFORM PR-BUILD-REQUEST
            IF PR-FAIL = 1
               PERFORM PR-EMIT-ERROR
+              EXIT PARAGRAPH
+           END-IF
+           IF PR-CALL-MODE = 1
+              IF PR-BODYLEN > L-REQBODYMAX
+                 MOVE "request body too large" TO PR-ERR
+                 MOVE 1 TO PR-FAIL
+                 PERFORM PR-EMIT-ERROR
+                 EXIT PARAGRAPH
+              END-IF
+              IF PR-BODYLEN > 0
+                 MOVE PR-BODY(1:PR-BODYLEN)
+                   TO L-REQBODY(1:PR-BODYLEN)
+              END-IF
+              MOVE PR-BODYLEN TO L-REQBODYLEN
+           END-IF
+           IF PR-DRY-RUN = 1
+              IF PR-CALL-MODE = 1
+                 MOVE 0 TO L-OUTLEN
+                 MOVE SPACES TO L-ERR
+              END-IF
               EXIT PARAGRAPH
            END-IF
            PERFORM PR-SEND-REQUEST
@@ -234,7 +260,8 @@
            MOVE SPACES TO PR-TMP PR-LENBUF PR-JERR PR-COST-RAW
            MOVE SPACES TO PR-FMT-X PR-FMT-X2 PR-NUM-STR
            MOVE 0 TO PR-FAIL PR-USE-TLS PR-PORT PR-TIMEOUT
-           MOVE 0 TO PR-STREAM PR-EFFORT-PRESENT PR-MAX-TOKENS-PRESENT
+           MOVE 0 TO PR-STREAM PR-DRY-RUN
+           MOVE 0 TO PR-EFFORT-PRESENT PR-MAX-TOKENS-PRESENT
            MOVE 0 TO PR-APIKEYLEN PR-ONLY-FROMLEN PR-ONLY-ASLEN
            MOVE 0 TO PR-TEXTLEN PR-TOOLCALLS-LEN
            MOVE 0 TO PR-PROMPT-PRESENT PR-COMPLETION-PRESENT
@@ -329,6 +356,11 @@
                  MOVE PR-CHILD TO PR-TOOLS-NODE
                  MOVE 1 TO PR-TOOLS-PRESENT
               END-IF
+           END-IF
+           MOVE "dry_run" TO PR-KEY MOVE 7 TO PR-KEYLEN
+           PERFORM PR-GET-BOOL-KEY
+           IF PR-CHILD > 0 AND PR-OK = 1 AND PR-VAL = 1
+              MOVE 1 TO PR-DRY-RUN
            END-IF
            MOVE "route" TO PR-KEY MOVE 5 TO PR-KEYLEN
            PERFORM PR-LOOKUP-KEY
@@ -539,24 +571,30 @@
            MOVE 0 TO PR-REQLEN
            MOVE 0 TO PR-BODYLEN
            MOVE SPACES TO PR-TMP
-           STRING '{"model":"' DELIMITED BY SIZE INTO PR-TMP
+           STRING '{' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
-           MOVE 0 TO PR-APPEND-LEN
-           PERFORM VARYING PR-J FROM 4096 BY -1 UNTIL PR-J < 1
-              IF PR-TMP(PR-J:1) NOT = SPACE
-                 MOVE PR-J TO PR-APPEND-LEN
-                 EXIT PERFORM
-              END-IF
-           END-PERFORM
-           MOVE PR-TMP(1:PR-APPEND-LEN) TO PR-BODY(1:PR-APPEND-LEN)
-           MOVE PR-APPEND-LEN TO PR-BODYLEN
-           MOVE PR-MODEL(1:PR-MODELLEN) TO PR-ESC-IN(1:PR-MODELLEN)
-           MOVE PR-MODELLEN TO PR-ESC-INLEN
-           PERFORM PR-ESC-APPEND-BODY
-           STRING '","messages":[' DELIMITED BY SIZE
-             INTO PR-BODY(PR-BODYLEN + 1:14)
+           PERFORM PR-APPEND-BODY-TMP
+           IF PR-MAX-TOKENS-PRESENT = 1
+              MOVE SPACES TO PR-TMP
+              MOVE PR-MAX-TOKENS TO PR-FMT-VAL
+              PERFORM PR-FMT
+              MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
+              MOVE 0 TO PR-N
+              PERFORM VARYING PR-J FROM 1 BY 1 UNTIL PR-J > 18
+                 IF PR-FMT-X2(PR-J:1) = SPACE
+                    EXIT PERFORM
+                 END-IF
+                 ADD 1 TO PR-N
+              END-PERFORM
+              STRING '"max_tokens":' PR-FMT-X2(1:PR-N) ','
+                DELIMITED BY SIZE INTO PR-TMP
+              END-STRING
+              PERFORM PR-APPEND-BODY-TMP
+           END-IF
+           MOVE SPACES TO PR-TMP
+           STRING '"messages":[' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
-           ADD 14 TO PR-BODYLEN
+           PERFORM PR-APPEND-BODY-TMP
            CALL "JSON-ARRAY-COUNT" USING PR-MESSAGES-NODE PR-MSG-COUNT
            PERFORM VARYING PR-MSG-IDX FROM 1 BY 1
               UNTIL PR-MSG-IDX > PR-MSG-COUNT
@@ -574,49 +612,27 @@
                 TO PR-BODY(PR-BODYLEN + 1:PR-RAWLEN)
               ADD PR-RAWLEN TO PR-BODYLEN
            END-PERFORM
-           STRING ']' DELIMITED BY SIZE
+           MOVE SPACES TO PR-TMP
+           STRING ']' DELIMITED BY SIZE INTO PR-TMP
+           END-STRING
+           PERFORM PR-APPEND-BODY-TMP
+           MOVE SPACES TO PR-TMP
+           STRING ',"model":"' DELIMITED BY SIZE INTO PR-TMP
+           END-STRING
+           PERFORM PR-APPEND-BODY-TMP
+           MOVE PR-MODEL(1:PR-MODELLEN) TO PR-ESC-IN(1:PR-MODELLEN)
+           MOVE PR-MODELLEN TO PR-ESC-INLEN
+           PERFORM PR-ESC-APPEND-BODY
+           STRING '"' DELIMITED BY SIZE
              INTO PR-BODY(PR-BODYLEN + 1:1)
            END-STRING
            ADD 1 TO PR-BODYLEN
-           IF PR-STREAM = 1
-              STRING ',"stream":true,"stream_options":'
-                DELIMITED BY SIZE
-                INTO PR-BODY(PR-BODYLEN + 1:32)
-              END-STRING
-              ADD 32 TO PR-BODYLEN
-              STRING '{"include_usage":true}'
-                DELIMITED BY SIZE
-                INTO PR-BODY(PR-BODYLEN + 1:22)
-              END-STRING
-              ADD 22 TO PR-BODYLEN
-           ELSE
-              STRING ',"stream":false' DELIMITED BY SIZE
-                INTO PR-BODY(PR-BODYLEN + 1:15)
-              END-STRING
-              ADD 15 TO PR-BODYLEN
-           END-IF
-           IF PR-MAX-TOKENS-PRESENT = 1
+           IF PR-EFFORT-PRESENT = 1
               MOVE SPACES TO PR-TMP
-              MOVE PR-MAX-TOKENS TO PR-FMT-VAL
-              PERFORM PR-FMT
-              MOVE FUNCTION TRIM(PR-FMT-X) TO PR-FMT-X2
-              MOVE 0 TO PR-N
-              PERFORM VARYING PR-J FROM 1 BY 1 UNTIL PR-J > 18
-                 IF PR-FMT-X2(PR-J:1) = SPACE
-                    EXIT PERFORM
-                 END-IF
-                 ADD 1 TO PR-N
-              END-PERFORM
-              STRING ',"max_tokens":' PR-FMT-X2(1:PR-N)
-                DELIMITED BY SIZE INTO PR-TMP
+              STRING ',"reasoning_effort":"' DELIMITED BY SIZE
+                INTO PR-TMP
               END-STRING
               PERFORM PR-APPEND-BODY-TMP
-           END-IF
-           IF PR-EFFORT-PRESENT = 1
-              STRING ',"reasoning_effort":"' DELIMITED BY SIZE
-                INTO PR-BODY(PR-BODYLEN + 1:21)
-              END-STRING
-              ADD 21 TO PR-BODYLEN
               MOVE PR-EFFORT(1:PR-EFFORTLEN)
                 TO PR-ESC-IN(1:PR-EFFORTLEN)
               MOVE PR-EFFORTLEN TO PR-ESC-INLEN
@@ -626,21 +642,39 @@
               END-STRING
               ADD 1 TO PR-BODYLEN
            END-IF
-           IF PR-TOOLS-PRESENT = 1
-              STRING ',"tools":' DELIMITED BY SIZE
-                INTO PR-BODY(PR-BODYLEN + 1:9)
+           IF PR-STREAM = 1
+              MOVE SPACES TO PR-TMP
+              STRING ',"stream":true,"stream_options":'
+                DELIMITED BY SIZE INTO PR-TMP
               END-STRING
-              ADD 9 TO PR-BODYLEN
+              PERFORM PR-APPEND-BODY-TMP
+              MOVE SPACES TO PR-TMP
+              STRING '{"include_usage":true}'
+                DELIMITED BY SIZE INTO PR-TMP
+              END-STRING
+              PERFORM PR-APPEND-BODY-TMP
+           ELSE
+              MOVE SPACES TO PR-TMP
+              STRING ',"stream":false' DELIMITED BY SIZE
+                INTO PR-TMP
+              END-STRING
+              PERFORM PR-APPEND-BODY-TMP
+           END-IF
+           IF PR-TOOLS-PRESENT = 1
+              MOVE SPACES TO PR-TMP
+              STRING ',"tools":' DELIMITED BY SIZE INTO PR-TMP
+              END-STRING
+              PERFORM PR-APPEND-BODY-TMP
               CALL "JSON-RAW" USING PR-TOOLS-NODE PR-RAW PR-RAWMAX
                 PR-RAWLEN PR-JERR
               MOVE PR-RAW(1:PR-RAWLEN)
                 TO PR-BODY(PR-BODYLEN + 1:PR-RAWLEN)
               ADD PR-RAWLEN TO PR-BODYLEN
            END-IF
-           STRING '}' DELIMITED BY SIZE
-             INTO PR-BODY(PR-BODYLEN + 1:1)
+           MOVE SPACES TO PR-TMP
+           STRING '}' DELIMITED BY SIZE INTO PR-TMP
            END-STRING
-           ADD 1 TO PR-BODYLEN
+           PERFORM PR-APPEND-BODY-TMP
       * Request line.
            MOVE SPACES TO PR-TMP
            STRING "POST " PR-PATH(1:PR-PATHLEN) " HTTP/1.1"
@@ -1521,6 +1555,9 @@
            EXIT.
 
        PR-EMIT-ERROR.
+           IF PR-CALL-MODE = 1
+              MOVE 0 TO L-REQBODYLEN
+           END-IF
            MOVE SPACES TO PR-REPLY
            MOVE 0 TO PR-REPLYLEN
            MOVE SPACES TO PR-TMP
@@ -1602,6 +1639,27 @@
               MOVE PR-RESP-MODEL(1:PR-RESP-MODELLEN)
                 TO PR-ESC-IN(1:PR-RESP-MODELLEN)
               MOVE PR-RESP-MODELLEN TO PR-ESC-INLEN
+              CALL "JSON-ESCAPE" USING PR-ESC-IN PR-ESC-INLEN PR-ESC
+                PR-ESCMAX PR-ESCLEN PR-JERR
+              STRING '"' PR-ESC(1:PR-ESCLEN) '"' DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:PR-ESCLEN + 2)
+              END-STRING
+              ADD PR-ESCLEN TO PR-REPLYLEN
+              ADD 2 TO PR-REPLYLEN
+           ELSE
+              STRING '""' DELIMITED BY SIZE
+                INTO PR-REPLY(PR-REPLYLEN + 1:2)
+              END-STRING
+              ADD 2 TO PR-REPLYLEN
+           END-IF
+           STRING ',"response_provider":' DELIMITED BY SIZE
+             INTO PR-REPLY(PR-REPLYLEN + 1:21)
+           END-STRING
+           ADD 21 TO PR-REPLYLEN
+           IF PR-RESP-PROVIDERLEN > 0
+              MOVE PR-RESP-PROVIDER(1:PR-RESP-PROVIDERLEN)
+                TO PR-ESC-IN(1:PR-RESP-PROVIDERLEN)
+              MOVE PR-RESP-PROVIDERLEN TO PR-ESC-INLEN
               CALL "JSON-ESCAPE" USING PR-ESC-IN PR-ESC-INLEN PR-ESC
                 PR-ESCMAX PR-ESCLEN PR-JERR
               STRING '"' PR-ESC(1:PR-ESCLEN) '"' DELIMITED BY SIZE
@@ -1764,6 +1822,7 @@
            IF PR-CALL-MODE = 1
               IF L-OUTMAX < PR-REPLYLEN
                  MOVE "string_too_long" TO L-ERR
+                 MOVE 0 TO L-REQBODYLEN
               ELSE
                  IF PR-REPLYLEN > 0
                     MOVE PR-REPLY(1:PR-REPLYLEN)

@@ -554,6 +554,38 @@ fn main() {
             });
             println!("{}", out);
         }
+        Some("chat-request") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let profile: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let route_value = profile.get("route").unwrap();
+            let field = |name: &str| {
+                route_value
+                    .get(name)
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null)
+            };
+            let route: skein::config::RouteConfig = serde_json::from_value(json!({
+                "base_url": field("base_url"),
+                "model": field("model"),
+                "billing": field("billing"),
+                "stream": field("stream").as_bool().unwrap_or(false),
+                "max_tokens": field("max_tokens"),
+                "reasoning_effort": field("effort"),
+            }))
+            .unwrap();
+            let tools = profile
+                .get("tools")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let params = skein::provider::Api::Chat.params(&route, &tools);
+            let messages = profile
+                .get("messages")
+                .cloned()
+                .unwrap_or(serde_json::Value::Array(vec![]));
+            let body = skein::provider::request_body(&params, "messages", messages).unwrap();
+            std::io::stdout().write_all(&body).unwrap();
+        }
         Some("config-parse") => {
             let raw = std::fs::read_to_string(&args[2]).unwrap();
             match SkeinConfig::parse_strict_json(&raw) {

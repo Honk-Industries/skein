@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Protocol tests for the COBOL streaming provider client.
 
-Uses loopback HTTP mocks only. Covers HTTP/1.1 request construction, plain
-JSON and SSE responses, Content-Length and chunked transfer decoding, usage
-and cost extraction, redirect refusal, provider/model validation, busy
-responses, timeout handling, proxy-env refusal and Authorization headers.
+Uses loopback HTTP mocks only. Covers HTTP/1.1 request construction, exact
+sorted-key request bodies and Rust differential parity, dry-run request body
+exposure, response provider reporting, plain JSON and SSE responses,
+Content-Length and chunked transfer decoding, usage and cost extraction,
+redirect refusal, provider/model validation, busy responses, timeout handling,
+proxy-env refusal and Authorization headers.
 """
 
+import hashlib
 import json
 import os
 import socket
@@ -21,19 +24,49 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 PROVIDER = BUILD / "provider"
+PROBE = BUILD / "provider_call_probe"
+DIFF_DIR = ROOT / "diff"
+DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
+
+
+def canonical_json(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True)
+
+
+def expected_body(profile):
+    route = profile["route"]
+    stream = bool(route.get("stream", False))
+    body = {
+        "messages": profile["messages"],
+        "model": route["model"],
+        "stream": stream,
+    }
+    if route.get("max_tokens") is not None:
+        body["max_tokens"] = route["max_tokens"]
+    if route.get("effort") is not None:
+        body["reasoning_effort"] = route["effort"]
+    if stream:
+        body["stream_options"] = {"include_usage": True}
+    if "tools" in profile:
+        body["tools"] = profile["tools"]
+    return canonical_json(body).encode()
 
 
 def build():
     BUILD.mkdir(exist_ok=True)
+    common = [
+        "cobc",
+        "-x",
+        "-fixed",
+        "-Wcolumn-overflow",
+        "-A",
+        "-Wno-deprecated-declarations",
+        "-Q",
+        "-framework Security -framework CoreFoundation",
+    ]
     subprocess.run(
-        [
-            "cobc",
-            "-x",
-            "-fixed",
-            "-A",
-            "-Wno-deprecated-declarations",
-            "-Q",
-            "-framework Security -framework CoreFoundation",
+        common
+        + [
             "-o",
             str(PROVIDER),
             str(ROOT / "src/provider.cob"),
@@ -41,6 +74,28 @@ def build():
             str(ROOT / "src/netshim.c"),
             str(ROOT / "src/osshim.c"),
         ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        common
+        + [
+            "-o",
+            str(PROBE),
+            str(ROOT / "tests/provider_call_probe.cob"),
+            str(ROOT / "src/provider.cob"),
+            str(ROOT / "src/json.cob"),
+            str(ROOT / "src/netshim.c"),
+            str(ROOT / "src/osshim.c"),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        ["cargo", "build", "--offline"],
+        cwd=DIFF_DIR,
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -227,6 +282,7 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(r["status"], "completed")
         self.assertEqual(r["http_status"], 200)
         self.assertEqual(r["response_model"], "mock")
+        self.assertEqual(r["response_provider"], "Mock")
         self.assertEqual(r["text"], "hello from mock")
         self.assertEqual(r["prompt_tokens"], 5)
         self.assertEqual(r["completion_tokens"], 7)
@@ -288,6 +344,7 @@ class ProviderTests(unittest.TestCase):
     def test_tool_calls_and_authorization_and_proxy_env(self):
         r = self.run_provider("tool", api_key="sk-test")
         self.assertEqual(r["status"], "completed")
+        self.assertEqual(r["response_provider"], "")
         self.assertEqual(r["tool_calls"][0]["function"]["name"], "exec")
         _, headers, _ = Handler.seen[0]
         self.assertEqual(headers.get("Authorization"), "Bearer sk-test")
@@ -296,6 +353,203 @@ class ProviderTests(unittest.TestCase):
             env={"HTTP_PROXY": "http://127.0.0.1:9", "HTTPS_PROXY": "http://127.0.0.1:9"},
         )
         self.assertEqual(r["status"], "completed")
+
+    def run_probe(self, profile):
+        path = BUILD / "probe_profile.json"
+        path.write_text(canonical_json(profile))
+        out = subprocess.run(
+            [str(PROBE), str(path)],
+            capture_output=True,
+            check=True,
+            timeout=10,
+        ).stdout
+        data = {}
+        for line in out.split(b"\n"):
+            if line.endswith(b"\r"):
+                line = line[:-1]
+            if not line:
+                continue
+            key, sep, value = line.partition(b" ")
+            if not sep:
+                self.fail(f"unexpected probe line: {line!r}")
+            data[key.decode()] = value
+        return data
+
+    def test_exact_request_body_bytes_and_rust_parity(self):
+        simple_messages = [{"content": "hi", "role": "user"}]
+        rich_messages = [
+            {"content": "hello", "role": "user"},
+            {
+                "role": "assistant",
+                "tool_calls": [
+                    {
+                        "function": {
+                            "arguments": '{"command":"true"}',
+                            "name": "exec",
+                        },
+                        "id": "c1",
+                        "type": "function",
+                    }
+                ],
+            },
+            {
+                "content": "ok",
+                "name": "exec",
+                "role": "tool",
+                "tool_call_id": "c1",
+            },
+        ]
+        tools = [
+            {
+                "function": {
+                    "description": "Run a command",
+                    "name": "exec",
+                    "parameters": {
+                        "properties": {"command": {"type": "string"}},
+                        "required": ["command"],
+                        "type": "object",
+                    },
+                },
+                "type": "function",
+            }
+        ]
+        profiles = [
+            {
+                "route": {
+                    "base_url": f"http://127.0.0.1:{self.port}/v1",
+                    "model": "mock",
+                    "billing": "local",
+                    "stream": False,
+                },
+                "messages": simple_messages,
+                "timeout_ms": 3000,
+            },
+            {
+                "route": {
+                    "base_url": f"http://127.0.0.1:{self.port}/v1",
+                    "model": "mock",
+                    "billing": "local",
+                    "stream": True,
+                    "max_tokens": 321,
+                    "effort": "high",
+                },
+                "messages": rich_messages,
+                "tools": tools,
+                "timeout_ms": 3000,
+            },
+        ]
+        for profile in profiles:
+            with self.subTest(stream=profile["route"]["stream"]):
+                Handler.mode = "sse_len" if profile["route"]["stream"] else "json"
+                Handler.seen = []
+                Handler.model = "mock"
+                Handler.provider = "Mock"
+                Handler.text = "hello from mock"
+                Handler.cost = "0.000001"
+                path = BUILD / "profile.json"
+                path.write_text(canonical_json(profile))
+                out = subprocess.run(
+                    [str(PROVIDER), str(path)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                    timeout=10,
+                ).stdout
+                self.assertEqual(json.loads(out)["status"], "completed")
+                sent = Handler.seen[0][2]
+                expected = expected_body(profile)
+                self.assertEqual(sent, expected)
+                rust = subprocess.run(
+                    [str(DIFF), "chat-request", str(path)],
+                    capture_output=True,
+                    check=True,
+                    timeout=10,
+                ).stdout
+                self.assertEqual(rust, expected)
+
+    def test_probe_dry_run_returns_body_without_http(self):
+        Handler.mode = "json"
+        Handler.seen = []
+        profile = {
+            "route": {
+                "base_url": f"http://127.0.0.1:{self.port}/v1",
+                "model": "mock",
+                "billing": "local",
+                "stream": False,
+            },
+            "messages": [{"content": "hi", "role": "user"}],
+            "dry_run": True,
+            "timeout_ms": 3000,
+        }
+        data = self.run_probe(profile)
+        reqbody = data["REQBODY"]
+        self.assertEqual(int(data["REQLEN"]), len(reqbody))
+        self.assertEqual(reqbody, expected_body(profile))
+        self.assertEqual(int(data["OUTLEN"]), 0)
+        self.assertEqual(data["OUT"], b"")
+        self.assertEqual(int(data["ERRLEN"]), 0)
+        self.assertEqual(data["ERR"], b"")
+        self.assertEqual(Handler.seen, [])
+
+    def test_probe_request_body_and_response_provider(self):
+        Handler.mode = "json"
+        Handler.seen = []
+        Handler.model = "mock"
+        Handler.provider = "Mock"
+        Handler.text = "hello from mock"
+        Handler.cost = "0.000001"
+        profile = {
+            "route": {
+                "base_url": f"http://127.0.0.1:{self.port}/v1",
+                "model": "mock",
+                "billing": "local",
+                "stream": False,
+            },
+            "messages": [{"content": "hi", "role": "user"}],
+            "timeout_ms": 3000,
+        }
+        data = self.run_probe(profile)
+        self.assertEqual(len(Handler.seen), 1)
+        mock_body = Handler.seen[0][2]
+        reqbody = data["REQBODY"]
+        expected = expected_body(profile)
+        self.assertEqual(int(data["REQLEN"]), len(reqbody))
+        self.assertEqual(reqbody, mock_body)
+        self.assertEqual(reqbody, expected)
+        self.assertEqual(
+            hashlib.sha256(reqbody).hexdigest(),
+            hashlib.sha256(mock_body).hexdigest(),
+        )
+        self.assertEqual(
+            hashlib.sha256(reqbody).hexdigest(),
+            hashlib.sha256(expected).hexdigest(),
+        )
+        self.assertGreater(int(data["OUTLEN"]), 0)
+        reply = json.loads(data["OUT"])
+        self.assertEqual(reply["status"], "completed")
+        self.assertEqual(reply["response_provider"], "Mock")
+        self.assertEqual(data["ERR"], b"")
+
+    def test_probe_failure_clears_request_body_length(self):
+        Handler.mode = "redirect"
+        Handler.seen = []
+        profile = {
+            "route": {
+                "base_url": f"http://127.0.0.1:{self.port}/v1",
+                "model": "mock",
+                "billing": "local",
+                "stream": False,
+            },
+            "messages": [{"content": "hi", "role": "user"}],
+            "timeout_ms": 3000,
+        }
+        data = self.run_probe(profile)
+        self.assertEqual(len(Handler.seen), 1)
+        self.assertEqual(int(data["REQLEN"]), 0)
+        self.assertEqual(data["REQBODY"], b"")
+        reply = json.loads(data["OUT"])
+        self.assertEqual(reply["status"], "no_reply")
+        self.assertIn("redirect refused", reply["error"])
 
     def test_trailing_slash_path(self):
         Handler.mode = "json"
