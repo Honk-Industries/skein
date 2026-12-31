@@ -1,0 +1,46 @@
+# Run the mandatory verification for every push and pull request.
+# scripts/check.sh defines the checks. This file only prepares a clean computer for it.
+name: ci
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a branch replaces the unfinished run for that branch. Each push to main has its own
+# group, so its run always finishes.
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The image has every other tool that check.sh requires.
+      - run: brew install tmux
+      # check.sh runs Cargo with --offline, so download the locked dependencies first.
+      - run: cargo fetch --locked
+      - run: sh scripts/check.sh
+
+  # Linux supports conversation only, and the complete suite has not been run there.
+  # Start this job by hand until its result is known.
+  linux:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fetch --locked
+      - run: cargo build --offline --locked --examples
+      - run: cargo test --offline --locked --workspace --no-fail-fast
