@@ -5537,6 +5537,152 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             self.assertIn(expected_outputs[name], content["output"])
             self.assert_bodies_match(thread_dir, [task])
 
+    def test_self_hosting_develops_experiment_config_module(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["builder", "reviewer"],
+                "view": self.view([work, ROOT], [work]),
+            },
+        )
+        self.write_role(
+            config,
+            "builder",
+            {"routes": ["mock"], "view": self.view([work, ROOT], [work])},
+        )
+        self.write_role(
+            config,
+            "reviewer",
+            {"routes": ["mock"], "view": self.view([work, ROOT], [])},
+        )
+        builder_task = (
+            "Copy the experiment config module and probe, change the invalid "
+            "JSON message to local JSON, compile and run the probe"
+        )
+        reviewer_task = (
+            "Verify the self-hosted config change and report the source line"
+        )
+        build_cmd = (
+            f"cp {ROOT}/src/config.cob {ROOT}/src/json.cob "
+            f"{ROOT}/src/osshim.c {ROOT}/tests/config_probe.cob . && "
+            "perl -pi -e 's/invalid config schema: invalid JSON/"
+            "invalid config schema: local JSON/' config.cob && "
+            "cobc -x -fixed -Wcolumn-overflow -o config_probe "
+            "config_probe.cob config.cob json.cob osshim.c && "
+            "printf '{bad' > bad.json && CONFIG_FILE=bad.json "
+            "./config_probe"
+        )
+        review_cmd = (
+            "grep -q 'local JSON' config.cob && "
+            "grep -q 'local JSON' <(CONFIG_FILE=bad.json "
+            "./config_probe 2>&1) && printf 'reviewed-local-config'"
+        )
+        builder_ready = threading.Event()
+        self.addCleanup(builder_ready.set)
+        Handler.reset(
+            {
+                builder_task: [
+                    tool_response(
+                        [exec_call("call_selfcfg_1", build_cmd)],
+                        cost="0.000001",
+                    ),
+                    final(
+                        "builder: config module changed and probe reported "
+                        "local JSON",
+                        cost="0.000002",
+                    ),
+                ],
+                reviewer_task: [
+                    tool_response(
+                        [exec_call("call_selfcfg_2", review_cmd)],
+                        cost="0.000003",
+                        wait=builder_ready,
+                    ),
+                    final(
+                        "reviewer: verified self-hosted config message",
+                        cost="0.000004",
+                    ),
+                ],
+            }
+        )
+        route = self.route()
+        builder_result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "builder",
+                    builder_task,
+                    route,
+                    role="builder",
+                    lead_role="lead",
+                    config_dir=config,
+                    changes=True,
+                    by_user=False,
+                )
+            ],
+            maxc=1,
+        )
+        self.assertTrue(builder_result["ran"], builder_result)
+        self.assertIsNone(builder_result["error"], builder_result)
+        builder_ready.set()
+        reviewer_result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "reviewer",
+                    reviewer_task,
+                    route,
+                    role="reviewer",
+                    lead_role="lead",
+                    config_dir=config,
+                    changes=False,
+                    by_user=False,
+                )
+            ],
+            maxc=1,
+        )
+        self.assertTrue(reviewer_result["ran"], reviewer_result)
+        self.assertIsNone(reviewer_result["error"], reviewer_result)
+        expected_outputs = {
+            "builder": "local JSON",
+            "reviewer": "reviewed-local-config",
+        }
+        for name, task in (
+            ("builder", builder_task),
+            ("reviewer", reviewer_task),
+        ):
+            thread_dir = lead / "helpers" / name
+            r = self.rust_read(thread_dir)
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["tail"], {"kind": "clean"})
+            self.assertEqual(
+                r["ending"],
+                {"state": "finished", "why": None, "by_user": False},
+            )
+            receipts = [
+                record["outcome"]
+                for record in r["records"]
+                if record["kind"] == "receipt"
+                and record["outcome"]["outcome"] == "tool"
+            ]
+            self.assertEqual(len(receipts), 1, r["records"])
+            receipt = receipts[0]
+            self.assertTrue(receipt["ran"], receipt)
+            self.assertIsNone(receipt["error"], receipt)
+            content = json.loads(receipt["content"])
+            self.assertEqual(content["exit_code"], 0, content)
+            self.assertIn(expected_outputs[name], content["output"])
+            self.assert_bodies_match(thread_dir, [task])
+        self.assertIn("local JSON", (work / "config.cob").read_text())
+
     def test_orchestrator_rejects_multiple_jobs_with_writable_subagent(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]

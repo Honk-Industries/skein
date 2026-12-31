@@ -436,6 +436,38 @@ State after recovery review fixes:
   partial nested validation; truncate/flock errors use numeric errno wording;
   corrupt detail wording matches tested SHA-256 mismatch not every corruption
   class; no fork/export/anchors/v1 migration.
+
+## Self-development of experiment module in mock environment
+
+Added `test_self_hosting_develops_experiment_config_module`: a COBOL lead
+delegates to a writable COBOL builder that copies the experiment's actual
+`src/config.cob`, `src/json.cob`, `src/osshim.c`, and `tests/config_probe.cob`
+into a scratch work directory, changes the invalid-JSON diagnostic to
+`invalid config schema: local JSON`, compiles `config_probe` with `cobc`, and
+runs it against invalid JSON; a read-only COBOL reviewer verifies the changed
+source and probe output in a separate batch. Both journals are Rust-readable,
+finished, and all request bodies match `request-check`. This demonstrates
+COBOL Skein orchestrating a real change and probe verification of its own
+experiment source in the deterministic mock environment.
+
+State after this milestone:
+
+- **215 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 82.585 s), including 52 acceptance tests.
+- Production source: 33,730 COBOL lines + 1,846 C lines = 35,576 lines
+  (C shims 5.2%).
+- Tests/harness: 1,632 COBOL probe lines + 83 C shim probe lines, 13,115
+  Python test lines, 991 benchmark lines, 1,274 Rust differential harness
+  lines; total 17,095 lines.
+- Worker benchmark (five repetitions, median): direct one-request 0.045 s /
+  174.7 MiB; direct two-request tool loop 0.080 s / 174.9 MiB; lead + one
+  worker 0.095 s / 174.9 MiB; lead + two read-only workers 0.107 s / 174.9
+  MiB. Mock cost `$0.000001` per request; real paid cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T12:25:16Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
+  recovery/self-development $4.691818 = **$7.303681**.
+- Note: running the benchmark concurrently with the full suite shares the
+  build directory and can race compilation; run benchmarks separately.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP
