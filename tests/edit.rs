@@ -1239,20 +1239,6 @@ fn cache_directory_outside_git_is_reported_but_not_tracked() {
 
 #[test]
 fn project_builds_with_the_directories_readable_by_the_role() {
-    let (url, _) = serve(vec![
-        runs("sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version"),
-        runs("echo $CARGO_HOME; ls $CARGO_HOME/registry; cat $CARGO_HOME/credentials.toml"),
-        says("built"),
-    ]);
-    let home = Home::new(&url);
-    for (file, text) in [("registry/marker", ""), ("credentials.toml", "TOKEN")] {
-        fs::create_dir_all(home.0.join(".cargo/registry")).unwrap();
-        fs::write(home.0.join(".cargo").join(file), text).unwrap();
-    }
-    let tools = home.0.join("tools/bin");
-    fs::create_dir_all(&tools).unwrap();
-    fs::write(tools.join("our-tool"), "#!/bin/sh\necho it was found\n").unwrap();
-    fs::set_permissions(tools.join("our-tool"), fs::Permissions::from_mode(0o755)).unwrap();
     let cargo_dir = std::env::var_os("PATH")
         .and_then(|path| {
             std::env::split_paths(&path)
@@ -1270,6 +1256,37 @@ fn project_builds_with_the_directories_readable_by_the_role() {
                 .map(|home| home.join(".rustup"))
                 .filter(|dir| dir.is_dir())
         });
+    let rust_toolchain =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml"))
+            .ok()
+            .and_then(|text| {
+                text.lines()
+                    .find_map(|line| line.strip_prefix("channel = "))
+                    .map(|value| value.trim().trim_matches('"').to_string())
+            });
+    let rustup_env = match (&rustup_home, &rust_toolchain) {
+        (Some(home), Some(toolchain)) => format!(
+            "export RUSTUP_HOME='{}' RUSTUP_TOOLCHAIN='{}'; ",
+            home.display(),
+            toolchain
+        ),
+        (Some(home), None) => format!("export RUSTUP_HOME='{}'; ", home.display()),
+        _ => String::new(),
+    };
+    let (url, _) = serve(vec![
+        runs(&format!("{rustup_env}sed -i '' 's/old/new/' src/main.rs; cargo test 2>&1 && cargo build -q && cp target/debug/one $TMPDIR/ && our-tool && make --version")),
+        runs("echo $CARGO_HOME; ls $CARGO_HOME/registry; cat $CARGO_HOME/credentials.toml"),
+        says("built"),
+    ]);
+    let home = Home::new(&url);
+    for (file, text) in [("registry/marker", ""), ("credentials.toml", "TOKEN")] {
+        fs::create_dir_all(home.0.join(".cargo/registry")).unwrap();
+        fs::write(home.0.join(".cargo").join(file), text).unwrap();
+    }
+    let tools = home.0.join("tools/bin");
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("our-tool"), "#!/bin/sh\necho it was found\n").unwrap();
+    fs::set_permissions(tools.join("our-tool"), fs::Permissions::from_mode(0o755)).unwrap();
     let mut read = vec![
         ".".to_string(),
         home.0
@@ -1301,25 +1318,11 @@ fn project_builds_with_the_directories_readable_by_the_role() {
         "fn main() {\n    println!(\"old\");\n}\n#[test]\nfn works() {}\n",
     );
     let path = format!("{}:{}:/usr/bin:/bin", tools.display(), cargo_dir.display());
-    let rust_toolchain =
-        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("rust-toolchain.toml"))
-            .ok()
-            .and_then(|text| {
-                text.lines()
-                    .find_map(|line| line.strip_prefix("channel = "))
-                    .map(|value| value.trim().trim_matches('"').to_string())
-            });
-    let mut command = home.command(&["ask", "-r", "edit", "-n", "x", "go"]);
-    command
+    let out = home
+        .command(&["ask", "-r", "edit", "-n", "x", "go"])
         .env("PATH", path)
-        .env("CARGO_HOME", home.0.join(".cargo"));
-    if let Some(rustup_home) = &rustup_home {
-        command.env("RUSTUP_HOME", rustup_home);
-    }
-    if let Some(toolchain) = &rust_toolchain {
-        command.env("RUSTUP_TOOLCHAIN", toolchain);
-    }
-    let out = command.output().unwrap();
+        .output()
+        .unwrap();
     assert!(out.status.success(), "{out:?}");
     let shown = home.skein(&["show", "-j", "x"]).1;
     assert!(
