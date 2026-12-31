@@ -1216,7 +1216,11 @@ fn set(
     }
     let before = match (old.clone(), from) {
         (Some(old), _) => old,
-        (None, Some(source)) => copied_source(config, source)?,
+        (None, Some(source)) => {
+            let text = copied_source(config, source)?;
+            validate_copied_role(config, name, &text, here)?;
+            text
+        }
         (None, None) => initial_settings(name),
     };
     let mut text = before.clone();

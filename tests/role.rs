@@ -776,6 +776,31 @@ fn malformed_role_json_is_not_overwritten_by_set() {
 }
 
 #[test]
+fn copying_a_role_without_changes_validates_the_source() {
+    let home = Home::new();
+    home.user_config(
+        "roles/duplicate.json",
+        "{\"model\":\"plain\",\"model\":\"deep\"}",
+    );
+    let out = home.skein(&["role", "-r", "duplicate", "copied-duplicate"]);
+    assert!(out.status.code() == Some(2), "{out:?}");
+    assert!(!home
+        .0
+        .join(".config/skein/roles/copied-duplicate.json")
+        .exists());
+    home.user_config(
+        "roles/unusable.json",
+        &json!({"model": "missing"}).to_string(),
+    );
+    let out = home.skein(&["role", "-r", "unusable", "copied-unusable"]);
+    assert!(out.status.code() == Some(2), "{out:?}");
+    assert!(!home
+        .0
+        .join(".config/skein/roles/copied-unusable.json")
+        .exists());
+}
+
+#[test]
 fn role_setting_that_adds_permissions_needs_confirmation_without_a_terminal() {
     let home = Home::new();
     let path = home.0.join(".config/skein/roles/look.json");
