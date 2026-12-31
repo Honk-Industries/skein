@@ -429,7 +429,7 @@ class PublishShellTests(unittest.TestCase):
             root = Path(tmp)
             repo, origin, _build_log, commit, sha = _make_publish_repo(root)
             tap_origin = root / "tap-origin.git"
-            _git(root, "init", "--bare", "-q", str(tap_origin))
+            _git(root, "init", "--bare", "-q", "-b", "main", str(tap_origin))
             tap_seed = root / "tap-seed"
             _git(root, "clone", "-q", str(tap_origin), str(tap_seed))
             (tap_seed / "README").write_text("tap\n")
@@ -546,7 +546,7 @@ class PublishShellTests(unittest.TestCase):
             root = Path(tmp)
             repo, origin, build_log, commit, sha = _make_publish_repo(root)
             tap_origin = root / "tap-origin.git"
-            _git(root, "init", "--bare", "-q", str(tap_origin))
+            _git(root, "init", "--bare", "-q", "-b", "main", str(tap_origin))
             calls = root / "gh.log"
             gh_script = (
                 f"#!{sys.executable}\n"
@@ -618,7 +618,7 @@ class PublishShellTests(unittest.TestCase):
             root = Path(tmp)
             repo, origin, _build_log, commit, _sha = _make_publish_repo(root)
             tap_origin = root / "tap-origin.git"
-            _git(root, "init", "--bare", "-q", str(tap_origin))
+            _git(root, "init", "--bare", "-q", "-b", "main", str(tap_origin))
             tap_seed = root / "tap-seed"
             _git(root, "clone", "-q", str(tap_origin), str(tap_seed))
             (tap_seed / "Formula").mkdir()
@@ -662,7 +662,7 @@ class PublishShellTests(unittest.TestCase):
                     root = Path(tmp)
                     repo, _origin, _build_log, _commit, _sha = _make_publish_repo(root)
                     tap_origin = root / "tap-origin.git"
-                    _git(root, "init", "--bare", "-q", str(tap_origin))
+                    _git(root, "init", "--bare", "-q", "-b", "main", str(tap_origin))
                     local_tap = root / "local-tap"
                     _git(root, "clone", "-q", str(tap_origin), str(local_tap))
                     _git(local_tap, "checkout", "-q", "-b", "main")
