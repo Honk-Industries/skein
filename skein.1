@@ -524,6 +524,22 @@ An incomplete record left by a crash is removed.
 .It Cm role
 List the roles with their purpose, the files they can read, and the routes that
 may receive that data.
+A role file may use the preset format:
+.Cm model , files
+.Pq none, read No or edit ,
+.Cm also_read , web , search , subagents , prompts ,
+.Cm limits
+with
+.Cm requests , commands , seconds , command_seconds , subagent_requests , searches
+and
+.Cm concurrency ,
+and a spending threshold.
+A preset starts from the built-in
+.Cm look
+settings and overrides individual keys.
+.Cm skein config
+shows older role files as a diff and writes the converted preset only after
+confirmation.
 With a name, show everything that a thread in this role can do in the current
 directory, and its prompt.
 .Fl e
@@ -1057,12 +1073,16 @@ and
 while preserving the draft.
 This choice is strictly session-scoped:
 quitting before starting a thread does not save it to disk.
-Inside an idle conversation, it compares the current and target role settings.
-Before forking, it opens a confirmation banner that discloses any permission or
-route change.
-The banner is bound to the current thread record count and the target role
-settings.
-Confirming carries any unsent draft into the fork without sending it.
+Inside a conversation, it toggles only read and edit for the thread's own
+directory.
+A thread with no file access opens the access page instead.
+During work it marks the choice for the next turn and never stops the work.
+An explicit
+.Ql skein set files=read
+or the same change on the access page stops the work before reducing access.
+Enter applies read to edit only when the thread is idle and the displayed state
+still matches; otherwise the draft is kept and the screen shows the new state.
+A queued message never carries an increase.
 .Ic Alt-M ,
 .Ic Alt-E
 and
@@ -1221,8 +1241,7 @@ In a thread, selecting another role first lists every permission increase, and
 then continues in a copy after confirmation.
 .Aq Right
 shows the role page.
-The settings are grouped under Lead & Models, Delegation, Capabilities, and
-Limits & Spending.
+The settings are grouped under Model, Access, Subagents, and Limits.
 Lead model manages both the default route and
 .Cm preferred_model ;
 see

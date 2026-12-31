@@ -985,7 +985,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
             assert!(setting["reset"].is_null(), "{setting}");
         }
         if setting["key"] == "default" {
-            assert_eq!(setting["group"], "Lead & Models");
+            assert_eq!(setting["group"], "Model");
             assert_eq!(setting["label"], "Lead model");
         }
         for (choice_index, choice) in setting["choices"].as_array().unwrap().iter().enumerate() {

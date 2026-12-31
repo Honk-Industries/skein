@@ -1671,7 +1671,7 @@ fn explore_builtin_and_easy_specialist_wiring() {
             limits.max_tool_calls,
             limits.max_wall_seconds
         ),
-        (10, 25, 180)
+        (10, 30, 600)
     );
     let view = cfg.view.unwrap();
     assert!(!view.read.is_empty() && view.write.is_empty());
@@ -1692,7 +1692,7 @@ fn explore_builtin_and_easy_specialist_wiring() {
             .clone()
     };
     let style_row = row(&page, "delegation");
-    assert_eq!(style_row["group"], "Delegation");
+    assert_eq!(style_row["group"], "Subagents");
     assert_eq!(style_row["label"], "Delegation style");
     assert_eq!(style_row["is"], "selective (default)");
     let style_values: Vec<&str> = style_row["choices"]
@@ -1907,7 +1907,7 @@ fn mcp_setting_row_lists_servers_and_requires_confirmation() {
     );
     let look = page();
     let row = mcp_row(&look).expect("mcp setting row");
-    assert_eq!(row["group"], "Capabilities");
+    assert_eq!(row["group"], "Access");
     assert_eq!(row["label"], "MCP servers");
     assert_eq!(row["many"], true);
     assert_eq!(row["is"], "none");
@@ -2232,7 +2232,7 @@ fn lead_model_unifies_default_and_preferred_model() {
 
     let mine = page("mine");
     let default = setting(&mine, "default");
-    assert_eq!(default["group"], "Lead & Models");
+    assert_eq!(default["group"], "Model");
     assert_eq!(default["label"], "Lead model");
     assert_eq!(default["is"], "plain");
     let choices = default["choices"].as_array().unwrap();
@@ -2644,4 +2644,57 @@ fn preview_from_another_role_lists_only_increases() {
         let out = home.skein(args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", err(&out));
     }
+}
+
+#[test]
+fn preset_role_format_and_config_conversion_diff() {
+    let home = Home::new();
+    home.user_config(
+        "roles/preset.json",
+        &json!({
+            "model": "plain",
+            "files": "read",
+            "also_read": ["/usr/share"],
+            "web": true,
+            "limits": {"requests": 7, "commands": 9, "seconds": 120, "command_seconds": 30},
+            "system_prompt": "Preset."
+        })
+        .to_string(),
+    );
+    let _ = home.skein(&["ask", "-r", "preset", "-n", "x", "q"]);
+    let role = home.terms("preset", "x");
+    assert_eq!(role.access.limits.max_requests, 7);
+    assert_eq!(role.access.limits.max_tool_calls, 9);
+    assert_eq!(role.access.limits.max_wall_seconds, 120);
+    assert_eq!(role.access.command_seconds, 30);
+    assert!(role.access.reads.iter().any(|p| p.ends_with("/work")));
+    assert!(role.access.reads.iter().any(|p| p == "/usr/share"));
+    assert!(role.access.writes.is_empty());
+    assert!(role.access.subagent_web);
+
+    // An old role file is shown as a diff and is not rewritten without a terminal.
+    home.user_config(
+        "roles/old.json",
+        &json!({
+            "routes": ["plain"],
+            "view": {"read": ["."], "write": ["."]},
+            "limits": {"max_requests": 5, "max_wall_seconds": 90},
+            "system_prompt": "Old."
+        })
+        .to_string(),
+    );
+    let before = fs::read_to_string(home.0.join(".config/skein/roles/old.json")).unwrap();
+    let out = home.skein(&["config"]);
+    let said = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        said.contains("--- ") && said.contains("\"routes\""),
+        "{said}"
+    );
+    assert!(said.contains("\"model\": \"plain\""), "{said}");
+    assert!(said.contains("\"requests\": 5"), "{said}");
+    let after = fs::read_to_string(home.0.join(".config/skein/roles/old.json")).unwrap();
+    assert_eq!(
+        before, after,
+        "non-interactive config must not rewrite role files"
+    );
 }

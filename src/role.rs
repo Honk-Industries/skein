@@ -29,6 +29,89 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+/// Limits in a role file, accepting both the older long names and the preset names.
+#[derive(Debug, Default, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RoleLimits {
+    #[serde(default)]
+    max_requests: Option<u32>,
+    #[serde(default)]
+    requests: Option<u32>,
+    #[serde(default)]
+    max_tool_calls: Option<u32>,
+    #[serde(default)]
+    commands: Option<u32>,
+    #[serde(default)]
+    max_wall_seconds: Option<u64>,
+    #[serde(default)]
+    seconds: Option<u64>,
+    #[serde(default)]
+    minutes: Option<u64>,
+    #[serde(default)]
+    command_seconds: Option<u64>,
+    #[serde(default)]
+    max_subagent_requests: Option<u32>,
+    #[serde(default)]
+    subagent_requests: Option<u32>,
+    #[serde(default)]
+    max_searches: Option<u32>,
+    #[serde(default)]
+    searches: Option<u32>,
+    #[serde(default)]
+    max_subagent_concurrency: Option<u32>,
+    #[serde(default)]
+    concurrency: Option<u32>,
+}
+
+impl RoleLimits {
+    fn to_run(&self) -> RunLimitsConfig {
+        let d = RunLimitsConfig::default();
+        RunLimitsConfig {
+            max_requests: self
+                .requests
+                .or(self.max_requests)
+                .unwrap_or(d.max_requests),
+            max_tool_calls: self
+                .commands
+                .or(self.max_tool_calls)
+                .unwrap_or(d.max_tool_calls),
+            max_wall_seconds: self
+                .seconds
+                .or_else(|| self.minutes.map(|m| m.saturating_mul(60)))
+                .or(self.max_wall_seconds)
+                .unwrap_or(d.max_wall_seconds),
+            max_subagent_requests: self
+                .subagent_requests
+                .or(self.max_subagent_requests)
+                .unwrap_or(d.max_subagent_requests),
+            max_searches: self
+                .searches
+                .or(self.max_searches)
+                .unwrap_or(d.max_searches),
+            max_subagent_concurrency: self
+                .concurrency
+                .or(self.max_subagent_concurrency)
+                .unwrap_or(d.max_subagent_concurrency),
+        }
+    }
+
+    fn from_run(l: &RunLimitsConfig) -> Self {
+        Self {
+            max_requests: Some(l.max_requests),
+            max_tool_calls: Some(l.max_tool_calls),
+            max_wall_seconds: Some(l.max_wall_seconds),
+            max_subagent_requests: Some(l.max_subagent_requests),
+            max_searches: Some(l.max_searches),
+            max_subagent_concurrency: Some(l.max_subagent_concurrency),
+            ..Self::default()
+        }
+    }
+
+    fn command_seconds(&self) -> Option<u64> {
+        self.command_seconds
+    }
+}
+
 /// A role file, as the user writes it. Every setting that is absent is inherited.
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -40,6 +123,18 @@ struct RoleFile {
     /// A description for the user. It is not sent to the model.
     #[serde(default)]
     about: Option<String>,
+    /// The model preset for a new thread.
+    #[serde(default)]
+    model: Option<String>,
+    /// Files: none, read or edit for the thread's directory.
+    #[serde(default)]
+    files: Option<String>,
+    /// Additional readable directories.
+    #[serde(default)]
+    also_read: Option<Vec<String>>,
+    /// Prompts a lead may choose for subagents.
+    #[serde(default)]
+    prompts: Option<Vec<String>>,
     /// The names of the routes this role can use. The first is the default unless `preferred_model`
     /// is set.
     #[serde(default)]
@@ -99,7 +194,7 @@ struct RoleFile {
     view: Option<Option<ViewConfig>>,
     /// The limits for one turn.
     #[serde(default)]
-    limits: Option<RunLimitsConfig>,
+    limits: Option<RoleLimits>,
     /// The spending threshold for metered routes.
     #[serde(default)]
     stop: Option<StopConfig>,
@@ -824,10 +919,28 @@ fn build(
         Some(file) => reworded(&e, |e| format!("role {name:?}: {}: {e}", short(file))),
         None => reworded(&e, |e| format!("role {name:?}: {e}")),
     };
-    let own: RoleFile = settings
+    let mut own: RoleFile = settings
         .as_deref()
         .map_or(Ok(RoleFile::default()), parse)
         .map_err(bad)?;
+    if let Some(files) = &own.files {
+        if !["none", "read", "edit", "change"].contains(&files.as_str()) {
+            return Err(bad(format!(
+                "files must be none, read or edit, not {files:?}"
+            )));
+        }
+    }
+    let modern = own.model.is_some()
+        || own.files.is_some()
+        || own.also_read.is_some()
+        || own.prompts.is_some();
+    if modern && own.like.is_none() {
+        own.like = Some(PLAIN.to_string());
+    }
+    if let Some(model) = own.model.clone() {
+        own.routes = Some(vec![model.clone()]);
+        own.preferred_model = Some(model);
+    }
     let (title, told) = words.map_or((None, None), |w| {
         let (title, told) = heading(&w);
         (title, Some(told).filter(|t| !t.is_empty()))
@@ -929,20 +1042,39 @@ fn build(
         }
     }
     if from != From::User {
-        let (own, most) = (
-            file.limits.take().unwrap_or_default(),
-            there.limits.unwrap_or_default(),
-        );
-        file.limits = Some(RunLimitsConfig {
-            max_requests: own.max_requests.min(most.max_requests),
-            max_tool_calls: own.max_tool_calls.min(most.max_tool_calls),
-            max_wall_seconds: own.max_wall_seconds.min(most.max_wall_seconds),
-            max_subagent_requests: own.max_subagent_requests.min(most.max_subagent_requests),
-            max_searches: own.max_searches.min(most.max_searches),
-            max_subagent_concurrency: own
+        let own_limits = file
+            .limits
+            .as_ref()
+            .map(RoleLimits::to_run)
+            .unwrap_or_default();
+        let most = there
+            .limits
+            .as_ref()
+            .map(RoleLimits::to_run)
+            .unwrap_or_default();
+        let clamped = RunLimitsConfig {
+            max_requests: own_limits.max_requests.min(most.max_requests),
+            max_tool_calls: own_limits.max_tool_calls.min(most.max_tool_calls),
+            max_wall_seconds: own_limits.max_wall_seconds.min(most.max_wall_seconds),
+            max_subagent_requests: own_limits
+                .max_subagent_requests
+                .min(most.max_subagent_requests),
+            max_searches: own_limits.max_searches.min(most.max_searches),
+            max_subagent_concurrency: own_limits
                 .max_subagent_concurrency
                 .min(most.max_subagent_concurrency),
-        });
+        };
+        file.limits = Some(RoleLimits::from_run(&clamped));
+    }
+    if modern && file.subagents.is_none() {
+        file.subagents = Some(
+            file.routes
+                .as_ref()
+                .and_then(|r| r.first())
+                .cloned()
+                .into_iter()
+                .collect(),
+        );
     }
     // A prompt written for a role with file access does not suit a conversation without it.
     let blind = name == TALK
@@ -980,8 +1112,59 @@ fn whole(
     files: Vec<PathBuf>,
     own_prompt: Option<String>,
 ) -> Role {
-    let delegate_roles = file.delegate_roles.unwrap_or_default();
+    let delegate_roles = file
+        .delegate_roles
+        .clone()
+        .or_else(|| file.prompts.clone())
+        .unwrap_or_default();
     let auto_delegate = file.auto_delegate.unwrap_or(!delegate_roles.is_empty());
+    let mut view = file.view.flatten();
+    let limits = file.limits.as_ref().map(RoleLimits::to_run);
+    let command_seconds = file
+        .limits
+        .as_ref()
+        .and_then(RoleLimits::command_seconds)
+        .or_else(|| view.as_ref().map(|v| v.timeout_seconds))
+        .unwrap_or(60);
+    if let Some(files) = &file.files {
+        if files == "none" {
+            view = None;
+        } else {
+            let mut v = view.unwrap_or(ViewConfig {
+                read: Vec::new(),
+                write: Vec::new(),
+                timeout_seconds: command_seconds,
+                max_output_bytes: 16_384,
+            });
+            if !v.read.iter().any(|p| p == ".") {
+                v.read.insert(0, ".".into());
+            }
+            if files == "edit" || files == "change" {
+                if !v.write.iter().any(|p| p == ".") {
+                    v.write.push(".".into());
+                }
+            } else {
+                v.write.retain(|p| p != ".");
+            }
+            if let Some(t) = file.limits.as_ref().and_then(RoleLimits::command_seconds) {
+                v.timeout_seconds = t;
+            }
+            if let Some(extra) = &file.also_read {
+                for path in extra {
+                    if !v.read.contains(path) {
+                        v.read.push(path.clone());
+                    }
+                }
+            }
+            view = Some(v);
+        }
+    } else if let (Some(v), Some(extra)) = (&mut view, &file.also_read) {
+        for path in extra {
+            if !v.read.contains(path) {
+                v.read.push(path.clone());
+            }
+        }
+    }
     Role {
         from,
         like,
@@ -1003,8 +1186,8 @@ fn whole(
         tool_guidance: file.tool_guidance.unwrap_or(true),
         system_prompt,
         own_prompt,
-        view: file.view.flatten(),
-        limits: file.limits,
+        view,
+        limits,
         stop: file.stop,
     }
 }
@@ -1241,15 +1424,21 @@ impl Role {
     /// The view, with `"."` resolved to the current directory.
     fn view(&self, here: &Path) -> Result<Option<ViewConfig>, String> {
         let mut view = self.view.clone();
+        let home = std::env::var("HOME").ok();
         for path in view
             .iter_mut()
             .flat_map(|config| config.read.iter_mut().chain(&mut config.write))
-            .filter(|path| *path == ".")
         {
-            *path = here
-                .to_str()
-                .ok_or("the path of this directory is not valid UTF-8")?
-                .to_string();
+            if *path == "." {
+                *path = here
+                    .to_str()
+                    .ok_or("the path of this directory is not valid UTF-8")?
+                    .to_string();
+            } else if let Some(rest) = path.strip_prefix("~/") {
+                if let Some(home) = &home {
+                    *path = format!("{home}/{rest}");
+                }
+            }
         }
         Ok(view)
     }

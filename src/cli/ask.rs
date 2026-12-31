@@ -1768,6 +1768,34 @@ pub fn run_subagent() -> Result<i32, Fail> {
         ..Order::default()
     };
     let mut turn_plan = plan(&order)?;
+    // Specialist roles are prompts: access and limits come from the recorded lead thread.
+    if job.role != lead_role {
+        let access = &sender.access;
+        turn_plan.settled.terms.access.reads = if job.web || job.search {
+            Vec::new()
+        } else {
+            access.reads.clone()
+        };
+        turn_plan.settled.terms.access.writes = if job.web || job.search || !job.changes {
+            Vec::new()
+        } else {
+            access.writes.clone()
+        };
+        turn_plan.settled.terms.access.limits = access.limits.clone();
+        turn_plan.settled.terms.access.stop = access.stop.clone();
+        turn_plan.settled.terms.access.command_seconds = access.command_seconds;
+        turn_plan.settled.terms.access.max_output_bytes = access.max_output_bytes;
+        if let Some(view) = turn_plan.settled.cfg.view.as_mut() {
+            view.read = turn_plan.settled.terms.access.reads.clone();
+            view.write = turn_plan.settled.terms.access.writes.clone();
+            view.timeout_seconds = access.command_seconds;
+            view.max_output_bytes = access.max_output_bytes;
+        }
+        turn_plan.settled.cfg.limits = Some(access.limits.clone());
+        if turn_plan.settled.cfg.spends_money() || turn_plan.settled.cfg.search.is_some() {
+            turn_plan.settled.cfg.stop = Some(access.stop.clone());
+        }
+    }
     // Intersect parent permissions with specialist restrictions and fail closed if the lead role
     // cannot be read.
     let lead_role_cfg = role::open(&config, &lead_role, sender_folder)?;

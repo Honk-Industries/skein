@@ -1379,7 +1379,62 @@ impl App {
                     self.note = Some(error);
                     return;
                 }
-                self.open_role_switch_confirm(&who, None);
+                let role_name = self.thread_role(&agent);
+                let files = self
+                    .world
+                    .roles()
+                    .into_iter()
+                    .find(|r| r.name == role_name)
+                    .and_then(|r| r.files);
+                let Some(files) = files else {
+                    self.open_role_switch_confirm(&who, None);
+                    return;
+                };
+                if files == Files::None {
+                    self.go(Destination::Role(Some(who.clone()), role_name));
+                    self.note = Some("No file access. Choose Access to allow files.".into());
+                    return;
+                }
+                let to_edit = !files.can_change();
+                let current = if to_edit { "read" } else { "edit" };
+                let target = if to_edit { "edit" } else { "read" };
+                if agent.busy() {
+                    self.note = Some(format!("files: {current} ({target} after this turn)"));
+                    return;
+                }
+                let folder = self
+                    .folder_of(Some(&who))
+                    .or_else(|| self.world.folder())
+                    .unwrap_or_else(|| "this directory".into());
+                let permission_delta = if to_edit {
+                    format!(
+                        "Permission increase: commands can change this directory.\nfiles: read → edit {folder}\nEnter sends and allows"
+                    )
+                } else {
+                    format!("files: edit → read {folder}\nEnter sends")
+                };
+                let thread_records = self.world.fact(&who).map(|f| f.records);
+                self.role_switch_confirm = Some(RoleSwitchConfirm {
+                    who,
+                    from_role: role_name.clone(),
+                    to_role: role_name,
+                    to_about: String::new(),
+                    permission_delta,
+                    route_notice: None,
+                    escalates: to_edit,
+                    thread_entries: agent.entries.len(),
+                    thread_records,
+                    increases: if to_edit {
+                        vec!["commands can change this directory".into()]
+                    } else {
+                        Vec::new()
+                    },
+                    to_role_snapshot: Vec::new(),
+                    shown_at: Instant::now(),
+                    fits: false,
+                    files_change: Some(format!("files={target}")),
+                });
+                self.note = None;
             }
             _ => {
                 self.choose(MenuKind::Role, "");
@@ -1530,6 +1585,7 @@ impl App {
             to_role_snapshot: to_page.settings,
             shown_at: Instant::now(),
             fits: false,
+            files_change: None,
         });
         self.note = None;
     }
@@ -1545,9 +1601,13 @@ impl App {
         };
         match key {
             Key::BackTab => {
-                let who = confirm.who.clone();
-                let prev = confirm.to_role.clone();
-                self.open_role_switch_confirm(&who, Some(&prev));
+                if confirm.files_change.is_some() {
+                    self.cycle_role();
+                } else {
+                    let who = confirm.who.clone();
+                    let prev = confirm.to_role.clone();
+                    self.open_role_switch_confirm(&who, Some(&prev));
+                }
             }
             Key::Esc | Key::Ctrl('c') => {
                 self.note = Some("Role unchanged.".into());
@@ -1564,6 +1624,41 @@ impl App {
                     }
                     self.note = Some("Check the role change, then press Enter again.".into());
                     self.role_switch_confirm = Some(confirm);
+                    return;
+                }
+                if let Some(change) = confirm.files_change.clone() {
+                    if self.world.refreshed_at().is_some() {
+                        self.update_state(Some(&confirm.who));
+                    }
+                    let Some(agent) = self.m.get(&confirm.who) else {
+                        self.note = Some(format!("{} no longer exists.", confirm.who));
+                        return;
+                    };
+                    let records_changed = confirm.thread_records.is_some()
+                        && self.world.fact(&confirm.who).map(|f| f.records)
+                            != confirm.thread_records;
+                    if agent.busy()
+                        || agent.ask.is_some()
+                        || agent.entries.len() != confirm.thread_entries
+                        || records_changed
+                    {
+                        self.note = Some(format!(
+                            "{} changed since this confirmation was shown. Press Shift-Tab again to review it.",
+                            agent.name
+                        ));
+                        return;
+                    }
+                    let act = Act::SetThread {
+                        who: confirm.who.clone(),
+                        changes: vec![change.clone()],
+                    };
+                    if self.act(act).is_some() {
+                        self.note = Some(if change == "files=edit" {
+                            "files: edit".into()
+                        } else {
+                            "files: read".into()
+                        });
+                    }
                     return;
                 }
                 // Re-read current thread state and target role settings from disk so consent

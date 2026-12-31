@@ -330,6 +330,11 @@ pub enum Act {
         who: String,
         name: String,
     },
+    /// Change the recorded settings of a thread in place.
+    SetThread {
+        who: String,
+        changes: Vec<String>,
+    },
     /// Continue in a copy, optionally with a different role or only with what precedes one of the
     /// messages. The name of the copy is known once it has been created.
     Fork {

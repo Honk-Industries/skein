@@ -3257,7 +3257,7 @@ fn builtin_explore_specialist_runs_with_low_effort_and_bounded_limits() {
             offer.max_tool_calls,
             offer.max_wall_seconds
         ),
-        (10, 25, 180)
+        (20, 40, 600)
     );
     assert!(!offer.can_write);
     assert!(offer

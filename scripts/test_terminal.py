@@ -784,27 +784,11 @@ class TerminalIntegrationTests(unittest.TestCase):
         p.type("Escalated follow-up")
         p.key("BTab")
         self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
-        self.assertIn("commands can change this directory", p.flat())
-        self.assertIn("Enter applies", p.flat())
-        # Mutate the target role externally while confirmation is open -> Enter must NOT fork.
-        self.assertEqual(self.home.run("role", "-s", "requests=9", "edit")[0], 0)
-        time.sleep(0.55)  # App's deliberate 500ms confirmation anti-repeat guard.
-        p.key("Enter")
-        self.assertIsNotNone(
-            p.until_flat("changed since this confirmation was shown"),
-            p.screen(),
-        )
-        self.assertIn("Escalated follow-up", p.flat())
-        # Re-open confirmation against fresh role settings -> Enter forks cleanly into `edit`,
-        # preserves the draft unsent, and leaves the original thread unchanged (PERM-09).
-        p.key("BTab")
-        self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
+        self.assertIn("files: read", p.flat())
+        self.assertIn("Enter sends and allows", p.flat())
         time.sleep(0.55)
         p.key("Enter")
-        self.assertIsNotNone(
-            p.until_flat("Changed to role edit in place."),
-            p.screen(),
-        )
+        self.assertIsNotNone(p.until_flat("files: edit"), p.screen())
         self.assertIn("Escalated follow-up", p.flat())
         threads_after_change = {
             t["name"]: t["role"]
@@ -1094,6 +1078,10 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertIn("YYYY-MM-DD", sonnet.read_text(encoding="utf-8"))
         p.type(f"clear; PATH={fake_bin}:$PATH {SKEIN} config")
         p.key("Enter")
+        for _ in range(2):
+            self.assertIsNotNone(p.until("Write the converted role"), p.screen())
+            p.type("y")
+            p.key("Enter")
         self.assertIsNotNone(p.until("Is extra usage off"), p.screen())
         p.type("y")
         p.key("Enter")

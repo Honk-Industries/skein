@@ -197,6 +197,16 @@ impl World for Skein {
                 }
                 (done, who)
             }
+            Act::SetThread { who, changes } => {
+                let mut args: Vec<&str> = vec!["set", who.as_str()];
+                args.extend(changes.iter().map(String::as_str));
+                let done = self.run_with_input(&args, "");
+                if done.is_ok() {
+                    let _ = self.refresh_threads();
+                    let _ = self.need(who, true);
+                }
+                (done.map(|_| who.clone()), who)
+            }
             Act::Fork {
                 who, role, before, ..
             } => {
@@ -571,7 +581,7 @@ impl World for Skein {
                 return busy
                     .then(|| format!("{who} is working. This can be changed when it is done."));
             }
-            Act::Untell { .. } | Act::Answer { .. } => return None,
+            Act::Untell { .. } | Act::Answer { .. } | Act::SetThread { .. } => return None,
             Act::Tell { who, .. } | Act::Again { who } => who,
             _ => return Some("This is not supported here yet.".into()),
         };

@@ -14,9 +14,7 @@ pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 8] = [
     ("debug", None, include_str!("roles/debug.md")),
     (
         "explore",
-        Some(
-            "{\n  \"like\": \"look\",\n  \"effort\": \"low\",\n  \"limits\": {\n    \"max_requests\": 10,\n    \"max_tool_calls\": 25,\n    \"max_wall_seconds\": 180\n  }\n}\n",
-        ),
+        Some("{\n  \"like\": \"look\",\n  \"effort\": \"low\"\n}\n"),
         include_str!("roles/explore.md"),
     ),
     ("plan", None, include_str!("roles/plan.md")),

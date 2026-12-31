@@ -751,7 +751,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
     let here = |all: &[String]| all.iter().any(|f| f == ".");
     let writes = view.is_some_and(|v| !v.write.is_empty());
     row(
-        "Capabilities",
+        "Access",
         "files",
         "Local files",
         "What commands can do in the directory in which a thread is started. Whatever a command reads is sent to the model's provider.",
@@ -774,7 +774,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
     );
     let yes = "subagents can read public pages, without access to your files";
     row(
-        "Capabilities",
+        "Access",
         "web",
         "Web pages",
         "Whether subagents can read public web pages. Such subagents have no access to your files.",
@@ -787,7 +787,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
     let has = services(config);
     if has.is_empty() && role.search.is_none() {
         row(
-            "Capabilities",
+            "Access",
             "search",
             "Web search",
             "Web search lets subagents query a search service. No search service is configured yet; add ~/.config/skein/search/parallel.json or press Enter for setup guidance.",
@@ -821,7 +821,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
             .as_ref()
             .map_or("off".into(), |n| format!("{n}, for subagents"));
         row(
-            "Capabilities",
+            "Access",
             "search",
             "Web search",
             "The service with which subagents can search the web. It receives their queries.",
@@ -830,7 +830,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
         );
     }
     row(
-        "Capabilities",
+        "Access",
         "clarify",
         "Clarification",
         "Whether the model may pause a turn to ask you a clarification question (ask_user).",
@@ -884,7 +884,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
             role.mcp.join(", ")
         };
         row(
-            "Capabilities",
+            "Access",
             "mcp",
             "MCP servers",
             "External local MCP servers this role may call. Adding a server grants its tools and requires confirmation.",
@@ -910,7 +910,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
     let all: Vec<String> = role.routes.iter().cloned().chain(more).collect();
     let default_route = role.default_route().map(str::to_string);
     row(
-        "Lead & Models",
+        "Model",
         "default",
         "Lead model",
         "The model of a new thread, unless you choose another with /model.",
@@ -938,7 +938,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
             .map(|e| (to_text(e), String::new(), role.effort.as_deref() == Some(e))),
     );
     row(
-        "Lead & Models",
+        "Model",
         "effort",
         "Reasoning effort",
         "The effort for models that support it. /effort sets it for a single thread.",
@@ -950,7 +950,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
         efforts,
     );
     row(
-        "Lead & Models",
+        "Model",
         "routes",
         "Allowed models",
         "The models that a thread in this role can use. The files that it reads can be sent to any of them.",
@@ -965,7 +965,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
         None => format!("{} (default)", delegation.as_str()),
     };
     row(
-        "Delegation",
+        "Subagents",
         "delegation",
         "Delegation style",
         "How readily the lead delegates independent work to subagents. Manual delegates only when you explicitly ask.",
@@ -1001,7 +1001,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
             Some(some) => format!("only {}", some.join(", ")),
         };
         row(
-            "Delegation",
+            "Subagents",
             "subagents",
             "Worker models",
             "The models that subagents can use. The model that starts a subagent chooses from them. Metered models are used only if you select them here or if the thread itself uses one.",
@@ -1009,7 +1009,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
             all,
         );
         row(
-            "Delegation",
+            "Subagents",
             "concurrency",
             "Concurrency",
             "Maximum number of subagents allowed to run simultaneously (1 to 8).",
@@ -1091,7 +1091,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
             role.delegate_roles.join(", ")
         };
         row(
-            "Delegation",
+            "Subagents",
             "delegate_roles",
             "Specialist roles",
             "Specialist roles this lead may delegate to. Effective permissions, routes, and limits are always the intersection of lead and specialist.",
@@ -1100,7 +1100,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
         );
         if !role.delegate_roles.is_empty() {
             row(
-                "Delegation",
+                "Subagents",
                 "auto_delegate",
                 "Automatic delegation",
                 "Whether the model may automatically choose among allowed specialist roles. Turn off to allow specialist selection only via -w / /with.",
@@ -1166,7 +1166,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
                     .join(", ")
             };
             row(
-                "Delegation",
+                "Subagents",
                 "allow_project_roles",
                 "Project specialists",
                 "Project-defined roles (.skein/roles) explicitly opted in for delegation. Required before delegating to any project role.",
@@ -1188,7 +1188,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
     let minutes = limits.max_wall_seconds.div_ceil(60);
     let mut turn = |key: &str, label: &str, now: u64, of: &[u64], unit: &str| {
         row(
-            "Limits & Spending",
+            "Limits",
             key,
             label,
             "A turn ends when it reaches this limit. /retry continues it. You can type any other number.",
@@ -1245,7 +1245,7 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
                 })
                 .collect::<Vec<_>>()
         };
-        let group = "Limits & Spending";
+        let group = "Limits";
         let is = |n: &String| format!("at ${n}");
         let all = money(&["0.10", "0.50", "1.00", "5.00"], &stop.warn_usd, "warns");
         row(
@@ -1271,32 +1271,32 @@ fn setting_rows(config: &Path, name: &str, role: &Role, cwd: &Path) -> Vec<Value
         );
     }
     let group_order = |group: &str| match group {
-        "Lead & Models" => 0,
-        "Delegation" => 1,
-        "Capabilities" => 2,
-        "Limits & Spending" => 3,
+        "Model" => 0,
+        "Subagents" => 1,
+        "Access" => 2,
+        "Limits" => 3,
         _ => 4,
     };
     let key_order = |group: &str, key: &str| match (group, key) {
-        ("Lead & Models", "default") => 0,
-        ("Lead & Models", "effort") => 1,
-        ("Lead & Models", "routes") => 2,
-        ("Delegation", "delegation") => 0,
-        ("Delegation", "subagents") => 1,
-        ("Delegation", "delegate_roles") => 2,
-        ("Delegation", "auto_delegate") => 3,
-        ("Delegation", "allow_project_roles") => 4,
-        ("Delegation", "concurrency") => 5,
-        ("Capabilities", "files") => 0,
-        ("Capabilities", "web") => 1,
-        ("Capabilities", "search") => 2,
-        ("Capabilities", "clarify") => 3,
-        ("Capabilities", "mcp") => 4,
-        ("Limits & Spending", "minutes") => 0,
-        ("Limits & Spending", "requests") => 1,
-        ("Limits & Spending", "commands") => 2,
-        ("Limits & Spending", "warn") => 3,
-        ("Limits & Spending", "stop") => 4,
+        ("Model", "default") => 0,
+        ("Model", "effort") => 1,
+        ("Model", "routes") => 2,
+        ("Subagents", "delegation") => 0,
+        ("Subagents", "subagents") => 1,
+        ("Subagents", "delegate_roles") => 2,
+        ("Subagents", "auto_delegate") => 3,
+        ("Subagents", "allow_project_roles") => 4,
+        ("Subagents", "concurrency") => 5,
+        ("Access", "files") => 0,
+        ("Access", "web") => 1,
+        ("Access", "search") => 2,
+        ("Access", "clarify") => 3,
+        ("Access", "mcp") => 4,
+        ("Limits", "minutes") => 0,
+        ("Limits", "requests") => 1,
+        ("Limits", "commands") => 2,
+        ("Limits", "warn") => 3,
+        ("Limits", "stop") => 4,
         _ => 5,
     };
     out.sort_by_key(|row| {

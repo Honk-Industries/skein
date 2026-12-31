@@ -326,6 +326,8 @@ pub(super) struct RoleSwitchConfirm {
     pub to_role_snapshot: Vec<Setting>,
     pub shown_at: Instant,
     pub fits: bool,
+    /// When set, Enter changes files in place to this value instead of applying a role.
+    pub files_change: Option<String>,
 }
 
 #[derive(Clone, Debug)]

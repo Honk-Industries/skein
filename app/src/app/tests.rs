@@ -852,45 +852,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     assert_eq!(app.line(), "Apply the fix now");
     assert!(state.borrow().acts_seen.is_empty());
 
-    // 2. PERM-10: Changing target role settings while confirmation is open blocks the fork.
-    send_key(&mut app, Key::BackTab);
-    if let Some(c) = app.role_switch_confirm.as_mut() {
-        c.shown_at = Instant::now() - Duration::from_secs(1);
-    }
-    state.borrow_mut().role_page = editable_role_page("9 requests");
-    send_key(&mut app, Key::Enter);
-    assert!(
-        state.borrow().acts_seen.is_empty(),
-        "stale target role change must block fork"
-    );
-    assert!(
-        app.note
-            .as_deref()
-            .is_some_and(|n| n.contains("changed since this confirmation")),
-        "{:?}",
-        app.note
-    );
-
-    // 2a. PERM-10: A restriction of the old role adds permissions, although the target role is the
-    // same.
-    send_key(&mut app, Key::BackTab);
-    if let Some(c) = app.role_switch_confirm.as_mut() {
-        c.shown_at = Instant::now() - Duration::from_secs(1);
-    }
-    let shown = state.borrow().role_increases.clone();
-    state.borrow_mut().role_increases = Ok(vec!["a turn can take 20 requests instead of 9".into()]);
-    send_key(&mut app, Key::Enter);
-    assert!(state.borrow().acts_seen.is_empty());
-    assert!(
-        app.note
-            .as_deref()
-            .is_some_and(|n| n.contains("Role look changed since this confirmation")),
-        "{:?}",
-        app.note
-    );
-    state.borrow_mut().role_increases = shown;
-
-    // 2b. PERM-10: Thread state changing while confirmation is open also blocks the fork.
+    // 2. PERM-10: Thread state changing while confirmation is open blocks the change.
     send_key(&mut app, Key::BackTab);
     if let Some(c) = app.role_switch_confirm.as_mut() {
         c.shown_at = Instant::now() - Duration::from_secs(1);
@@ -904,7 +866,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     send_key(&mut app, Key::Enter);
     assert!(
         state.borrow().acts_seen.is_empty(),
-        "stale thread state must block fork"
+        "stale thread state must block the change"
     );
     assert!(
         app.note
@@ -920,9 +882,9 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     app.events = app.world.events();
     app.refresh();
 
-    // 3. After confirmation displays cleanly without concurrent edits, Enter forks with draft kept.
+    // 3. After confirmation displays cleanly without concurrent edits, Enter changes files in
+    // place and keeps the draft.
     send_key(&mut app, Key::BackTab);
-    // Immediate Enter (<500ms) is blocked against accidental key repeat.
     send_key(&mut app, Key::Enter);
     assert!(state.borrow().acts_seen.is_empty());
     if let Some(c) = app.role_switch_confirm.as_mut() {
@@ -932,7 +894,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
     assert!(
         matches!(
             state.borrow().acts_seen.as_slice(),
-            [Act::Fork { role: Some(r), .. }] if r == "edit"
+            [Act::SetThread { changes, .. }] if changes == &vec!["files=edit".to_string()]
         ),
         "{:?}",
         state.borrow().acts_seen
@@ -1868,23 +1830,17 @@ fn role_switch_reports_only_increases_and_requires_a_comparison() {
         36,
     );
 
-    // The engine reports no increase, so different settings are not presented as one.
+    // Shift-Tab toggles read and edit with one confirmation; Esc cancels.
     send_key(&mut app, Key::BackTab);
     let confirm = app.role_switch_confirm.as_ref().expect("confirmation");
-    assert!(!confirm.escalates, "{}", confirm.permission_delta);
-    assert!(!bottom_flat(&app).contains("Permission increase"));
+    assert!(confirm.escalates, "{}", confirm.permission_delta);
+    assert!(bottom_flat(&app).contains("Permission increase"));
     send_key(&mut app, Key::Esc);
+    assert!(app.role_switch_confirm.is_none());
 
-    // If the roles cannot be compared, the switch is not offered.
-    state.borrow_mut().role_increases = Err("role \"look\" can't be read".into());
+    // A thread without file access opens the access page instead.
+    state.borrow_mut().roles[0] = role_choice_fixture("look", Files::None, "no files");
     send_key(&mut app, Key::BackTab);
     assert!(app.role_switch_confirm.is_none());
-    assert!(
-        app.note
-            .as_deref()
-            .is_some_and(|n| n.contains("The role was not changed") && n.contains("can't be read")),
-        "{:?}",
-        app.note
-    );
     assert!(state.borrow().acts_seen.is_empty());
 }

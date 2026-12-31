@@ -490,7 +490,7 @@ impl Terms {
             system: cfg.system_prompt.clone(),
             tool_guidance: cfg.tool_guidance.clone(),
             access: Self::access_of(cfg),
-            prompts: None,
+            prompts: (!cfg.delegate_roles.is_empty()).then(|| cfg.delegate_roles.clone()),
             confirmed_providers: Vec::new(),
             legacy: false,
             delegation: cfg.delegation,
