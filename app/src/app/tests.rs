@@ -1906,3 +1906,47 @@ fn failed_read_only_thread_suggests_shift_tab() {
         bottom_flat(&app)
     );
 }
+
+#[test]
+fn shift_tab_during_work_marks_files_for_the_next_turn() {
+    let mut events = long_thread_events("look-thread");
+    events.pop(); // remove Done, so the thread is still working
+    let state = Rc::new(RefCell::new(SharedState {
+        events,
+        roles: vec![role_choice_fixture("look", Files::Read, "reads files")],
+        ..SharedState::default()
+    }));
+    let mut app = App::headless(
+        MockWorld::boxed(Rc::clone(&state)),
+        Some("look-thread".into()),
+        120,
+        36,
+    );
+    send_key(&mut app, Key::BackTab);
+    assert!(
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("edit after this turn")),
+        "{:?}",
+        app.note
+    );
+    assert_eq!(
+        app.pending_files.get("look-thread").map(String::as_str),
+        Some("edit")
+    );
+    state
+        .borrow_mut()
+        .events
+        .push(ev(80, "look-thread", Ev::Done));
+    app.events = app.world.events();
+    app.refresh();
+    assert!(
+        matches!(
+            state.borrow().acts_seen.as_slice(),
+            [Act::SetThread { who, changes, .. }]
+                if who == "look-thread" && changes == &vec!["files=edit".to_string()]
+        ),
+        "{:?}",
+        state.borrow().acts_seen
+    );
+}

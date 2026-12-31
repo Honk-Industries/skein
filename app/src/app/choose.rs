@@ -1368,11 +1368,8 @@ impl App {
                     self.note = Some("A subagent keeps the role assigned by its lead.".into());
                     return;
                 }
-                if agent.busy() || agent.ask.is_some() {
-                    self.note = Some(format!(
-                        "{} is still working or waiting for an answer.",
-                        agent.name
-                    ));
+                if agent.ask.is_some() {
+                    self.note = Some(format!("{} is waiting for an answer.", agent.name));
                     return;
                 }
                 if let Err(error) = self.need_roles() {
@@ -1387,6 +1384,10 @@ impl App {
                     .find(|r| r.name == role_name)
                     .and_then(|r| r.files);
                 let Some(files) = files else {
+                    if agent.busy() {
+                        self.note = Some(format!("{} is still working.", agent.name));
+                        return;
+                    }
                     self.open_role_switch_confirm(&who, None);
                     return;
                 };
