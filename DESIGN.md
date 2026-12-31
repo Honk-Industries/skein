@@ -43,8 +43,8 @@ preferences. Goals describe potential future work.
 - **View**. The directories a command can access under operating system
   restrictions.
 - **Route**. A pinned provider, model, service tier, and billing method.
-- **Role**. A purpose, system prompt, permissions, limits, and permitted
-  routes.
+- **Role**. A saved set of settings and a system prompt, copied into a
+  thread when it starts.
 - **Lead**. A thread that starts one or more subagents.
 - **Subagent**. A thread that performs a task assigned by its lead.
 - **Fork**. An independent thread created from part or all of another
@@ -117,32 +117,34 @@ HTTP exchanges. The remaining rules apply to all routes.
 
 ### Permissions and consent
 
-- **PERM-01** Only the user's own roles MAY grant permissions.
-- **PERM-02** A project role MUST inherit from one of those roles. It MAY
-  add a prompt, suggest an effort level, reduce limits, or remove file
-  access. It MUST NOT change anything else.
-- **PERM-03** Projects MUST NOT override the default `look` or `talk` role.
-- **PERM-04** A thread MUST retain its role. Changing roles requires a fork.
-  Skein MUST NOT substitute another role for one the user named.
-- **PERM-05** A model MUST NOT select roles. The sole exception is a lead
-  selecting a subagent role the user explicitly authorized for delegation.
-  Delegating to a project role MUST require explicit user opt-in.
-- **PERM-06** A role MUST use only its configured routes. Routes MUST NOT
-  fall back to other routes.
-- **PERM-07** Skein MUST identify each provider before sending it the thread
-  for the first time.
-- **PERM-08** Skein MUST obtain explicit consent to continue a thread after
-  a change to its route or the files its role allows commands to access.
-- **PERM-09** For a role change, the application MUST display and require
-  confirmation of every permission increase.
-- **PERM-10** Consent MUST cover only the settings and thread state shown.
-  If either changes, the application MUST show the change and obtain any
-  required confirmation again before sending.
+- **PERM-01** Only the user's own settings, commands or confirmation MAY
+  increase a thread's access.
+- **PERM-02** A project MAY supply only prompt text, which the user MUST
+  select or allow by name.
+- **PERM-03** A project prompt MUST NOT replace a user's or built-in role or
+  prompt.
+- **PERM-05** A model MUST NOT select or increase access. It MAY select a
+  prompt the user allowed, and MAY request access from the user.
+- **PERM-06** A thread MUST use only the model the user chose, and its
+  subagents only models the user allowed. Routes MUST NOT fall back to other
+  routes.
+- **PERM-07** Skein MUST obtain confirmation of each new provider before
+  sending it any part of the thread, including through a subagent.
+- **PERM-08** Skein MUST obtain explicit consent to continue after a change
+  to the recorded directory, or to the endpoint, account, model or provider
+  of a route or search service.
+- **PERM-09** Skein MUST list every increase in access and obtain consent
+  before applying it. A typed command is consent only to the increases it
+  names.
+- **PERM-10** Consent MUST cover only the change and thread state shown. If
+  either differs, Skein MUST NOT apply it.
 - **PERM-11** Before using a subscription, Skein MUST obtain the user's
   confirmation that extra usage or credits are disabled. Skein cannot verify
   this in advance.
 - **PERM-12** Skein MUST NOT repeat a sign-in renewal if the previous
   attempt's outcome is unknown.
+- **PERM-13** A thread MUST keep its recorded access until the user changes
+  it. Skein MUST record a change before acting under it.
 
 ### Costs and usage
 
@@ -218,7 +220,7 @@ Only the provider can enforce a hard spending cap on an API key.
 
 ### Command execution and changes
 
-- **CMD-01** Roles without a view MUST NOT execute commands.
+- **CMD-01** A thread without a view MUST NOT execute commands.
 - **CMD-02** Commands MUST be able to read system programs and the
   directories in their view, subject to protected-file restrictions. They
   MUST NOT read user files outside the view.
@@ -257,7 +259,7 @@ input and output, and user-registered executable tools.
   Project files MUST NOT register, approve, or start a server or tool.
 - **TOOL-02** Skein MUST require explicit user approval before starting a
   server for discovery or invoking a tool. A model-initiated call MUST also
-  have authorization from the user's role. Revocation MUST block subsequent
+  have authorization from the thread's access. Revocation MUST block subsequent
   use.
 - **TOOL-03** Each server or tool MUST run in a separate process under
   Skein's operating system sandbox and process-group controls. Skein MUST
@@ -273,11 +275,11 @@ input and output, and user-registered executable tools.
 
 ### Subagents
 
-- **SUB-01** A subagent's permissions MUST stay within its lead's authority.
+- **SUB-01** A subagent's access MUST stay within its lead's access.
   Delegated web retrieval and search are the only exceptions. A lead MAY
-  delegate either capability when its role permits it, even though the lead
-  cannot use it directly. A subagent with either capability MUST NOT inherit
-  the lead's file view.
+  delegate either capability when the thread's access permits it, even though
+  the lead cannot use it directly. A subagent with either capability MUST NOT
+  inherit the lead's file view.
 - **SUB-02** Subagents MUST be read-only unless the lead dispatches a single
   subagent alone with explicit write permission. Its changes MUST be
   included in the lead's undo operation.
@@ -289,7 +291,7 @@ input and output, and user-registered executable tools.
 - **SUB-06** A lead and its subagents MUST share one spending threshold and
   time limit. All subagents in a turn MUST share one request limit.
 - **SUB-07** For metered work, a lead MUST use only its own route or routes
-  its role explicitly permits for subagents.
+  the thread's access explicitly permits for subagents.
 - **SUB-08** Users MUST be able to start subagents directly and stop one or
   all of them.
 - **SUB-09** Subagent workers MUST terminate when their lead exits,
@@ -298,12 +300,12 @@ input and output, and user-registered executable tools.
 
 ### Web access
 
-- **WEB-01** Only authorized web subagents MAY retrieve public pages. One of
-  the user's own roles MUST explicitly permit this. A lead MUST NOT retrieve
-  pages itself.
+- **WEB-01** Only authorized web subagents MAY retrieve public pages. The
+  thread's access MUST explicitly permit this. A lead MUST NOT retrieve pages
+  itself.
 - **WEB-02** Web access and access to private material MUST be mutually
-  exclusive. Web subagents MUST NOT receive the lead's directory, role
-  prompt, piped input, images, or responses from file-reading subagents.
+  exclusive. Web subagents MUST NOT receive the lead's directory, prompt,
+  piped input, images, or responses from file-reading subagents.
 - **WEB-03** Web subagent commands MUST be limited to permitted text
   processors operating on retrieved pages without network access.
 
@@ -339,8 +341,8 @@ Skein locates text similar to a quotation. The reader checks its accuracy.
 ### Search
 
 - **SRCH-01** Search MUST require permission separate from web retrieval.
-  One of the user's own roles MUST identify the search service. The lead
-  MUST decide separately for each subagent whether it may search.
+  The thread's access MUST identify the search service. The lead MUST decide
+  separately for each subagent whether it may search.
 - **SRCH-02** Search restrictions MUST depend on what the lead has received.
   After receiving private material, the lead MUST NOT compose a search
   subagent's task. The entire task MUST be a contiguous quotation from one
@@ -458,8 +460,8 @@ The view defines command access. Skein does not attempt to determine
 command safety by interpreting shell syntax. No tool does anything that
 the operating system cannot confine and the journal cannot show.
 
-Roles grant permissions before execution. Commands within the approved
-view do not require individual confirmation.
+A thread's recorded access grants permissions before execution. Commands
+within the approved view do not require individual confirmation.
 
 Undo depends on the availability of recorded file contents. Files that
 exceed storage limits or cannot be copied may be unrestorable, which undo
@@ -478,8 +480,9 @@ a writable directory. Filename-based credential protection is partial.
 
 ### Roles and routes
 
-The default role is look when the current directory can be exposed.
-Otherwise, Skein uses talk without file access.
+The default role is look. Starting in a directory whose view cannot be
+exposed, including the home directory, starts the thread with files none,
+which is displayed. Model selection is independent of roles.
 
 Select each route as a complete configuration. Keep user preferences,
 published model information, and observed provider behavior separate.

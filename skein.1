@@ -39,6 +39,8 @@
 .Op Fl p Ar picture
 .Op Fl r Ar role
 .Op Fl w Ar subagent
+.Op Fl -accept-metered
+.Op Fl -provider Ar provider
 .Ar question
 .Nm
 .Cm config
@@ -80,6 +82,8 @@
 .Op Fl aj
 .Op Fl e Ar effort
 .Op Fl r Ar role
+.Op Fl -accept-metered
+.Op Fl -provider Ar provider
 .Op Ar thread Op Ar route
 .Nm
 .Cm name
@@ -94,7 +98,7 @@
 .Op Fl e
 .Op Fl r Ar role
 .Op Fl s Ar setting Ns = Ns Ar value
-.Op Fl -prune
+.Op Fl -accept-permissions
 .Op Fl -preview Op Fl -from Ar role
 .Op Ar role
 .Nm
@@ -113,6 +117,8 @@
 .Op Fl p Ar picture
 .Op Fl w Ar subagent
 .Op Fl -accept-unknown-cost
+.Op Fl -accept-metered
+.Op Fl -provider Ar provider
 .Ar thread
 .Ar question
 .Nm
@@ -122,6 +128,8 @@
 .Op Fl e Ar effort
 .Op Fl m Ar route
 .Op Fl -accept-unknown-cost
+.Op Fl -accept-metered
+.Op Fl -provider Ar provider
 .Ar thread
 .Nm
 .Cm rm
@@ -165,16 +173,14 @@ The
 .Nm
 utility sends a question to a language model and prints the answer.
 The model can run commands that read the current directory.
-Commands have no network access, and can change files only if the role allows
-it.
+Commands have no network access, and can change files only if the thread's
+recorded access allows it.
 Public web pages are read by subagents that have no access to files, and only if
-the role allows it.
+the thread's recorded access allows it.
 In the home directory, which cannot be exposed to commands as a whole, a new
-thread uses
-.Cm talk
-by default and has no file access.
-A read-only role with web or search enabled can instead research from an
-excluded directory without local file access; see
+thread starts with
+.Li files: none
+and displays a notice that explains the excluded directory; see
 .Sx Roles .
 .Pp
 Each question starts a
@@ -260,7 +266,7 @@ is
 .Sq - .
 .It Cm config
 Create the initial settings if there are none, and print the readiness of each
-route allowed by a role and of each configured search service.
+configured route and of each configured search service.
 Route checks use local evidence only; they do not contact a provider.
 .Sq ready
 means that local checks pass and either no remote check is needed or cached
@@ -311,7 +317,7 @@ Without a thread, use the role selected by
 .Fl r
 or the default role for the current directory.
 With a thread, show its current style.
-A thread keeps its role, so
+A thread keeps its recorded settings, so
 .Fl r
 cannot be combined with a thread.
 .Pp
@@ -467,18 +473,19 @@ Skein treats server tool descriptions and results as untrusted.
 Servers run without Skein credentials inside Skein's sandbox and process-group
 limits, and every call and result is recorded in the thread journal.
 .It Cm model
-Print the routes that a
+Print the configured routes that a
 .Ar thread ,
 or a new thread, can use, with a
 .Sq *
 next to the current one.
+The list is independent of the role.
 With a
 .Ar route ,
 use it from now on.
 Nothing is sent.
 With
 .Fl a ,
-routes that the role does not allow yet are also listed, marked with a
+subscription models that are not configured yet are also listed, marked with a
 .Sq - .
 .It Cm name
 Rename a thread.
@@ -523,19 +530,27 @@ Continue a thread that failed or was stopped.
 If the last request has no response, it is sent again.
 An incomplete record left by a crash is removed.
 .It Cm role
-List the roles with their purpose, the files they can read, and the routes that
-may receive that data.
-A role file may use the preset format:
+List the roles with their purpose, file access, and default model.
+A role file is a preset with these settings:
 .Cm model , files
 .Pq none, read No or edit ,
 .Cm also_read , web , search , subagents , prompts ,
+.Cm effort , delegation , clarify , mcp , tools , tool_guidance ,
+.Cm system_prompt , about ,
+and
 .Cm limits
 with
-.Cm requests , commands , seconds , command_seconds , subagent_requests , searches
+.Cm requests , commands , seconds , command_seconds , output_bytes ,
+.Cm subagent_requests , searches
 and
 .Cm concurrency ,
-and a spending threshold.
-A preset starts from the built-in
+and a spending threshold
+.Cm stop
+with
+.Cm warn_usd
+and
+.Cm stop_usd .
+Every role starts from the built-in
 .Cm look
 settings and overrides individual keys.
 .Cm skein config
@@ -547,48 +562,45 @@ directory, and its prompt.
 opens the prompt in your editor, or with
 .Fl j
 the JSON settings file.
-A project role is a `.md` file in `.skein/roles` that supplies only prompt text.
-A project `.json` file is ignored with a visible notice.
-A project role can be changed only in its project files.
+A project prompt is a
+.Pa .md
+file in
+.Pa .skein/roles
+that supplies only prompt text.
+A project
+.Pa .json
+file is ignored with a visible notice.
+A project prompt cannot replace a user or built-in role or prompt, and can be
+changed only in its project files.
 For a built-in role, editing the settings creates your own JSON settings file.
 The role keeps its built-in prompt, including later updates from
 .Nm ,
 until you edit the prompt itself.
 Editing the prompt creates your own prompt file and ends those automatic prompt
 updates.
-If the edited settings give the role additional permissions, they are listed and
-must be confirmed in a terminal.
+If edited or changed settings give the role additional permissions, they are
+listed and must be confirmed in a terminal, or accepted with
+.Fl -accept-permissions .
 If they are not, or if the settings are invalid, the role is not changed, and
 your edit is opened again the next time.
-A new role inherits from the role given with
+A new role copies the JSON settings of the user role given with
 .Fl r ,
-or from
-.Cm look .
+or starts from the built-in
+.Cm look
+defaults.
 With
 .Fl s ,
 change a setting of a role without editing its file.
-An empty value resets the setting to that of the built-in role with this name,
-to the inherited value, or to the default.
+An empty value resets the setting to its default.
 The option can be repeated.
 Skein applies all repeated options as one atomic batch.
-It applies route changes before settings that depend on those routes.
-If any change is invalid, no file is written.
-.Pp
-.Fl -prune
-allows the batch to remove routes that are still named by
-.Cm preferred_model
-or
-.Cm subagents .
-It clears
-.Cm preferred_model
-if it names a removed route, and removes deleted routes from
-.Cm subagents .
-Without this option, such a batch fails and writes nothing.
+If any change is invalid or adds permissions without confirmation, no file is
+written.
 .Pp
 .Fl -preview
 validates the requested changes and prints a JSON document.
-The document lists additional permissions, roles that inherit from this role,
-and any pruning.
+The document lists additional permissions, including a default model change
+that makes new threads spend money or send to another recipient.
 Behavior settings such as the prompt, effort, delegation style, clarification,
 and tool guidance grant no access and are not listed as permission increases.
 It writes no role or prompt file.
@@ -596,58 +608,45 @@ It writes no role or prompt file.
 .Fl -preview Fl -from Ar role
 lists what the named role allows in addition to the role given with
 .Fl -from .
-The application uses it before it continues a thread in another role.
+Applying a role to a thread keeps the thread's model, so the role's default
+model is not included.
+The application uses it before it applies a role to a thread.
 .Pp
 The settings are:
 .Pp
 .Bl -tag -width indent -compact
+.It Cm model
+The default route for a new thread in this role, or an empty value for the
+first configured route.
+Any configured route can be chosen for a thread independently of its role.
 .It Cm files
 .Li none , read
 or
-.Li change
+.Li edit .
+.It Cm also_read
+Additional readable directories, separated by commas, or
+.Li none .
 .It Cm web
 .Li on
 or
-.Li off
-.It Cm clarify
-.Li on
-or
-.Li off
-(allow the model to pause and ask a clarification question via
-.Li ask_user )
-.It Cm mcp
-Authorized external local stdio MCP server names, separated by commas, or
-.Li none
-.It Cm tools
-Authorized custom executable tool names, separated by commas, or
-.Li none
-.It Cm tool_guidance
-.Li on
-or
-.Li off
-(persist deterministic local CLI tool guidance on new threads with file access)
+.Li off .
 .It Cm search
 The name of a search service, or
-.Li off
-.It Cm routes , subagents
-Route names, separated by commas
-.It Cm default
-The lead model.
-This overrides
-.Cm preferred_model .
-Skein places the selected route first in
-.Cm routes ,
-and adds it there if it is a configured route that the role does not allow yet.
-.It Cm preferred_model
-Preferred route within
-.Cm routes ,
-or
-.Li default .
-The lead model setting,
-.Cm default ,
-manages this preference together with route order.
+.Li off .
+.It Cm subagents
+Route names that the model may use for subagents, separated by commas,
+.Li auto
+for only the thread's own model, or
+.Li none
+for no subagents.
+.It Cm prompts
+Prompt names that the model may choose for subagents, separated by commas, or
+.Li none .
+Built-in prompts and your own roles can supply prompts; project prompts appear
+as
+.Li project:NAME .
 .It Cm effort
-The preferred reasoning effort
+The preferred reasoning effort, if the model supports it.
 .It Cm delegation
 The delegation style:
 .Li manual ,
@@ -658,45 +657,44 @@ or
 See
 .Cm delegate .
 .Li default
-resets the style to the default for the role name, rather than an inherited
-style.
-.It Cm delegate_roles
-Specialist role names that this lead may delegate to, separated by commas, or
-.Li none
-.It Cm auto_delegate
+resets the style to the default for the role name.
+.It Cm requests , commands , seconds , command_seconds , output_bytes , subagent_requests , searches , concurrency
+The limits for one turn and for one command.
+Subagent concurrency is 1 to 8.
+.It Cm warn , stop
+The spending thresholds in US dollars.
+.It Cm clarify
 .Li on
 or
 .Li off
-(allow the model to select among
-.Cm delegate_roles
-automatically;
+(allow the model to pause and ask a clarification question via
+.Li ask_user Ns \&).
+.It Cm mcp
+Authorized external local stdio MCP server names, separated by commas, or
+.Li none .
+.It Cm tools
+Authorized custom executable tool names, separated by commas, or
+.Li none .
+.It Cm tool_guidance
+.Li on
+or
 .Li off
-limits specialist selection to explicit
-.Fl w
-or
-.Ic /with )
-.It Cm allow_project_roles
-Project-defined role names in
-.Pa .skein/roles
-explicitly opted in for delegation (must also appear in
-.Cm delegate_roles ),
-or
-.Li none
-.It Cm minutes , requests , commands , concurrency
-The limits for one turn (subagent concurrency is 1 to 8)
-.It Cm warn , stop
-The spending thresholds in US dollars
+(persist deterministic local CLI tool guidance on new threads with file access).
+.It Cm system_prompt
+The prompt, which precedes your messages.
 .It Cm about
-A description of the role
+A description of the role.
 .El
 .Pp
 Nothing is written unless the resulting role is usable.
-If the role does not exist, it is created and inherits from the role given with
-.Fl r .
 Files that belong to a project are never changed.
-A thread keeps the role in which it was started and the access recorded in its
-journal; later changes to the role do not change an existing thread.
-To continue in another role, see
+A thread keeps the access recorded in its journal; later changes to a role do
+not change an existing thread.
+.Ic /role
+and
+.Ql skein set THREAD role=ROLE
+apply a role in place and list permission increases.
+To branch history, see
 .Cm fork .
 .It Cm rm
 Permanently delete a thread, its subagents, and its unsent draft.
@@ -854,6 +852,16 @@ its piped input.
 .Pp
 The options are as follows:
 .Bl -tag -width indent
+.It Fl -accept-metered
+Accept metered spending when a model change would add it.
+Without this option, a non-interactive command is refused and names the setting
+that accepts it.
+.It Fl -accept-permissions
+With
+.Cm role Fl s ,
+accept additional permissions already confirmed by the caller.
+Without this option, a non-interactive command is refused, and a terminal asks
+for confirmation.
 .It Fl -accept-unknown-cost
 Continue even though the cost of an earlier request is unknown and cannot be
 estimated.
@@ -876,11 +884,6 @@ compare the named role with this one; see
 .It Fl -later
 If the thread is working, deliver the message after the current turn, as a turn
 of its own with new limits and the settings in effect at that time.
-.It Fl -prune
-With
-.Cm role ,
-remove deleted routes from dependent settings; see
-.Cm role .
 .It Fl -pets
 Show Gossamer, a goose, and the dogs Frank and Wayne while the application is
 idle or working.
@@ -891,6 +894,12 @@ shows or hides them and remembers the choice.
 With
 .Cm role ,
 print a JSON preview of the requested changes without writing any files.
+.It Fl -provider Ar provider
+Confirm a provider for a new model or a subagent route in a non-interactive
+command.
+The provider must match the route's provider.
+A new provider is confirmed once per thread before it receives any part of the
+thread, including through a subagent.
 .It Fl -test-search Ar service
 With
 .Cm config ,
@@ -899,7 +908,7 @@ send one live test query to the named search service; see
 .It Fl a
 Include threads that were put away or, with
 .Cm model ,
-routes that the role does not allow yet.
+subscription models that are not configured yet.
 .It Fl C Ar dir
 Continue in the directory
 .Ar dir ,
@@ -959,10 +968,15 @@ Start the thread in
 .Ar role ,
 or print what a new thread in that role could use.
 The default is
-.Sq look
-or, where the current directory cannot be exposed to commands, such as the home
-directory,
+.Sq look .
+In Skein's own configuration or state directory, the default is
 .Sq talk .
+With
+.Cm role ,
+copy the settings of an existing user role to a new role.
+A thread keeps its role, so
+.Fl r
+cannot be combined with an existing thread.
 .It Fl s Ar setting Ns = Ns Ar value
 Change a setting of a role.
 Repeated options form one atomic batch; see
@@ -1000,10 +1014,17 @@ to try again.
 Subagents do not receive images, so with
 .Fl p
 each subagent needs a task of its own.
-Naming a metered route here is sufficient permission to use it when the lead
-role allows that route.
-Project-defined specialist roles require explicit opt-in via
-.Cm allow_project_roles .
+Naming a route here is consent to use it, but its provider must be confirmed for
+the thread; use
+.Fl -provider
+in a non-interactive command or confirm it with
+.Ql skein set .
+A prompt named with
+.Li @
+need not be listed in the role's
+.Cm prompts .
+Project prompts are named
+.Li project:NAME .
 .El
 .Pp
 An argument that begins with a dash is treated as an option unless it follows
@@ -1228,44 +1249,42 @@ After a thread starts, a fresh launch resets new-thread selections to the safe
 defaults.
 .Pp
 .Ic /model
-lists favorite models, recently used models, the routes of the role, and routes
-that the role does not allow yet.
+lists favorite models, recently used models, and all configured routes.
 Every route entry displays the model, context size, readiness, and pricing or
-billing information, including for routes that are not ready or not yet allowed.
+billing information, including for routes that are not ready.
 .Aq Tab
 adds a model to the favorites or removes it.
 The list can be viewed while the thread is working, but the model can be changed
 only when it is done.
 .Ic Ctrl-S
-sets an already-allowed usable route as the default lead model for the active
-role only when doing so adds no permissions.
+sets a usable route as the default model for the active role only when doing so
+adds no permissions.
 For example, changing from a non-metered default to a metered default requires
 confirmation through
 .Ic /role .
 .Ic /role
 lists the roles.
 In a thread, selecting another role first lists every permission increase, and
-then continues in a copy after confirmation.
+then applies it in place after confirmation.
 .Aq Right
 shows the role page.
 The settings are grouped under Model, Access, Subagents, and Limits.
-Lead model manages both the default route and
-.Cm preferred_model ;
-see
+Default model manages the role's default route; see
 .Cm role .
 Source & Files contains the prompt and JSON settings entries.
-Project roles are read-only.
+Project prompts are read-only.
 .Pp
 Each
-.Cm Specialist roles
-choice shows the role's purpose and capability (read-only, writable, or web),
-plus its effort and default model when set.
+.Cm Specialist prompts
+choice shows the prompt summary and suggested effort.
 After
 .Cm none ,
 the built-in
 .Cm explore
-role appears first.
-Project roles are marked as requiring explicit opt-in.
+prompt appears first.
+Project prompts are listed as
+.Li project:NAME
+and cannot replace a user or built-in role or prompt.
 .Pp
 When MCP servers are configured or authorized,
 .Cm Capabilities
@@ -1317,8 +1336,7 @@ Changes remain pending until you press
 This saves all pending changes as one atomic batch.
 If the batch increases permissions, Skein first shows one confirmation for the
 whole batch.
-It lists every added permission, roles that inherit from this role, and any
-pruning of dependent settings.
+It lists every added permission.
 .Aq Enter
 saves all changes;
 .Aq Esc
@@ -1377,20 +1395,10 @@ of the thread that started the subagent.
 Changes that a subagent makes in response to your own message are undone in the
 subagent's thread.
 .Pp
-By default, subagents inherit the lead thread's role.
-When a user-owned lead role sets
-.Cm delegate_roles ,
-the lead may assign a subagent to an explicitly listed specialist role
-.Pq or only via Fl w No or Ic /with No when Cm auto_delegate No is Li false .
-Effective subagent permissions, file views, routes, turn limits, concurrency,
-and spending thresholds are always the intersection of the lead's permissions,
-the specialist's restrictions, and your delegation policy.
-Project-defined roles in
-.Pa .skein/roles
-require explicit per-project, per-role opt-in in
-.Cm allow_project_roles .
-Existing subagent threads keep their recorded role on continuation and fork.
-.Pp
+A subagent's access, file view, turn limits, concurrency, and spending
+thresholds come from the lead's current recorded access.
+A subagent can use only models the user allowed for subagents in the thread's
+access, and only providers already confirmed for the thread.
 Before it builds
 .Cm delegate
 offers, Skein checks route readiness using local evidence only.
@@ -1398,17 +1406,31 @@ Routes known to be not ready are excluded, and the turn prints a notice that
 names each excluded route and the reason.
 Routes whose remote status cannot be verified offline remain eligible for
 offers and use; their remote status is still unverified.
+Routes whose provider is not confirmed for the thread are not offered to the
+model.
 .Pp
-An automatic
+A lead may choose a specialist prompt only when it is listed in the role's
+.Cm prompts .
+Built-in prompts and your own role prompts can be chosen; a project prompt is
+listed as
+.Li project:NAME .
+A specialist prompt supplies only text and an effort.
+Access and limits still come from the lead, and a prompt never grants authority.
+You may name any prompt with
+.Fl w
+or
+.Ic /with ,
+even when the role does not list it for the model.
+Existing subagent threads keep their prompt, model, and mode on continuation
+and fork, and stay within the lead's current access.
+.Pp
+A
 .Cm delegate
-request must name a
+request without
 .Cm model
-when the lead's current route is not allowed for subagents.
-For a specialist role, a request without
-.Cm model
-is also rejected when neither the specialist's
-.Cm preferred_model
-nor the lead's route is eligible.
+uses the lead's current route when it is allowed for subagents, or otherwise
+the first allowed subagent model.
+A model outside the allowed list is rejected before any subagent starts.
 Skein lists the eligible routes instead of silently selecting another one.
 .Pp
 In a role with
@@ -1416,7 +1438,7 @@ In a role with
 a subagent can read public web pages instead of files.
 It starts from an address in one of your messages and can follow links on the
 pages it opens.
-It has no access to your files, and does not receive the role's prompt or piped
+It has no access to your files, and does not receive the lead's prompt or piped
 input.
 A task for such a subagent is rejected if it copies names, numbers, or phrases
 that the model found only in files or command output.
@@ -1580,11 +1602,9 @@ which can read the current directory, and
 which can also change files in it.
 When it creates
 .Cm look ,
-it adds only subscription routes with a stored sign-in and a recorded
-confirmation that additional charges are disabled.
-Unauthenticated or unconfirmed subscription routes are not automatically added
-to
-.Cm look .
+its default model is the first confirmed subscription route or metered route
+with a key.
+Unauthenticated or unconfirmed subscription routes are not used.
 .Ss Routes
 A route defines one way to reach one model:
 .Pp
@@ -1701,21 +1721,31 @@ request.
 The fields are stored in the thread, so never include a key.
 .El
 .Ss Roles
-A role defines the purpose of a thread and its permissions.
-.Pp
+A role is a saved set of settings and a system prompt, copied into a thread when
+it starts.
+Every role starts from the built-in
+.Cm look
+settings and overrides individual keys.
+Settings that are not specified use the defaults described here.
 The prompt can be stored in a separate file next to the settings, such as
 .Pa roles/review.md .
 If its first line begins with
 .Sq # ,
 that line is the description of the role and is not sent to the model.
-A role that consists only of such a file inherits its settings from
-.Cm look .
-If you define only the settings of a built-in role, it keeps its built-in
-prompt.
+If a JSON settings file also sets
+.Cm system_prompt
+and a prompt file exists, Skein rejects the role; remove one of them.
 .Pp
-A project can define roles in
+A project can define prompts in
 .Pa .skein/roles ,
 at the top of its repository or in one of its directories.
+A project
+.Pa .md
+file supplies only prompt text.
+A project
+.Pa .json
+file is ignored with a visible notice.
+A project prompt cannot replace a user or built-in role or prompt.
 The built-in roles are
 .Cm audit ,
 .Cm debug ,
@@ -1726,38 +1756,37 @@ The built-in roles are
 .Cm talk ,
 and
 .Cm test .
-If several roles have the same name, your own takes precedence over the
-project's, and the project's over the built-in one.
+Your own role with the same name takes precedence over the built-in one.
 .Pp
 .Cm explore
-is a read-only specialist for fast codebase reconnaissance.
-It inherits from
-.Cm look
-and sets the preferred reasoning effort to
+is a prompt for fast codebase reconnaissance with a suggested effort of
 .Cm low .
-Its default limits are 10 requests, 25 command calls, and 180 seconds per turn;
-lower inherited limits still apply.
-Its prompt directs it to use targeted discovery and narrow searches, report
-exact file and line citations, and identify open gaps.
+The other specialist prompts in
+.Cm audit ,
+.Cm debug ,
+.Cm plan ,
+.Cm research ,
+.Cm review ,
+and
+.Cm test
+supply only a prompt and effort when a lead chooses them as subagent prompts;
+access and limits come from the lead.
+The delegation style defaults to
+.Cm selective
+for
+.Cm look ,
+.Cm edit ,
+and most other roles, and to
+.Cm balanced
+for
+.Cm research ,
+.Cm review ,
+and
+.Cm audit .
 .Pp
 .Cm talk
 is intended for conversation.
-It uses the routes of
-.Cm look ,
-but has no file access and does not inherit the prompt of
-.Cm look .
-If no role is named, a new thread uses
-.Cm look
-or, where the current directory cannot be exposed to commands, such as the home
-directory,
-.Cm talk .
-A project cannot override either of these two roles.
-.Cm talk
-also inherits the
-.Cm web
-and
-.Cm search
-settings of
+It has no file access and does not inherit the prompt or settings of
 .Cm look .
 To enable web access for
 .Cm talk
@@ -1766,24 +1795,77 @@ only, use
 A thread in this role is not tied to a directory, and continues if the directory
 in which it was started is moved or deleted.
 .Pp
-Project roles and built-in roles always inherit from one of your own roles.
-They can define a prompt, lower the limits, suggest an effort, or remove file
-access by setting
-.Cm view
-to
-.Li null .
-Only your own roles determine which providers receive your files, what can be
-changed and how much can be spent.
+If no role is named, a new thread uses
+.Cm look .
+In Skein's own configuration or state directory, the default is
+.Cm talk .
+Starting in the directory named by
+.Ev HOME
+with a role that has file access starts the thread with
+.Li files: none
+and displays a notice that explains the excluded directory.
+The role page shows
+.Li no local files here
+with the same reason.
+A thread with file access started in another excluded directory is rejected
+before any thread is created.
 .Pp
 .Bl -tag -width indent -compact
-.It Cm like
-The role to inherit from.
-It must be one of your own roles and define
-.Cm routes .
-Settings that are not specified are inherited, including each limit
-individually, and the inherited prompt precedes the role's own.
-.It Cm about
-A description of the role, if the prompt file has no heading.
+.It Cm model
+The default route for a new thread in this role, if any.
+Any configured route can be chosen for a thread independently of its role.
+.It Cm files
+.Li none , read
+or
+.Li edit
+for the thread's directory.
+.It Cm also_read
+Additional readable directories, separated by commas, or
+.Li none .
+.It Cm web
+If
+.Li true ,
+subagents can read public web pages.
+.It Cm search
+The name of a search service that subagents can use, or
+.Li off .
+It does not require
+.Cm web .
+Without
+.Cm web ,
+a subagent sees a few passages from each page found, and cannot open the pages.
+.It Cm subagents
+The routes the model may use for subagents, separated by commas.
+If absent, only the thread's own model is allowed.
+With
+.Li none
+or an empty list, the model cannot start subagents.
+.It Cm prompts
+Prompt names that the model may choose for subagents, separated by commas, or
+.Li none .
+Built-in prompts and your own role prompts can be listed; project prompts
+appear as
+.Li project:NAME .
+.It Cm clarify
+If
+.Li true ,
+the model may pause a turn to ask a clarification question via
+.Li ask_user .
+.It Cm mcp
+List of external local stdio MCP server names (defined under
+.Pa ~/.config/skein/mcp/ )
+authorized for this role.
+.It Cm tools
+List of custom executable tool names (defined under
+.Pa ~/.config/skein/tools/ )
+authorized for this role.
+.It Cm tool_guidance
+Whether new threads with file access persist deterministic guidance
+for Skein's 14-tool local CLI catalog
+.Pq defaults to Li true .
+Existing threads retain their persisted guidance when installed tools change
+until explicitly adopted with
+.Fl C .
 .It Cm effort
 The preferred reasoning effort, if the model supports it.
 An effort that you select yourself takes precedence.
@@ -1794,188 +1876,29 @@ The delegation style:
 .Li balanced
 or
 .Li aggressive .
-If the role inherits settings, an omitted key inherits this setting too.
-A null value clears an inherited style and uses the default for the role name.
-Without an explicit or inherited value,
-.Cm look
-and
-.Cm edit
-default to
-.Cm selective ;
-.Cm research ,
-.Cm review
-and
-.Cm audit
-default to
-.Cm balanced ;
-other roles default to
-.Cm selective .
-Only your own roles can set this.
-.It Cm routes
-The names of the routes that may receive the data this role reads.
-The first one is used unless
-.Cm preferred_model
-is set or you select another.
-.It Cm preferred_model
-Optional preferred route name within
-.Cm routes .
-Only your own roles can set this.
-.It Cm subagents
-The routes the model may use for subagents.
-The default is the thread's own route and all routes of the role that are not
-metered.
-Capable models tend to select a subagent of their own kind, even for simple
-reading.
-To have a capable model lead while smaller ones read, name only the smaller ones
-here.
-With
-.Li [] ,
-the model cannot start subagents.
-.It Cm delegate_roles
-Optional list of specialist role names that this lead role is allowed to
-delegate to.
-Only your own roles can set this.
-Effective subagent permissions, routes, and limits are always the intersection
-of the lead's permissions, the specialist's restrictions, and your delegation
-policy.
-.It Cm auto_delegate
-Whether the model may automatically choose among
-.Cm delegate_roles
-(defaults to
-.Li true
-when
-.Cm delegate_roles
-is non-empty).
-Set to
-.Li false
-to restrict specialist selection to explicit
-.Fl w
-or
-.Ic /with
-requests.
-Only your own roles can set this.
-.It Cm allow_project_roles
-Explicit project-scoped opt-in list of project-defined roles in
-.Pa .skein/roles
-permitted for delegation, stored as
-.Ql /canonical/project/path:role
-(every role name must also appear in
-.Cm delegate_roles ).
-Running
-.Ql skein role -s allow_project_roles=NAME ROLE
-inside a project automatically scopes
-.Ar NAME
-to that project's canonical root directory so opting into a role in one
-repository never authorizes a role of the same name in another repository.
-Without opt-in, project roles are never eligible for delegation, even if they
-shadow a built-in role name.
-Only your own roles can set this.
-.It Cm clarify
-If
-.Li true ,
-the model may pause a turn to ask a clarification question via
-.Li ask_user .
-Only your own roles can set this.
-.It Cm mcp
-List of external local stdio MCP server names (defined under
-.Pa ~/.config/skein/mcp/ )
-authorized for this role.
-Only your own roles can set this.
-.It Cm tools
-List of custom executable tool names (defined under
-.Pa ~/.config/skein/tools/ )
-authorized for this role.
-Only your own roles can set this.
-.It Cm tool_guidance
-Whether new threads with a local command view persist deterministic guidance
-for Skein's 14-tool local CLI catalog
-.Pq defaults to Li true .
-Existing threads retain their persisted guidance when installed tools change
-until explicitly adopted with
-.Fl C .
-Only your own roles can set this.
-.It Cm web
-If
-.Li true ,
-subagents can read public web pages.
-Only your own roles can set this.
-.It Cm search
-The name of a search service that subagents can use.
-Only your own roles can set this.
-It does not require
-.Cm web .
-Without
-.Cm web ,
-a subagent sees a few passages from each page found, and cannot open the pages.
+See
+.Cm delegate .
 .It Cm system_prompt
 The prompt, which precedes your messages.
-.It Cm view
-What commands can access.
-Without a view, the model has no access to files and cannot run commands.
-It can then start subagents only to retrieve public material, if
-.Cm web
-or
-.Cm search
-is set.
-Web subagents require macOS, as commands do.
-.Pp
-.Cm read
-lists the directories that can be read.
-.Li \&.
-is the directory in which the thread is started; all others are absolute paths,
-such as the installation directory of a toolchain.
-If a directory in your
-.Ev PATH
-is inside one of them, it is searched for programs.
-If
-.Pa .cargo/registry
-is one of them,
-.Ic cargo
-uses that registry.
-.Cm write
-lists those of the directories in which files can also be changed.
-.Cm timeout_seconds
-is the timeout for one command, 60 by default, and
-.Cm max_output_bytes
-is the amount of its output that is kept, 16384 by default.
-.Pp
-If a read-only role names a view that contains an excluded directory, such as
-the directory named by
-.Ev HOME ,
-and
-.Cm web
-or
-.Cm search
-is enabled, Skein runs the thread without local file access.
-It uses
-.Cm view
-.Li null
-for that thread.
-The lead runs no local commands.
-Only web or search subagents can retrieve public material.
-Skein removes any prompt inherited from a file-reading parent and keeps only
-the role's own prompt.
-It displays and records an explicit notice that explains the excluded
-directory.
-If neither
-.Cm web
-nor
-.Cm search
-is enabled, Skein rejects the thread while planning it.
-It creates no thread and sends no request.
+.It Cm about
+A description of the role.
 .It Cm limits
-The limits for one turn:
-.Cm max_requests ,
+The limits for one turn and one command:
+.Cm requests ,
 20 by default;
-.Cm max_tool_calls ,
+.Cm commands ,
 40 by default;
-.Cm max_wall_seconds ,
+.Cm seconds ,
 600 by default and at most 28800 (eight hours);
-.Cm max_subagent_requests ,
+.Cm command_seconds ,
+60 by default;
+.Cm output_bytes ,
+16384 by default;
+.Cm subagent_requests ,
 100 by default for all subagents together;
-.Cm max_searches ,
+.Cm searches ,
 40 by default, divided equally among the subagents; and
-.Cm max_subagent_concurrency ,
+.Cm concurrency ,
 8 by default (1 to 8) for simultaneously running subagents.
 Each subagent is also subject to the other limits, and must finish within the
 time limit of the thread that started it.
@@ -1990,9 +1913,9 @@ A model attempt that local preflight rejects before anything is sent has
 .Li not_sent
 status.
 These attempts do not count toward
-.Cm max_requests
+.Cm requests
 or
-.Cm max_subagent_requests .
+.Cm subagent_requests .
 Skein allows at most eight such local rejections in one turn.
 A lead turn also ends after eight
 .Cm delegate
@@ -2028,13 +1951,38 @@ Example of a role that reads the current directory, in
 .Pa ~/.config/skein/roles/look.json :
 .Bd -literal -offset indent
 {
-  "routes": ["claude", "sonnet"],
+  "model": "sonnet",
+  "files": "read",
   "system_prompt": "Answer from the files. Name file and line.",
-  "view": {"read": ["."]},
-  "limits": {"max_requests": 20, "max_tool_calls": 40,
-             "max_wall_seconds": 600}
+  "limits": {"requests": 20, "commands": 40, "seconds": 600}
 }
 .Ed
+.Ss Instructions
+Native instruction files come from
+.Pa AGENTS.md
+in
+.Pa ~/.config/skein
+for the user, and from
+.Pa AGENTS.md
+files in the thread's directory and its readable ancestors for the project.
+Project files are loaded from the root-most readable ancestor down to the
+thread's directory, stopping at a
+.Pa .git
+directory or the edge of the thread's read view.
+An online subagent receives no instruction files.
+.Pp
+Skein reads each file completely, without the command output limit, up to
+256 KiB for one file and 1 MiB in total.
+A symbolic link, a non-regular file, invalid UTF-8, or a file over either limit
+is rejected before any request is sent.
+User instructions come first, then project instructions from root to leaf.
+The complete contents and their provenance are recorded in the thread journal
+before a request uses them, so a recorded request can be reproduced.
+Only the latest snapshot is included in a request, as an untrusted user-history
+note; it grants no authority and is not a system prompt.
+.Pa AGENTS.md
+is a protected name in the command sandbox, so commands cannot modify it.
+The same rules apply to every provider and to file-reading subagents.
 .Ss Search services
 Example of a search service, in
 .Pa ~/.config/skein/search/parallel.json ,
@@ -2102,18 +2050,18 @@ Ask about a change and save the answer to a file:
 .Pp
 .Dl $ git diff | skein ask \(dqWhat could break?\(dq > answer.md
 .Pp
-Review uncommitted changes, and create a role that inherits from
+Review uncommitted changes, and create a role from the settings of
 .Cm edit :
 .Pp
 .Dl $ skein ask -r review \(dqWhat is wrong with this change?\(dq
 .Dl $ skein role -e -r edit docs
 .Pp
-Create a role with a longer time limit, find an inexpensive model and allow the
-role to use it:
+Create a role with a longer time limit, find an inexpensive model, and use it:
 .Pp
-.Dl $ skein role -r edit -s minutes=60 patient
+.Dl $ skein role --accept-permissions -r edit -s seconds=3600 patient
 .Dl $ skein add -l deepseek
-.Dl $ skein add -r patient deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8
+.Dl $ skein add deepseek/deepseek-v4.1-flash-1214@deepinfra/fp8
+.Dl $ skein ask -r patient -m deepseek-v4-1-flash-1214 \(dqExplain the build.\(dq
 .Pp
 Ask about an image:
 .Pp
@@ -2256,7 +2204,7 @@ If OpenRouter reports HTTP 503 and the attempt incurred no charge,
 retries up to three times in a row, after the delay requested by the provider or
 after 2, 5, and 15 seconds.
 Each attempt counts toward
-.Cm max_requests .
+.Cm requests .
 If the provider requests a delay of more than a minute, the turn ends.
 A request whose response was lost is never repeated without your instruction.
 .Ss Claude subscriptions
@@ -2273,8 +2221,7 @@ is
 ultimately billed can only be observed.
 The token count of a response that was stopped is too low.
 .Ss Changing files
-In a role whose view includes
-.Cm write ,
+In a thread whose recorded access allows changing files,
 commands can change all files in those directories, except for
 .Pa .git ,
 .Pa *.git ,
@@ -2384,10 +2331,8 @@ consume the remaining input unless it is redirected from
 On Linux and
 .Fx ,
 sandboxing is not implemented, so commands and Claude Code are not available.
-Only roles whose
-.Cm view
-is
-.Li null
+Only threads with
+.Li files: none
 can be used.
 .Pp
 Terminals that do not rewrap lines when the window is resized, such as xterm,

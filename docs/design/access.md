@@ -51,11 +51,11 @@ Every role starts from the built-in `look` settings and overrides individual key
 { "model": "claude", "files": "edit", "web": true,
   "also_read": ["~/.cargo/registry"],
   "subagents": ["claude", "local"],
-  "limits": { "requests": 40, "commands": 80, "minutes": 30, "command_seconds": 300 },
+  "limits": { "requests": 40, "commands": 80, "seconds": 1800, "command_seconds": 300 },
   "system_prompt": "You are a software engineering assistant." }
 ```
 
-The converter maps `max_requests` to `requests`, `max_tool_calls` to `commands`, `max_wall_seconds` to `minutes`, and `view.timeout_seconds` to `command_seconds`. It must not round a limit up.
+The converter maps `max_requests` to `requests`, `max_tool_calls` to `commands`, `max_wall_seconds` to `seconds`, and `view.timeout_seconds` to `command_seconds`. It must not round a limit up.
 
 ### Command line
 
@@ -121,22 +121,7 @@ $ skein fork -b 3 parser              # only branch the history
 
 ## Approved guarantee text
 
-This text is quoted for the record and is not in force. Each stage moves the rules that it implements into `DESIGN.md`, with tests that cite their IDs, starting with stage 2. A link then replaces the moved text here. The uppercase keywords have the meanings defined by BCP 14 ([RFC 2119](https://www.rfc-editor.org/rfc/rfc2119) and [RFC 8174](https://www.rfc-editor.org/rfc/rfc8174)) once a rule is in `DESIGN.md`.
-
-- **PERM-01** Only the user's own settings, commands or confirmation MAY increase a thread's access.
-- **PERM-02** A project MAY supply only prompt text, which the user MUST select or allow by name.
-- **PERM-03** A project prompt MUST NOT replace a user's or built-in role or prompt.
-- **PERM-04** A thread MUST keep its recorded access until the user changes it. Skein MUST record a change before acting under it.
-- **PERM-05** A model MUST NOT select or increase access. It MAY select a prompt the user allowed, and MAY request access from the user.
-- **PERM-06** A thread MUST use only the model the user chose, and its subagents only models the user allowed. Routes MUST NOT fall back to other routes.
-- **PERM-07** Skein MUST obtain confirmation of each new provider before sending it any part of the thread, including through a subagent.
-- **PERM-08** Skein MUST obtain explicit consent to continue after a change to the recorded directory, or to the endpoint, account, model or provider of a route or search service.
-- **PERM-09** Skein MUST list every increase in access and obtain consent before applying it. A typed command is consent only to the increases it names.
-- **PERM-10** Consent MUST cover only the change and thread state shown. If either differs, Skein MUST NOT apply it.
-
-CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01 say "the thread's access" instead of "role". The owner reviews their exact wording before stage 3.
-
-The rules in JRN, COST, CTX, DEL, and WORK, and WEB-02 to WEB-09, stay unchanged, except the words "role prompt" in WEB-02, which follow the new definition of Role. In CMD, only CMD-01 changes its wording, because it refers to roles.
+The owner approved moving these rules into [DESIGN.md](../../DESIGN.md#permissions-and-consent), retiring the old fork-required `PERM-04`, and assigning the recorded-access rule `PERM-13`. The rules in JRN, COST, CTX, DEL, and WORK, and WEB-02 to WEB-09, stay unchanged, except the words "role prompt" in WEB-02, which follow the new definition of Role. In CMD, only CMD-01 changes its wording, because it refers to roles.
 
 ## Removals
 
@@ -179,37 +164,33 @@ Stages 2, 3, 4, and 5 are compared with release builds of the preceding commit: 
 
 ## Open questions and risks
 
-These points were added after the approval. They do not change the approved guarantee text.
+These points were added after approval. The implementation resolves them as follows; the approved guarantee text is in `DESIGN.md`.
 
-### Details to settle
+### Resolved decisions
 
-- **Directory:** `Access` does not list the thread's directory. The directory can stay in `Terms`, but consent and the check of pending commands must compare it, as the current check does.
-- **Increases:** stage 1 defines for each field what counts as an increase. Paths are compared by containment of the recorded canonical paths, not by equality. A missing limit or spending threshold never counts as lower than a recorded one.
-- **Time limits:** roles store seconds, and the example uses minutes. Some values cannot be converted exactly. Keeping seconds avoids this; the example and the converter mapping should use seconds.
-- **Stages 2 and 3:** roles keep their authority until stage 4. From stage 2, the recorded access already takes precedence over a later edit of the role.
-- **Old records:** whether the flat `Terms` fields are accepted only when reading and every new record writes `Access`, or both shapes may be written to old threads.
-- **Old threads and limits:** taking the default limits for a record that lacks them can raise a limit the old role set lower. Migration can take the lower of the old role's limit and the default, because the role files still exist then.
-- **Increasing during work:** an explicit increase from another terminal while the worker has a journaled command pending is not covered by the reduction rule. Either the increase waits for the turn or the pending command does not run.
-- **Provider confirmation:** the design replaces per-role provider lists with confirmation of each new provider for a thread. Where the confirmation is recorded, whether a fork inherits it, and how a new thread's first send and a subagent's first use obtain it are not yet specified.
-- **New thread and provider confirmation:** whether choosing the model on the new-thread screen is the confirmation that PERM-07 requires before the first send, or whether the first send asks.
-- **Subagent models and providers:** a role's subagent list allows models; a provider still needs confirmation before it receives thread material. The first subagent on an unconfirmed provider asks.
-- **Stage 6 record:** "this turn" is a scoped grant with an expiry. Either reserve it in the record design or state that stage 6 adds a record type. A message queued during a turn joins that turn, so the permission ends with the turn, not with the next message.
-- **`-C` display:** moving the thread's own directory removes the old one from the view. The diff should show the removal as well as the addition.
-- **`skein set` names:** the syntax for naming a spending threshold or a provider when the command has to print the command that names everything.
-- **PERM-01:** "settings" seed new threads; existing threads change only by command or confirmation. The wording needs review before the rule moves.
-- **Missing text:** the new wording of CMD-01, SUB-01, SUB-07, TOOL-02, WEB-01, and SRCH-01, and the words "role prompt" in WEB-02, are not written. The definition of "Role", REQ-05, and the architecture sections about permissions, roles, and routes also need review. The owner reviews all of it before stage 3.
-- **Rule numbers:** the new PERM-04 states a different rule, and `DESIGN.md` forbids reusing a retired ID. The proposal is to retire PERM-04 and give the new rule the next unused number. PERM-02, PERM-03, and PERM-06 keep their subjects and numbers. The new rule lands with stage 2, when recorded access takes precedence over the role. The owner decides this with the missing text.
+- **Directory:** The directory stays in `Terms`. Consent and the pending-command check compare it separately; `Access` does not include it. Moving the directory with `-C` records the new directory and complete access note, so the removed old path is absent from the displayed access.
+- **Increases:** `Access::diff` names every field and compares paths by containment of recorded canonical paths. A noncanonical path never counts as covered. Missing limits or thresholds take conservative defaults and never count as lower than a recorded value.
+- **Time limits:** Roles store seconds. The converter maps `max_wall_seconds` to `seconds` and `view.timeout_seconds` to `command_seconds` without rounding up. The manual example uses seconds.
+- **Old records:** Flat `Terms` fields are accepted only when reading old journals. Every new `Terms` record writes `Access`. `legacy` records clamp the conservative defaults against the role limits when the thread is first continued.
+- **Old threads and limits:** `clamp_legacy_access` takes the lower of the default and the role limit when the role file is still available. If the role is gone, the conservative defaults stay.
+- **Increasing during work:** A pending command never runs under newer or wider access or a different directory. The replay check in `journal.rs` compares the terms before and after the pending intent and forces a new model call instead of executing the pending command.
+- **Provider confirmation:** Confirmed providers are recorded in `Terms.confirmed_providers` with a protocol version. The lead's first provider is confirmed on its first send; a fork copies the recorded confirmations. A new provider requires explicit consent (`--provider`, `skein set THREAD provider=...`, or a terminal question) before it receives any part of the thread. Subagent providers must already be confirmed for the thread; model-chosen offers on unconfirmed providers are excluded, and user `-w` names ask or require `--provider`. Entries written by older journals without the current protocol version are trusted only when a non-`not_sent` model receipt proves the provider received the thread.
+- **New thread and provider confirmation:** Choosing the model for a new thread is the user's choice of its lead provider, and the first send records that provider as confirmed. A provider added later asks once for the thread.
+- **Subagent models and providers:** A role's `subagents` list allows models, not providers. A model-chosen subagent on an unconfirmed provider is not offered; naming one with `-w` asks before the turn starts, or requires `--provider` without a terminal.
+- **`-C` display:** Moving the thread's own directory removes the old path from the recorded access and prints the new directory as an addition; the complete access note shows that the old path is gone.
+- **`skein set` names:** `provider=PROVIDER`, `metered=yes`, `stop=AMOUNT`, and `warn=AMOUNT` name the settings that a non-interactive refusal must include. The refusal prints a command that names every disclosure and change.
+- **PERM-01 and missing text:** The owner approved moving the access guarantees into `DESIGN.md`, retiring the old `PERM-04`, assigning `PERM-13` to recorded access, and updating the related rule and architecture text. `DESIGN.md` now defines Role as a saved preset copied into a thread.
+- **Rule numbers:** Old fork-required `PERM-04` is retired and not reused. The recorded-access rule is `PERM-13`. `PERM-02`, `PERM-03`, and `PERM-06` keep their numbers and subjects.
+- **Role previews and default model:** A role's default model is part of its saved preset. Previewing or editing a role lists a default model change that makes new threads spend money or send to another recipient. `--from` compares what applying a role to an existing thread allows; applying a role keeps the thread's model, so it excludes the default model difference. `role -s` changes the saved preset and requires terminal confirmation for additional permissions; `--preview` lists gains without writing, and `--accept-permissions` accepts gains already confirmed by the application.
+- **Role model selection in the application:** Choosing a route for an existing thread confirms each new provider and metered-spending change with a second Enter, then carries that exact confirmation to `skein model`. The application no longer accepts metered spending or infers a provider silently. All configured routes are listed independently of roles.
+- **Project prompts:** Project `.md` files remain inspectable prompt-only roles, but a specialist prompt must use the canonical `project:NAME`; a bare project name is rejected when resolving prompts. Built-in names never fall through to project prompts even when the user's look role is missing.
+- **Default route and conversion:** Role display, previews, and execution share one effective default route: the role's chosen route or the first readable configured route. On systems without sandboxing, roles default to files none. Conversion leaves a legacy role unchanged with a notice unless its view is exactly representable, including reading the thread directory.
+- **Instruction reads:** Instruction loading canonicalizes authorized roots, fails closed when repository metadata cannot be read, and opens each file below an authorized root with no-follow directory descriptors.
 
-### Unverified assumptions
+### Remaining future work
 
-- The benefit for the prompt cache is inferred from the measurement in DeepSeek Harness and from Skein's code. It has not been measured in Skein.
-- The original findings come from reading code. No Skein tests were run for them.
-
-### Compatibility risks
-
-- Published prompt versions are frozen, because they verify the hashes of recorded requests. The history note needs a new version.
-- `Terms.web` identifies an online subagent without access to the user's files. Using it for a lead's permission would violate WEB-02.
-- The user's role files are never converted without confirmation.
+- **Stage 6 record:** Requests from the model for exact access ("this turn", "this thread", or "deny") are not part of v0.6.0. A future stage that adds them must define the scoped grant record and expiry. A message queued during a turn joins that turn, so a turn-scoped permission ends with the turn.
+- **Prompt cache measurement:** The cache benefit is inferred from the design and DeepSeek Harness measurements. Skein records cached tokens (COST-08), but a controlled real-provider measurement remains future work.
 
 ## Alternatives considered
 

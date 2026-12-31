@@ -20,19 +20,19 @@ readers MUST ignore unknown fields.
 | Command | Version field |
 |---|---|
 | `SKEIN_ERRORS=json skein ...` (on failure) | `skein_error: 1` |
-| `skein list -j [-a] [NAME]` | `skein_list: 2` |
-| `skein show -j NAME` | stream of `v: 2` lines |
+| `skein list -j [-a] [NAME]` | `skein_list: 3` |
+| `skein show -j NAME` | stream of `v: 3` lines |
 | `skein show -j NAME` on a version 1 thread | `skein_export: 1` |
 | `skein add -j -l WORDS` | `skein_add: 1` |
 | `skein add -j MODEL` | `skein_add: 1` |
-| `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 1` |
-| `skein set -j THREAD` | `skein_set: 1` |
-| `skein set -j THREAD setting=value...` | `skein_set: 1` |
-| `skein set --preview THREAD setting=value...` | `skein_set_preview: 1` |
-| `skein role -j` | `skein_role: 1` |
-| `skein role -j NAME` | `skein_role: 3` |
-| `skein role --preview [-j] [--prune] [-s ...] NAME` | `skein_role_preview: 1` |
-| `skein role --preview --from OLD [-j] NAME` | `skein_role_preview: 1` |
+| `skein model -j [-a] [-r ROLE] [-e EFFORT] [NAME]` | `skein_model: 2` |
+| `skein set -j THREAD` | `skein_set: 2` |
+| `skein set -j THREAD setting=value...` | `skein_set: 2` |
+| `skein set --preview THREAD setting=value...` | `skein_set_preview: 2` |
+| `skein role -j` | `skein_role: 2` |
+| `skein role -j NAME` | `skein_role: 4` |
+| `skein role --preview [-j] [-s ...] NAME` | `skein_role_preview: 2` |
+| `skein role --preview --from OLD [-j] NAME` | `skein_role_preview: 2` |
 | `skein cost -j` | `skein_cost: 1` |
 | `skein stats -j` | `skein_stats: 1` |
 | `skein delegate -j [-r ROLE] [THREAD]` | `skein_delegate: 1` |
@@ -104,11 +104,11 @@ complete suggested command or null.
 | `error` | `string` | required |
 | `try` | `string`\|`null` | required |
 
-## `skein_list` (version 2)
+## `skein_list` (version 3)
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_list` | integer `2` | required |
+| `skein_list` | integer `3` | required |
 | `threads` | `array<ThreadRecord>` | required |
 
 `ThreadRecord` fields:
@@ -157,17 +157,16 @@ complete suggested command or null.
 | `piped` | `string` | optional (omitted when null) |
 | `after` | `integer` | optional (omitted when null) |
 
-`subagent` was added to `ThreadRecord` without changing the version; readers of version 2 MUST ignore it
-if they do not use it. No existing field changed.
+`subagent` is part of `ThreadRecord` in version 3. Readers MUST ignore unknown optional fields.
 
-## `show -j` event stream (version 2)
+## `show -j` event stream (version 3)
 
 Each line is a JSON object. Lines are separated by newlines; the final line of a command that does not
 follow the thread is a `state` event. Common envelope fields:
 
 | Field | Type | Presence |
 |---|---|---|
-| `v` | integer `2` | required |
+| `v` | integer `3` | required |
 | `thread` | `string` | required |
 | `event` | `string` enum below | required |
 | `[seq]` | `integer` | optional; omitted when the event is not derived from a numbered record |
@@ -189,6 +188,7 @@ The event bodies are:
 |---|---|
 | `began` | `role: string\|null`, `version: string\|null`, `forked_from: Origin\|null` |
 | `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set, `[delegation: DelegationStyle]` omitted when null, `[view_notice: string]` omitted when null, `[access: Access]`, `[prompts: array<string>]` |
+| `instructions` | `instructions: array<Instruction>` |
 | `model` | `model: string`, `base_url: string` |
 | `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
 | `request` | `id: string`, `payer: Payer` |
@@ -213,6 +213,10 @@ The event bodies are:
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
 
 `delegation` is the delegation style in effect for the thread. The key is optional and is omitted when null.
+
+`Instruction` describes one instruction file loaded for the thread: `source: "user"|"project"`,
+`path: string`, `sha256: string`, `bytes: integer`, `text: string`. The `instructions` event replaces the
+current instruction snapshot with the complete ordered list; a later snapshot supersedes earlier ones.
 
 `Access` is the complete recorded authority of a thread:
 
@@ -278,13 +282,15 @@ Written by `show -j` for a thread in the old journal format, and by `journal::ex
 | Field | Type | Presence |
 |---|---|---|
 | `skein_export` | integer `1` | required |
-| `format` | integer `1` or `2` | required |
+| `format` | integer `1`, `2`, or `3` | required |
 | `tail` | `string` | required |
 | `records` | `array<object>` | required |
 
-For `format: 1`, each record is an old event object. For `format: 2`, each record has an optional `at`
-(`integer`, omitted when unknown) and a flattened journal record with `kind: string` and fields defined by
-that kind. `tail` is `clean`, `torn: …` or `corrupt: …`.
+For `format: 1`, each record is an old event object. For `format: 2` and `format: 3`, each record has an
+optional `at` (`integer`, omitted when unknown) and a flattened journal record with `kind: string` and fields
+defined by that kind. Format `3` is written by this version and adds the `instructions` record kind with an
+`instructions: array<Instruction>` field, using the definition under `show -j`. Format `2` was written by
+older versions. `tail` is `clean`, `torn: …` or `corrupt: …`.
 A `terms` record written by this version contains `access` as defined under `show -j`. A `terms` record
 written by an older version has flat `reads`, `writes`, `web`, `search`, `mcp` and `tools` fields and no
 `access` field; readers MUST accept both and MUST apply the conservative defaults for missing fields.
@@ -299,36 +305,40 @@ Provider form (`skein add -j MODEL`): `skein_add: 1`, `model: string`, `efforts:
 
 `ModelSummary`: `name: string`, `about: string`.
 
-## `skein_set` (version 1)
+## `skein_set` (version 2)
 
 Listing form, `skein set -j THREAD`:
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_set` | integer `1` | required |
+| `skein_set` | integer `2` | required |
 | `thread` | `string` | required |
 | `role` | `string` | required |
 | `fields` | `array<SetField>` | required |
 
 `SetField`: `key: string`, `value: string`, `at: integer|null` (the time the value was last set).
+The setting keys are `folder`, `model`, `reads`, `writes`, `web`, `search`, `subagent_web`,
+`subagent_search`, `subagents`, `prompts`, `mcp`, `tools`, `providers`, `requests`, `commands`,
+`seconds`, `command_seconds`, `output_bytes`, `subagent_requests`, `searches`, `concurrency`,
+`warn`, and `stop`.
 
 Change form, `skein set -j THREAD setting=value...`:
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_set` | integer `1` | required |
+| `skein_set` | integer `2` | required |
 | `thread` | `string` | required |
 | `changed` | `boolean` | required |
 | `[adds_permissions]` | `array<string>` | optional when changed is true |
 | `[access]` | `Access` | optional when changed is true |
 
-## `skein_set_preview` (version 1)
+## `skein_set_preview` (version 2)
 
 Preview form, `skein set --preview THREAD setting=value...` (emits JSON even without `-j`):
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_set_preview` | integer `1` | required |
+| `skein_set_preview` | integer `2` | required |
 | `thread` | `string` | required |
 | `changed` | `boolean` | required |
 | `adds_permissions` | `array<string>` | required |
@@ -338,21 +348,21 @@ Preview form, `skein set --preview THREAD setting=value...` (emits JSON even wit
 The preview validates the same changes as the change form, checks `--after` when given, and writes
 nothing.
 
-## `skein_model` (version 1)
+## `skein_model` (version 2)
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_model` | integer `1` | required |
+| `skein_model` | integer `2` | required |
 | `routes` | `array<RouteChoice>` | required |
-| `in` | `string` (the role or inherited role that grants the routes) | required |
+| `in` | `string` (the role whose default model is shown) | required |
 
-## `skein_role` (version 1 and version 3)
+## `skein_role` (version 2 and version 4)
 
-List form, `skein role -j`, version 1:
+List form, `skein role -j`, version 2:
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_role` | integer `1` | required |
+| `skein_role` | integer `2` | required |
 | `roles` | `array<RoleChoice>` | required |
 | `[ignored_project_files]` | `array<string>` | optional; present when project `.json` role files were ignored |
 
@@ -362,10 +372,7 @@ Project `.md` files in `.skein/roles` are offered as prompt-only roles. Project 
 `for: string|null`, `blocked_reason: string|null`, `default: boolean`, `reach: string|null`,
 `files: "none"|"read"|"change_elsewhere"|"change"|null`, `web: boolean`, `search: boolean`,
 `[delegation: DelegationStyle]`, `[mcp: array<string>]`,
-`[source: "user"|"project"|"built-in"]`, `[inherits: string]`, `[routes: array<string>]`,
-`[preferred_model: string]`, `[delegate_roles: array<string>]`, `[auto_delegate: boolean]`,
-`[allow_project_roles: array<string>]`, `[precedence_shadowed: array<string>]`,
-`[delegatable_by: array<string>]`.
+`[source: "user"|"project"|"built-in"]`, `[model: string]`, `[prompts: array<string>]`.
 
 For a role that loads successfully, `delegation` and `mcp` are always present. `delegation` is its effective style,
 including the role default. `mcp` lists the external local stdio MCP servers authorized for the role and is empty
@@ -374,54 +381,59 @@ when none are authorized. Both fields are omitted when the role fails to load. N
 `search` is true when the role loads successfully and names a search service. It does not report whether that
 service is ready.
 
-Page form, `skein role -j NAME`, version 3:
+Page form, `skein role -j NAME`, version 4:
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_role` | integer `3` | required |
+| `skein_role` | integer `4` | required |
 | `name` | `string` | required |
 | `facts` | `array<[string, string]>` (label, value) | required |
 | `prompt` | `string` | required |
 | `file` | `string`\|`null` | required |
-| `inherits` | `string`\|`null` | required; null when the role defines its own routes |
+| `inherits` | `string`\|`null` | required; always null in this version |
 | `prompt_source` | `string`: `project`, `user` or `built-in` | required |
 | `settings` | `array<Setting>` | required |
-| `followers` | `array<string>` | required |
+| `followers` | `array<string>` | required; always empty in this version |
 | `user` | `boolean` | required |
 | `project` | `boolean` | required |
 
 `Setting`: `group: string`, `key: string`, `label: string`, `about: string`, `is: string`,
 `choices: array<SettingChoice>`, `many: boolean`, `reset: SettingReset|null`.
+The setting groups are `Model`, `Access`, `Subagents`, and `Limits`. The keys are `model`, `effort`,
+`delegation`, `subagents`, `prompts`, `files`, `also_read`, `web`, `search`, `clarify`, `mcp`, `tools`,
+`requests`, `commands`, `seconds`, `command_seconds`, `output_bytes`, `subagent_requests`, `searches`,
+`concurrency`, `warn`, and `stop`.
 `SettingChoice`: `value: string`, `description: string`, `on: boolean`,
 `adds_permissions: string|null`, `sets: string|null`, `[removes_from: array<string>]`,
 `[readiness: Readiness]`, `[readiness_note: string|null]`.
-`removes_from` is present only when removing the selected route also affects dependent settings. Its entries are
-display labels such as `Lead model` and `Worker models`.
-For route choices in the `default`, `routes`, and `subagents` settings, `readiness` and `readiness_note` are
+`removes_from` is optional and reserved for older role formats; version 2 and 4 do not emit it.
+For route choices in the `model` and `subagents` settings, `readiness` and `readiness_note` are
 both present. They are omitted together for other setting choices and for the `auto` and `none` choices.
 When present, `readiness_note` is null if `readiness` is `ready`, as it is for `RouteChoice`.
 `SettingReset`: `is: string|null`, `adds_permissions: string|null`.
 
-## `skein_role_preview` (version 1)
+## `skein_role_preview` (version 2)
 
-Preview form, `skein role --preview [-j] [--prune] [-s ...] NAME` (emits JSON even without `-j`):
+Preview form, `skein role --preview [-j] [-s ...] NAME` (emits JSON even without `-j`):
 
 | Field | Type | Presence |
 |---|---|---|
-| `skein_role_preview` | integer `1` | required |
+| `skein_role_preview` | integer `2` | required |
 | `name` | `string` | required |
 | `adds_permissions` | `array<string>` | required |
-| `followers` | `array<string>` | required |
-| `pruned` | `array<string>` | required |
+| `followers` | `array<string>` | required; always empty in this version |
+| `pruned` | `array<string>` | required; always empty in this version |
 | `user` | `boolean` | required |
 
 The command validates the complete batch and writes no role or prompt file. `adds_permissions` lists the permission
-increases across the whole batch. Behavior settings (prompt, effort, delegation style, clarification, and tool guidance)
-grant no access and do not appear in `adds_permissions`. `followers` names the roles that inherit from this role. `pruned` lists dependent
-settings cleaned up by `--prune`. `user` reports whether the named role is one of the user's own roles.
+increases across the whole batch, including a default model change that makes new threads spend money or send to
+another recipient. Behavior settings (prompt, effort, delegation style, clarification, and tool guidance)
+grant no access and do not appear in `adds_permissions`. `user` reports whether the named role is one of
+the user's own roles.
 
-With `--from OLD`, `adds_permissions` lists what role `NAME` allows in addition to role `OLD`, and `pruned` is empty.
-`--from` can't be combined with `-e`, `-r`, `-s` or `--prune`. If either role can't be read, the command fails.
+With `--from OLD`, `adds_permissions` lists what role `NAME` allows in addition to role `OLD` when applied to a
+thread. Applying a role to a thread keeps its model, so a default model difference is not listed by `--from`.
+`--from` can't be combined with `-e`, `-r`, or `-s`. If either role can't be read, the command fails.
 
 ## `skein_delegate` (version 1)
 
@@ -541,7 +553,10 @@ of a required field.
 
 For example, adding `readiness`, `readiness_note`, `RouteChoice.context_tokens`,
 `RoleChoice.search`, `terms.delegation`, `RoleChoice.delegation`, and
-`RoleChoice.mcp` left the corresponding document versions unchanged.
+`RoleChoice.mcp` left the corresponding document versions unchanged. Version 0.6.0
+raised the versions of `skein_list`, `show -j`, `skein_export` format, `skein_model`,
+`skein_set`, `skein_set_preview`, `skein_role`, and `skein_role_preview` for the
+recorded-access and prompt-only role changes.
 
 When a required nullable field has no value, writers MUST include it as
 `null`. Writers MUST omit inapplicable optional fields. They MUST NOT

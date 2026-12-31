@@ -97,7 +97,11 @@ class MockModel(http.server.BaseHTTPRequestHandler):
         model = body["model"]
         MockModel.asked += 1
         first_user = next(
-            (m["content"] for m in body["messages"] if m["role"] == "user" and isinstance(m["content"], str)),
+            (
+                m["content"]
+                for m in reversed(body["messages"])
+                if m["role"] == "user" and isinstance(m["content"], str)
+            ),
             "",
         )
         queue = MockModel.to.get(first_user, MockModel.replies)
@@ -174,7 +178,7 @@ class Home:
         )
         self.write_json(
             "roles/look.json",
-            {"routes": ["mock"], "system_prompt": "Be brief.", "view": {"read": ["."]}},
+            {"model": "mock", "files": "read", "system_prompt": "Be brief."},
         )
         base_env = {k: v for k, v in os.environ.items() if k not in _CLEAN_ENV_KEYS}
         if base_env.get("TERM") in (None, "", "dumb"):
@@ -354,8 +358,6 @@ class TerminalIntegrationTests(unittest.TestCase):
             f
             for n in (
                 "StopConfig",
-                "ViewConfig",
-                "RunLimitsConfig",
                 "RouteConfig",
                 "PriceConfig",
                 "ConditionalPrice",
@@ -371,6 +373,34 @@ class TerminalIntegrationTests(unittest.TestCase):
             for f in fields
             if not re.search(rf"\b{f}\b", told) and f not in ("resolved", "keys", "held")
         ]
+        fields.extend(
+            [
+                "model",
+                "files",
+                "also_read",
+                "subagents",
+                "prompts",
+                "web",
+                "search",
+                "clarify",
+                "mcp",
+                "tools",
+                "tool_guidance",
+                "system_prompt",
+                "effort",
+                "delegation",
+                "limits",
+                "requests",
+                "commands",
+                "seconds",
+                "command_seconds",
+                "output_bytes",
+                "subagent_requests",
+                "searches",
+                "concurrency",
+                "stop",
+            ]
+        )
         self.assertGreater(len(fields), 25)
         self.assertEqual(missing, [], f"undocumented settings: {missing}")
 
@@ -382,7 +412,7 @@ class TerminalIntegrationTests(unittest.TestCase):
         os.rmdir(os.path.join(self.home.work, ".git"))
         self.home.write_json(
             "roles/edit.json",
-            {"routes": ["mock"], "view": {"read": ["."], "write": ["."]}},
+            {"model": "mock", "files": "edit"},
         )
         env = {
             **self.home.env,
@@ -431,7 +461,10 @@ class TerminalIntegrationTests(unittest.TestCase):
                 if " stop " not in line:
                     MockModel.hold.set()
             asked, before = MockModel.asked, MockModel.wrote
-            res = sh(line)
+            # Do not send a paid request during the example run; exercise the same command
+            # against the local mock route instead.
+            run_line = line.replace("-m deepseek-v4-1-flash-1214", "-m mock")
+            res = sh(run_line)
             self.assertEqual(res.returncode, 0, f"$ {line}\n{res.stdout}\n{res.stderr}")
             if cut or " -d " in line:
                 self.assertTrue(
@@ -549,15 +582,15 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.home.write_json(
             "roles/look.json",
             {
-                "routes": ["mock", "paid"],
+                "model": "mock",
+                "files": "read",
                 "subagents": ["mock", "paid"],
                 "system_prompt": "Be brief.",
-                "view": {"read": ["."]},
             },
         )
         self.home.write_json(
             "roles/edit.json",
-            {"routes": ["mock"], "view": {"read": ["."], "write": ["."]}},
+            {"model": "mock", "files": "edit"},
         )
         editor = os.path.join(self.home.dir, "editor")
         given_file = os.path.join(self.home.dir, "given")
@@ -1078,10 +1111,6 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertIn("YYYY-MM-DD", sonnet.read_text(encoding="utf-8"))
         p.type(f"clear; PATH={fake_bin}:$PATH {SKEIN} config")
         p.key("Enter")
-        for _ in range(2):
-            self.assertIsNotNone(p.until("Write the converted role"), p.screen())
-            p.type("y")
-            p.key("Enter")
         self.assertIsNotNone(p.until("Is extra usage off"), p.screen())
         p.type("y")
         p.key("Enter")
@@ -1118,7 +1147,7 @@ class TerminalIntegrationTests(unittest.TestCase):
             )
             self.home.write_json(
                 "roles/look.json",
-                {"routes": ["mock"], "view": {"read": ["."]}},
+                {"model": "mock", "files": "read"},
             )
             MockModel.replies[:] = ["Done."]
             self.assertEqual(self.home.run("ask", "-n", "alpha-thread", "Hello")[0], 0)

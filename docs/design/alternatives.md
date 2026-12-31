@@ -29,7 +29,7 @@ Each entry states the reason for the decision at that time. A reason that no lon
 - **Judging the text of a command.** It cannot be done reliably.
 - **An editing tool.** See [File changes](file-changes.md).
 - **Commits made by the model.** `.git` remains protected.
-- **Including `AGENTS.md` in every request.** Skein would send the file without displaying it, and a file from an unknown repository would have the authority of Skein's prompt. Instead, the prompt asks the model to read the file. The read operation appears as a command in the thread.
+- **Including `AGENTS.md` in every request.** Originally rejected because Skein would send the file without displaying it, and a file from an unknown repository would have the authority of Skein's prompt. Instead, the prompt asked the model to read the file as a command. Superseded in v0.6.0: Skein now loads only the authorized user and project instruction files completely, journals their provenance and exact text, displays them as an untrusted user-history note rather than a system prompt, protects `AGENTS.md` from command writes, and grants no authority through instruction content. The read is deterministic and does not depend on command output limits.
 - **Asking whether a project is trusted.** A project cannot grant permissions, so there is nothing to trust.
 - **A command that clears the block after extra usage.** The user deletes a file, a more deliberate action.
 - **Network access for commands, or a proxy with a list of sites.** Both grant permission to send data and then attempt to restrict that permission.

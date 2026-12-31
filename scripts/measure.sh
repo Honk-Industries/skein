@@ -42,7 +42,7 @@ trap 'cleanup; exit 143' TERM
 mkdir -p "$home/work/.git" "$home/.config/skein/roles" "$home/.config/skein/routes"
 printf '{"base_url":"http://127.0.0.1:9/v1","model":"mock","billing":"local"}\n' \
 	>"$home/.config/skein/routes/mock.json"
-printf '{"routes":["mock"],"view":{"read":["."]}}\n' \
+printf '{"model":"mock","files":"read"}\n' \
 	>"$home/.config/skein/roles/look.json"
 
 sample_app() {

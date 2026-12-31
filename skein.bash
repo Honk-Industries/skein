@@ -15,7 +15,7 @@ _skein() {
       -m) all=$(names routes) ;;
       -w) all="$(names routes) $(roles | sed 's/^/@/')" ;;
       -r) all=$(roles) ;;
-      -s) all="files= web= clarify= mcp= tools= tool_guidance= search= routes= default= preferred_model= effort= subagents= delegate_roles= auto_delegate= allow_project_roles= minutes= requests= commands= concurrency= warn= stop= about=" ;;
+      -s) all="files= model= also_read= web= search= clarify= mcp= tools= tool_guidance= subagents= prompts= effort= delegation= requests= commands= seconds= command_seconds= output_bytes= subagent_requests= searches= concurrency= warn= stop= system_prompt= about=" ;;
       -e) [[ $cmd == role ]] && all=$(roles) || all="none minimal low medium high xhigh max" ;;
       -p) COMPREPLY=($(compgen -f -- "$word")); return ;;
       -C) COMPREPLY=($(compgen -d -- "$word")); return ;;

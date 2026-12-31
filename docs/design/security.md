@@ -77,7 +77,7 @@ Skein can only observe the exact content of Claude Code's requests, its number o
 - Everything the model reads can be sent to the provider and can appear in an answer.
 - Files that contain secrets are recognized only by name. A key in `notes.txt` can be read.
 - A bare repository whose name does not end in `.git` is not recognized.
-- Files with instructions for agents, such as `AGENTS.md`, can be changed like any other text file.
+- A user or another program can change `AGENTS.md` between turns. Commands cannot modify it because it is a protected name; Skein loads the latest authorized snapshot, journals its contents and provenance, and renders it as an untrusted user-history note, not as authority.
 - The protected-name rule covers the `.cargo` directory itself, not its contents. A project `.cargo/config.toml` can be changed in a writable directory.
 - Names of files with secrets are matched by a fixed list of patterns. Copies such as `.env~` or `id_rsa.bak` are recognized, but other names, such as `prod.env` or `Copy of id_rsa`, are not. Source files such as `id_rsa_test.go` are hidden as well.
 - Commands cannot look up user names. `ls -l` and `whoami` print the user's numeric ID, and programs that require an entry in the user database fail. `$USER` contains the name.
