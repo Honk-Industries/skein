@@ -161,7 +161,6 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
         .map(|o| format!("{}: {}", o.route, o.words))
         .collect();
     let names: Vec<&str> = cfg.subagents.iter().map(|o| o.route.as_str()).collect();
-    let writes = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
     // Without file access, subagents can only be used for the web.
     let files = cfg.view.is_some();
     let limits = cfg.limits.clone().unwrap_or_default();
@@ -193,7 +192,7 @@ pub fn tool_schema(cfg: &RunConfig) -> Option<Value> {
             "description": crate::prompts::tools::delegate_role_description(&role_summaries.join(". "))
         });
     }
-    if writes {
+    if files {
         one["changes"] = json!({"type": "boolean", "description": crate::prompts::tools::DELEGATE_CHANGES_DESCRIPTION});
     }
     if cfg.web {

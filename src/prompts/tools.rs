@@ -154,7 +154,7 @@ pub(crate) fn delegate_web_description(has_files: bool, has_search: bool) -> Str
 pub(crate) fn delegate_search_description(
     has_files: bool,
     recipient: &str,
-    max_searches: u32,
+    _max_searches: u32,
 ) -> String {
     let privacy_rule = if has_files {
         "It then has no access to local files. State the question using only public information. Start \
@@ -170,7 +170,7 @@ pub(crate) fn delegate_search_description(
          {privacy_rule} Assign each subagent a distinct perspective (such as maintainer/vendor, users, \
          independent benchmarks, or critics) and do not share other subagents' findings with it. When \
          they return, identify unresolved or contradictory claims and continue the relevant subagent by \
-         name. All subagents in one turn share {max_searches} searches equally."
+         name. All subagents in one turn share the turn's search limit."
     )
 }
 
@@ -197,8 +197,8 @@ pub fn delegation_style_guidance(style: crate::config::DelegationStyle) -> &'sta
 pub(crate) fn delegate_tool_description(
     max_subagents: usize,
     has_files: bool,
-    max_subagent_requests: u32,
-    max_requests: u32,
+    _max_subagent_requests: u32,
+    _max_requests: u32,
 ) -> String {
     let subagent_summary = if has_files {
         "another model with the same read access and shell commands as you. It does not see this \
@@ -215,9 +215,8 @@ pub(crate) fn delegate_tool_description(
     format!(
         "Run up to {max_subagents} subagents in parallel and wait for all of their answers. Each \
          subagent is {subagent_summary} Subagents can make mistakes: verify important claims, and count \
-         answers derived from the same source as one. All subagents in this turn share \
-         {max_subagent_requests} model requests equally, up to {max_requests} each, so scope tasks \
-         accordingly."
+         answers derived from the same source as one. All subagents in this turn share the turn's \
+         model request limit equally, so scope tasks accordingly."
     )
 }
 

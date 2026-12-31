@@ -962,7 +962,7 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
     );
     let lead = seen.lock().unwrap()[0]["tools"].to_string();
     assert!(
-        lead.contains("share 100 model requests equally, up to 4 each"),
+        lead.contains("share the turn's model request limit equally"),
         "{lead}"
     );
     // The request can be rebuilt from the journal, including that instruction.

@@ -337,6 +337,9 @@ List form, `skein role -j`, version 1:
 |---|---|---|
 | `skein_role` | integer `1` | required |
 | `roles` | `array<RoleChoice>` | required |
+| `[ignored_project_files]` | `array<string>` | optional; present when project `.json` role files were ignored |
+
+Project `.md` files in `.skein/roles` are offered as prompt-only roles. Project `.json` files are ignored and listed in `ignored_project_files` when present.
 
 `RoleChoice`: `name: string`, `about: string|null`, `trouble: string|null`, `project: boolean`,
 `for: string|null`, `blocked_reason: string|null`, `default: boolean`, `reach: string|null`,
