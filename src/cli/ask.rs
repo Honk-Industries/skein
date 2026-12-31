@@ -186,6 +186,9 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         }
         let mut settled =
             Terms::first(&config, settings_role, requested, &order.folder).map_err(|e| {
+                if events::code(&e) == Some(skein::instructions::REFUSED) {
+                    return e.into();
+                }
                 // Another route may be usable. It could also cost money, so only suggest where to look.
                 let all = if order.route.is_none() {
                     choices(None, Some(role), None, false)

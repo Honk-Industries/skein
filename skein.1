@@ -1555,6 +1555,7 @@ never show the pets, even with
 The sign-in token for the ChatGPT subscription.
 .It Pa ~/.config/skein/mcp
 External local stdio MCP server configurations.
+.Sq invalid_instruction_file ,
 .It Pa ~/.config/skein/openrouter.key
 The API key for OpenRouter.
 .It Pa ~/.config/skein/parallel.key
@@ -1974,7 +1975,13 @@ An online subagent receives no instruction files.
 Skein reads each file completely, without the command output limit, up to
 256 KiB for one file and 1 MiB in total.
 A symbolic link, a non-regular file, invalid UTF-8, or a file over either limit
-is rejected before any request is sent.
+is rejected before any request is sent, and the message states how to correct
+it.
+If
+.Pa AGENTS.md
+is a link to another file in the same directory, make
+.Pa AGENTS.md
+the regular file and the other name the link.
 User instructions come first, then project instructions from root to leaf.
 The complete contents and their provenance are recorded in the thread journal
 before a request uses them, so a recorded request can be reproduced.

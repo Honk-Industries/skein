@@ -52,10 +52,18 @@ pub struct Instruction {
     pub text: String,
 }
 
+/// The code of an error in an instruction file. Only the user can correct the file, so another model
+/// or role is not a remedy.
+pub const REFUSED: &str = "invalid_instruction_file";
+
 /// Load all authorized instruction files for a thread, in precedence order: the user file first,
 /// then project files from the root towards the thread's directory. An online subagent gets no
 /// instruction files because it has no access to the user's files.
 pub fn load(config: &Path, terms: &Terms) -> Result<Vec<Instruction>, String> {
+    load_all(config, terms).map_err(|error| format!("{REFUSED}: {error}"))
+}
+
+fn load_all(config: &Path, terms: &Terms) -> Result<Vec<Instruction>, String> {
     if terms.outside() {
         return Ok(Vec::new());
     }
@@ -132,7 +140,7 @@ pub fn load(config: &Path, terms: &Terms) -> Result<Vec<Instruction>, String> {
 fn check_total(total: u64, path: &str) -> Result<(), String> {
     if total > MAX_TOTAL_BYTES {
         return Err(format!(
-            "instruction files exceed {MAX_TOTAL_BYTES} bytes in total (at {path})"
+            "instruction files exceed {MAX_TOTAL_BYTES} bytes in total (at {path}); shorten one of them"
         ));
     }
     Ok(())
@@ -215,6 +223,32 @@ fn open_under(root: &Path, file: &Path) -> io::Result<File> {
     Ok(at)
 }
 
+/// Describe an instruction file that is a symbolic link, and how to replace it. Many repositories
+/// link `AGENTS.md` to a file for another program. Exchanging the two keeps both names.
+fn linked(file: &Path) -> String {
+    let at = file.display();
+    let Ok(target) = fs::read_link(file) else {
+        return format!(
+            "instruction file {at} is a symbolic link, which Skein doesn't follow; replace it with a regular file"
+        );
+    };
+    let is_sibling = target.components().count() == 1
+        && file
+            .with_file_name(&target)
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file());
+    let to = target.display();
+    if is_sibling {
+        format!(
+            "instruction file {at} is a symbolic link to {to}, which Skein doesn't follow; to keep both names, make {FILE} the regular file and {to} the link"
+        )
+    } else {
+        format!(
+            "instruction file {at} is a symbolic link to {to}, which Skein doesn't follow; replace it with a regular file"
+        )
+    }
+}
+
 /// Read one instruction file completely. A symlink, a non-regular file, a path outside the
 /// authorized directories, invalid UTF-8, or a file over the limit is refused.
 fn read_source(
@@ -233,15 +267,10 @@ fn read_source(
         ));
     };
     match fs::symlink_metadata(file) {
-        Ok(metadata) if metadata.file_type().is_symlink() => {
-            return Err(format!(
-                "instruction file {} is a symbolic link, which is not allowed",
-                file.display()
-            ))
-        }
+        Ok(metadata) if metadata.file_type().is_symlink() => return Err(linked(file)),
         Ok(metadata) if !metadata.is_file() => {
             return Err(format!(
-                "instruction file {} is not a regular file",
+                "instruction file {} is not a regular file; remove or rename it",
                 file.display()
             ))
         }
@@ -259,7 +288,7 @@ fn read_source(
                 .contains(&e.raw_os_error()) =>
         {
             return Err(format!(
-                "instruction file {plain} is a symbolic link, which is not allowed"
+                "the path of instruction file {plain} contains a symbolic link, which Skein doesn't follow; replace the link with the file or directory itself"
             ))
         }
         Err(e) => return Err(format!("instruction file {plain}: {e}")),
@@ -268,11 +297,13 @@ fn read_source(
         .metadata()
         .map_err(|e| format!("instruction file {plain}: {e}"))?;
     if !metadata.is_file() {
-        return Err(format!("instruction file {plain} is not a regular file"));
+        return Err(format!(
+            "instruction file {plain} is not a regular file; remove or rename it"
+        ));
     }
     if metadata.len() > MAX_FILE_BYTES {
         return Err(format!(
-            "instruction file {plain} is {} bytes, larger than the {MAX_FILE_BYTES} byte limit",
+            "instruction file {plain} is {} bytes, larger than the {MAX_FILE_BYTES} byte limit; shorten it",
             metadata.len()
         ));
     }
@@ -284,11 +315,11 @@ fn read_source(
         .map_err(|e| format!("instruction file {plain}: {e}"))?;
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(format!(
-            "instruction file {plain} is larger than the {MAX_FILE_BYTES} byte limit"
+            "instruction file {plain} is larger than the {MAX_FILE_BYTES} byte limit; shorten it"
         ));
     }
     let text = String::from_utf8(bytes.clone())
-        .map_err(|_| format!("instruction file {plain} is not valid UTF-8"))?;
+        .map_err(|_| format!("instruction file {plain} is not valid UTF-8; save it as UTF-8"))?;
     if text.trim().is_empty() {
         return Ok(None);
     }

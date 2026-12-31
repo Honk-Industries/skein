@@ -212,6 +212,7 @@ fn instructions_follow_authorization_and_disclosure() {
         says("read"),
         says("subagent"),
         says("lead"),
+        says("exchanged"),
     ]);
     let home = Home::new(&url, json!({"model": "mock", "files": "read"}));
     home.put("work/.git/HEAD", "ref: refs/heads/main\n");
@@ -260,12 +261,30 @@ fn instructions_follow_authorization_and_disclosure() {
     let before = seen.lock().unwrap().len();
     let failed = home.skein(&["ask", "-n", "bad", "hello"]);
     assert!(!failed.status.success(), "{failed:?}");
+    let said = text(&failed.stderr);
     assert!(
-        text(&failed.stderr).contains("symbolic link"),
-        "{}",
-        text(&failed.stderr)
+        said.contains("outside.txt, which Skein doesn't follow; replace it with a regular file")
+            && !said.contains("skein model"),
+        "{said}"
+    );
+
+    // If the target is beside the link, exchanging the two keeps both names. The advice works.
+    fs::remove_file(home.work().join("AGENTS.md")).unwrap();
+    fs::write(home.work().join("CLAUDE.md"), "SHARED RULE\n").unwrap();
+    std::os::unix::fs::symlink("CLAUDE.md", home.work().join("AGENTS.md")).unwrap();
+    let failed = home.skein(&["ask", "-n", "bad", "hello"]);
+    let said = text(&failed.stderr);
+    assert!(
+        said.contains("make AGENTS.md the regular file and CLAUDE.md the link")
+            && !said.contains("skein model"),
+        "{said}"
     );
     assert_eq!(seen.lock().unwrap().len(), before, "nothing may be sent");
+    fs::rename(home.work().join("CLAUDE.md"), home.work().join("AGENTS.md")).unwrap();
+    std::os::unix::fs::symlink("AGENTS.md", home.work().join("CLAUDE.md")).unwrap();
+    let works = home.skein(&["ask", "-n", "good", "hello"]);
+    assert!(works.status.success(), "{works:?}");
+    assert!(request_json(&seen, before).contains("SHARED RULE"));
 }
 
 // DESIGN.md WEB-02
