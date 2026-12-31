@@ -412,22 +412,17 @@ fn thread_keeps_its_initial_project_prompt() {
     let home = Home::new();
     home.project("notes.md", "First.");
     if !cfg!(target_os = "macos") {
-        home.project("notes.json", &json!({"like": "talk"}).to_string());
+        home.project(
+            "notes.json",
+            &json!({"like": "look", "view": null}).to_string(),
+        );
     }
-    let expected = if cfg!(target_os = "macos") {
-        "Look.\n\nFirst.".to_string()
-    } else {
-        format!(
-            "{}\n\nFirst.",
-            home.cfg("talk").system_prompt.as_deref().unwrap()
-        )
-    };
     home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     home.project("notes.md", "Second.");
     home.skein(&["reply", "x", "go on"]);
     assert_eq!(
         home.terms("notes", "x").system.as_deref(),
-        Some(expected.as_str())
+        Some("Look.\n\nFirst.")
     );
 }
 
@@ -878,22 +873,25 @@ fn role_setting_can_be_reset() {
         assert!(look["view"].is_null(), "{}", file("look"));
     }
     // Models of subagents are toggled individually, and "none" replaces an empty selection.
-    let choice = |key: &str, value: &str| -> Value {
-        let all = setting("mine", key)["choices"].as_array().unwrap().clone();
-        all.into_iter().find(|c| c["value"] == value).unwrap()["sets"].clone()
-    };
-    let route = home.about("mine");
-    let own = ["plain", "deep"]
-        .into_iter()
-        .find(|r| route.contains(r))
-        .unwrap();
-    assert_eq!(choice("subagents", own), own);
-    assert!(home
-        .skein(&["role", "-s", &format!("subagents={own}"), "mine"])
-        .status
-        .success());
-    assert_eq!(choice("subagents", own), "none");
-    assert_eq!(choice("subagents", "auto"), "auto");
+    // Subagents need file access or web/search, which are unavailable without the macOS sandbox.
+    if cfg!(target_os = "macos") {
+        let choice = |key: &str, value: &str| -> Value {
+            let all = setting("mine", key)["choices"].as_array().unwrap().clone();
+            all.into_iter().find(|c| c["value"] == value).unwrap()["sets"].clone()
+        };
+        let route = home.about("mine");
+        let own = ["plain", "deep"]
+            .into_iter()
+            .find(|r| route.contains(r))
+            .unwrap();
+        assert_eq!(choice("subagents", own), own);
+        assert!(home
+            .skein(&["role", "-s", &format!("subagents={own}"), "mine"])
+            .status
+            .success());
+        assert_eq!(choice("subagents", own), "none");
+        assert_eq!(choice("subagents", "auto"), "auto");
+    }
 }
 
 #[test]

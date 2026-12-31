@@ -2517,11 +2517,23 @@ fn first_run_suggests_config_which_creates_the_settings() {
             .stderr(Stdio::piped());
         config.spawn().unwrap()
     };
-    for child in [twice(), twice(), twice()] {
-        let o = child.wait_with_output().unwrap();
+    let starts: Vec<Output> = [twice(), twice(), twice()]
+        .into_iter()
+        .map(|child| child.wait_with_output().unwrap())
+        .collect();
+    for o in &starts {
         assert!(
             o.status.code() == Some(1) && text(&o.stderr).is_empty(),
             "{o:?}"
+        );
+    }
+    if !cfg!(target_os = "macos") {
+        assert!(
+            starts.iter().any(|o| text(&o.stdout).contains(
+                "On this system, Skein currently supports conversation only, because sandboxing is not implemented."
+            )),
+            "{:?}",
+            starts.iter().map(|o| text(&o.stdout)).collect::<Vec<_>>()
         );
     }
     let o = home.skein(&["config"]);
@@ -2546,12 +2558,6 @@ fn first_run_suggests_config_which_creates_the_settings() {
             "{said}"
         );
     } else {
-        assert!(
-            said.contains(
-                "On this system, Skein currently supports conversation only, because sandboxing is not implemented."
-            ),
-            "{said}"
-        );
         assert!(
             !said.contains("Claude subscription: detected claude"),
             "{said}"
