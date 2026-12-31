@@ -36,7 +36,8 @@ Read the listed text before you start one of these activities.
 | Edit `skein.1` | [Manual pages](docs/writing.md#manual-pages) |
 | Add or reword a requirement in a normative specification, such as DESIGN.md or docs/json.md, or a rule in this document, docs/writing.md, or docs/releasing.md | [Requirements](docs/writing.md#requirements) |
 | Change packaging, the formula, or workspace manifests | [Packaging dry run](docs/releasing.md#packaging-dry-run) |
-| Change a version, start the release workflow, or build, publish, or resume a release | [docs/releasing.md](docs/releasing.md) |
+| Change a version, start the release workflow, build, publish, or resume a release, create a release tag, update the public tap, or upgrade the host installation | [docs/releasing.md](docs/releasing.md) |
+| Edit docs/writing.md or docs/releasing.md | The complete document that you edit |
 
 Give each requirement one authoritative definition. Link to it elsewhere instead
 of copying it.
