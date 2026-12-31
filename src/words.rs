@@ -17,7 +17,8 @@ use std::sync::OnceLock;
 /// The system word list. Its capitalized entries are mostly names, and they are ignored, so that a
 /// name which appears only in private material is still treated as revealing.
 const DICTIONARY_PATH: &str = "/usr/share/dict/words";
-/// Words missing from the dictionary that reveal nothing.
+/// Words missing from the dictionary that reveal nothing. Basic English words are included so the
+/// check does not depend on a system word list being installed.
 const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven hadn couldn wouldn shouldn won ain \
     january february march april june july august september october november december monday tuesday wednesday \
     thursday friday saturday sunday english german french spanish italian dutch chinese japanese arabic russian \
@@ -27,7 +28,18 @@ const COMMON: &str = "ve ll re don doesn didn isn wasn aren weren hasn haven had
     mozilla mysql namespace nodejs npm oauth ok online openbsd openssl os pdf php plugin postgres postgresql python \
     ram readme repo rfc rust sandbox sdk sha256 sql sqlite ssd ssh stdin stdout sudo svg swift tcp timeout tls tokenizer \
     toml typescript udp ui unicode unix uri url urls usb username utf uuid ux vs web webpage website wifi wikipedia \
-    windows workflow xml yaml zip";
+    windows workflow xml yaml zip \
+    the and to of in a is are was were for that this from as at by be or an not but have has had do does did \
+    will would can could should may might must if then than so no yes all any some more most very just also \
+    only into out up down over under about after before between through during without within there here where \
+    when what which who how why we you they he she me him her them our your their my its one two three new old \
+    good first last long short high low same other each every many much few little big small make made get got \
+    go going went come came see saw seen know knew think thought take took give gave find found tell told work \
+    call called try tried ask asked need needed feel leave left put keep kept let begin began seem help show \
+    shown hear play run ran move live lived believe hold bring happen write wrote provide sit stand lose lost \
+    pay paid meet met include continue set learn change lead understand watch follow stop create speak read \
+    allow add spend grow open walk win offer remember love consider appear buy wait serve die send expect build \
+    stay fall cut reach kill remain suggest raise pass sell require report decide pull say plan cost use with on it";
 /// Words of at least this length are also detected when the task contains one only as part of a
 /// longer word, or when a task word contains a private one.
 const MIN_SUBSTRING_LENGTH: usize = 8;
