@@ -850,7 +850,7 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         36,
     );
 
-    // 1. Shift-Tab inside a look thread visibly renders the fork confirmation naming the write escalation.
+    // 1. Shift-Tab inside a look thread visibly renders the confirmation naming the write escalation.
     send_text(&mut app, "Apply the fix now");
     send_key(&mut app, Key::BackTab);
     let confirm = app
@@ -867,11 +867,13 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
         rendered_confirm.contains("Permission increase")
             && rendered_confirm.contains("commands can change this directory")
             && rendered_confirm.contains("~/work")
-            && rendered_confirm.contains("Enter applies this role"),
+            && rendered_confirm.contains("Allow look-thread to change files?")
+            && rendered_confirm.contains("changes the thread itself, not a copy")
+            && rendered_confirm.contains("Enter allows"),
         "rendered confirmation must visibly display permission delta: {rendered_confirm}"
     );
 
-    // Esc cancels without forking and keeps the draft.
+    // Esc cancels without any change and keeps the draft.
     send_key(&mut app, Key::Esc);
     assert!(app.role_switch_confirm.is_none());
     assert_eq!(app.line(), "Apply the fix now");
@@ -1845,7 +1847,7 @@ fn existing_thread_route_change_carries_only_confirmed_provider_and_spending() {
 
 // DESIGN.md PERM-09 PERM-10 WORK-03
 #[test]
-fn role_menu_in_a_thread_lists_increases_before_it_forks() {
+fn role_menu_in_a_thread_lists_increases_before_it_changes_the_thread() {
     let state = Rc::new(RefCell::new(SharedState {
         events: long_thread_events("look-thread"),
         roles: vec![
@@ -1871,11 +1873,12 @@ fn role_menu_in_a_thread_lists_increases_before_it_forks() {
 
     send_text(&mut app, "Apply the fix now");
     select(&mut app, "edit");
-    assert!(state.borrow().acts_seen.is_empty(), "forked at once");
+    assert!(state.borrow().acts_seen.is_empty(), "changed at once");
     let shown = bottom_flat(&app);
     assert!(
         shown.contains("Permission increase: commands can change this directory")
-            && shown.contains("into role edit"),
+            && shown.contains("Change look-thread from role look to role edit?")
+            && shown.contains("changes the thread itself, not a copy"),
         "{shown}"
     );
     // The same Enter, held down, does not confirm.
@@ -1885,7 +1888,7 @@ fn role_menu_in_a_thread_lists_increases_before_it_forks() {
     assert!(app.role_switch_confirm.is_none());
     assert_eq!(app.line(), "Apply the fix now");
 
-    // A role outside the Shift-Tab cycle uses the same confirmation, and Enter then forks.
+    // A role outside the Shift-Tab cycle uses the same confirmation, and Enter then applies it.
     select(&mut app, "review");
     app.role_switch_confirm
         .as_mut()
@@ -2034,46 +2037,114 @@ fn failed_read_only_thread_suggests_shift_tab() {
     );
 }
 
-#[test]
-fn shift_tab_during_work_marks_files_for_the_next_turn() {
+/// A thread that is working, displayed in the application.
+fn working_thread(files: Files) -> (App, Rc<RefCell<SharedState>>) {
     let mut events = long_thread_events("look-thread");
-    events.pop(); // remove Done, so the thread is still working
+    events.pop(); // Without `Done`, the thread is still working.
+    if let Ev::Open { files: open, .. } = &mut events[0].ev {
+        *open = files;
+    }
     let state = Rc::new(RefCell::new(SharedState {
         events,
         roles: vec![role_choice_fixture("look", Files::Read, "reads files")],
         ..SharedState::default()
     }));
-    let mut app = App::headless(
+    let app = App::headless(
         MockWorld::boxed(Rc::clone(&state)),
         Some("look-thread".into()),
         120,
         36,
     );
-    send_key(&mut app, Key::BackTab);
-    assert!(
-        app.note
-            .as_deref()
-            .is_some_and(|n| n.contains("edit after this turn")),
-        "{:?}",
-        app.note
-    );
-    assert_eq!(
-        app.pending_files.get("look-thread").map(String::as_str),
-        Some("edit")
-    );
+    (app, state)
+}
+
+fn end_turn(app: &mut App, state: &Rc<RefCell<SharedState>>) {
     state
         .borrow_mut()
         .events
         .push(ev(80, "look-thread", Ev::Done));
     app.events = app.world.events();
     app.refresh();
+    app.paint();
+}
+
+fn let_confirmation_age(app: &mut App) {
+    app.role_switch_confirm
+        .as_mut()
+        .expect("confirmation")
+        .shown_at = Instant::now() - Duration::from_secs(1);
+}
+
+fn changed_files(state: &Rc<RefCell<SharedState>>) -> Vec<String> {
+    let seen = &state.borrow().acts_seen;
+    seen.iter()
+        .flat_map(|act| match act {
+            Act::SetThread { changes, .. } => changes.clone(),
+            other => panic!("unexpected action: {other:?}"),
+        })
+        .collect()
+}
+
+// DESIGN.md PERM-09
+#[test]
+fn increase_marked_during_work_needs_enter_once_the_thread_is_idle() {
+    let (mut app, state) = working_thread(Files::Read);
+    send_key(&mut app, Key::BackTab);
     assert!(
-        matches!(
-            state.borrow().acts_seen.as_slice(),
-            [Act::SetThread { who, changes, .. }]
-                if who == "look-thread" && changes == &vec!["files=edit".to_string()]
-        ),
+        app.note
+            .as_deref()
+            .is_some_and(|n| n.contains("Enter confirms edit after this turn")),
         "{:?}",
-        state.borrow().acts_seen
+        app.note
     );
+    end_turn(&mut app, &state);
+    assert!(changed_files(&state).is_empty(), "applied without consent");
+    assert!(
+        bottom_flat(&app).contains("Allow look-thread to change files?"),
+        "{}",
+        bottom_flat(&app)
+    );
+    let_confirmation_age(&mut app);
+    send_key(&mut app, Key::Enter);
+    assert_eq!(changed_files(&state), ["files=edit"]);
+}
+
+// DESIGN.md PERM-09
+#[test]
+fn enter_for_a_draft_never_confirms_a_marked_increase() {
+    // A draft that exists when the turn ends keeps the confirmation closed.
+    let (mut app, state) = working_thread(Files::Read);
+    send_key(&mut app, Key::BackTab);
+    send_text(&mut app, "next");
+    end_turn(&mut app, &state);
+    assert!(app.role_switch_confirm.is_none());
+    assert!(
+        bottom_flat(&app).contains("Shift-Tab reviews edit access"),
+        "{}",
+        bottom_flat(&app)
+    );
+    send_key(&mut app, Key::BackTab);
+    assert!(app.role_switch_confirm.is_some());
+
+    // Text typed while the confirmation is open closes it and is kept.
+    send_text(&mut app, " step");
+    assert!(app.role_switch_confirm.is_none());
+    assert_eq!(app.line(), "next step");
+    end_turn(&mut app, &state);
+    assert!(app.role_switch_confirm.is_none(), "asked again unprompted");
+    assert!(changed_files(&state).is_empty());
+}
+
+#[test]
+fn reductions_apply_without_a_confirmation() {
+    let (mut app, state) = working_thread(Files::Change);
+    send_key(&mut app, Key::BackTab);
+    assert!(changed_files(&state).is_empty(), "applied during the turn");
+    end_turn(&mut app, &state);
+    assert_eq!(changed_files(&state), ["files=read"]);
+
+    state.borrow_mut().acts_seen.clear();
+    send_key(&mut app, Key::BackTab);
+    assert!(app.role_switch_confirm.is_none());
+    assert_eq!(changed_files(&state), ["files=read"]);
 }

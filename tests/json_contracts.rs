@@ -165,6 +165,7 @@ fn prepare_home() -> Home {
         piped: Some("pipe".into()),
         pictures: Vec::new(),
         after: None,
+        seen: 0,
     };
     let _ = notes::leave(&dir, &piped_note).unwrap();
     let attributed_note = Note {
@@ -175,6 +176,7 @@ fn prepare_home() -> Home {
         piped: None,
         pictures: Vec::new(),
         after: Some(2),
+        seen: 2,
     };
     let _ = notes::leave(&dir, &attributed_note).unwrap();
     drop(journal);

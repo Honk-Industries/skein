@@ -1104,13 +1104,29 @@ quitting before starting a thread does not save it to disk.
 Inside a conversation, it toggles only read and edit for the thread's own
 directory.
 A thread with no file access opens the access page instead.
-During work it marks the choice for the next turn and never stops the work.
+A change to read applies at once if the thread is idle.
+A change to edit asks for confirmation, and only Enter applies it.
+During work,
+.Ic Shift-Tab
+marks the choice and never stops the work.
+When the turn ends, a marked change to read applies, and a marked change to edit
+asks for confirmation if the thread is displayed and the input line is empty.
+With a draft, press
+.Ic Shift-Tab
+again to open the confirmation.
+Typing text closes the confirmation, so that Enter then sends the draft.
+Enter applies the change only if the displayed state still matches.
 An explicit
-.Ql skein set files=read
+.Ql skein set THREAD files=read
 or the same change on the access page stops the work before reducing access.
-Enter applies read to edit only when the thread is idle and the displayed state
-still matches; otherwise the draft is kept and the screen shows the new state.
-A queued message never carries an increase.
+.Pp
+A queued message never gains access.
+.Nm Cm set
+refuses an increase while a message is queued.
+A message that was queued before an increase is not sent.
+Withdraw it with
+.Ic /unsend
+and send it again.
 .Ic Alt-M ,
 .Ic Alt-E
 and
@@ -1539,6 +1555,7 @@ the suggested command, and
 .Cm kind
 a stable code that identifies specific errors, such as
 .Sq chatgpt_sign_in_required ,
+.Sq invalid_instruction_file ,
 .Sq invalid_settings_file ,
 .Sq page_not_found ,
 or
@@ -1555,7 +1572,6 @@ never show the pets, even with
 The sign-in token for the ChatGPT subscription.
 .It Pa ~/.config/skein/mcp
 External local stdio MCP server configurations.
-.Sq invalid_instruction_file ,
 .It Pa ~/.config/skein/openrouter.key
 The API key for OpenRouter.
 .It Pa ~/.config/skein/parallel.key

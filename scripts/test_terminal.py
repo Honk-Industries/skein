@@ -816,9 +816,9 @@ class TerminalIntegrationTests(unittest.TestCase):
 
         p.type("Escalated follow-up")
         p.key("BTab")
-        self.assertIsNotNone(p.until_flat("Permission increase"), p.screen())
-        self.assertIn("files: read", p.flat())
-        self.assertIn("Enter sends and allows", p.flat())
+        self.assertIsNotNone(p.until_flat("Allow clarify-now to change files?"), p.screen())
+        self.assertIn("Permission increase: commands can change this directory", p.flat())
+        self.assertIn("Enter allows · Esc cancels", p.flat())
         time.sleep(0.55)
         p.key("Enter")
         self.assertIsNotNone(p.until_flat("files: edit"), p.screen())

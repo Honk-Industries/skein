@@ -76,14 +76,14 @@ $ skein fork -b 3 parser              # only branch the history
 ## Switching with `Shift-Tab`
 
 - It toggles only `read` and `edit`. A thread with files `none` opens the access page instead, with its own Enter.
-- **It never stops work.** During a turn it only marks a choice for the next turn, in either direction. An explicit `skein set files=read`, or the same change on the access page, stops the work first and then reduces.
-- Enter confirms `read → edit` only if the thread is idle and the change was on screen when Enter was pressed. The application sends the typed change with the journal position it showed; if either differs, nothing is sent, the draft is kept, and the screen shows the new state and asks again.
+- **It never stops work.** During a turn it only marks a choice for the next turn. Once the thread is idle, a marked reduction applies by itself, and a marked increase asks for Enter (PERM-14). An explicit `skein set files=read`, or the same change on the access page, stops the work first and then reduces.
+- Enter confirms `read → edit` only if the thread is idle and the change was on screen when Enter was pressed. This Enter only changes the access. It does not send the draft, which stays in the input line. The application sends the typed change with the journal position it showed; if either differs, nothing changes, and the screen shows the new state and asks again.
 - A message queued during a turn, `--later`, piped input and scripts never carry an increase. The screen then says "queued; files stay read".
 - Web, directories, providers, spending and subagent models always list themselves and take their own Enter.
 
 ```text
- idle:     files: read → edit ~/src/parser       Enter sends and allows
- working:  files: read (edit after this turn)    Enter queues; files stay read
+ idle:     Allow parser to change files?                        Enter allows
+ working:  files: read (Enter confirms edit after this turn)    files stay read
 ```
 
 ## The record

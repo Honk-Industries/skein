@@ -320,7 +320,6 @@ pub(super) struct RoleSwitchConfirm {
     pub to_role: String,
     pub to_about: String,
     pub permission_delta: String,
-    pub route_notice: Option<String>,
     pub escalates: bool,
     pub thread_entries: usize,
     pub thread_records: Option<u64>,
@@ -330,6 +329,17 @@ pub(super) struct RoleSwitchConfirm {
     pub fits: bool,
     /// When set, Enter changes files in place to this value instead of applying a role.
     pub files_change: Option<String>,
+}
+
+impl RoleSwitchConfirm {
+    /// The keys that this confirmation accepts, as displayed.
+    pub(super) fn keys(&self) -> &'static str {
+        if self.files_change.is_some() {
+            "Enter allows · Esc cancels"
+        } else {
+            "Enter applies this role · Shift-Tab next role · Esc cancels"
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -441,7 +451,7 @@ pub struct App {
     mcp: McpPage,
     /// Pending approval confirmation for a local stdio MCP server.
     mcp_confirm: Option<McpApproveConfirm>,
-    /// Pending confirmation for a Shift-Tab role fork inside an existing conversation.
+    /// Pending confirmation for a change of access or role in an existing conversation.
     role_switch_confirm: Option<RoleSwitchConfirm>,
     /// Files choice made during work, for the next turn, by thread.
     pending_files: std::collections::BTreeMap<String, String>,
@@ -820,28 +830,7 @@ impl App {
             self.term.title(&title);
             self.title = title;
         }
-        let ready: Vec<(String, String)> = self
-            .pending_files
-            .iter()
-            .filter(|(who, _)| {
-                self.m
-                    .get(who)
-                    .is_some_and(|a| !a.busy() && a.ask.is_none())
-            })
-            .map(|(who, target)| (who.clone(), target.clone()))
-            .collect();
-        for (who, target) in ready {
-            self.pending_files.remove(&who);
-            let after = self.world.fact(&who).map(|f| f.records);
-            let act = Act::SetThread {
-                who: who.clone(),
-                changes: vec![format!("files={target}")],
-                after,
-            };
-            if self.act(act).is_some() {
-                self.note = Some(format!("files: {target}"));
-            }
-        }
+        self.settle_marked_files();
     }
 
     /// Perform an action. Returns `None` and displays a note if it failed. In that case, the typed

@@ -778,6 +778,12 @@ impl Thread {
         self.current_terms.as_ref()
     }
 
+    /// The terms in force when the thread had `count` records, or its first terms if it had none by
+    /// then.
+    pub fn terms_seen(&self, count: usize) -> Option<&Terms> {
+        self.terms_before(count).or_else(|| self.terms_list.first())
+    }
+
     /// The terms in force immediately before record `index`.
     pub fn terms_before(&self, index: usize) -> Option<&Terms> {
         let count = if index == 0 {

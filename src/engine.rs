@@ -200,6 +200,11 @@ fn record_next_message(
         }
         notes::forget(dir, &note.id);
     };
+    if let Err(why) = keeps_its_access(journal.thread(), dir, &note) {
+        // The message was already claimed, so queue it again for the user to withdraw.
+        notes::recover(dir, journal.thread())?;
+        return Err(why);
+    }
     let offers = web::new_user_addresses(journal.thread(), note.by, &note.text, &[]);
     journal.append(Record::Say {
         text: note.text,
@@ -213,6 +218,33 @@ fn record_next_message(
     })?;
     notes::forget(dir, &note.id);
     Ok(true)
+}
+
+/// Refuse a queued message if the thread gained access after the message was queued. The user
+/// approved the message under the earlier access. The check is made here, when the message is
+/// delivered, because only the process that holds the lock sees the final order of both events.
+fn keeps_its_access(
+    thread: &journal::Thread,
+    dir: &Path,
+    note: &notes::Note,
+) -> Result<(), String> {
+    let (Some(then), Some(now)) = (thread.terms_seen(note.seen as usize), thread.terms()) else {
+        return Ok(());
+    };
+    let mut then = then.access.clone();
+    if subagents::lead(dir).is_some() {
+        // During its lead's turn, the limits of a subagent are its share of that turn. They return
+        // to their usual values afterwards, without a decision by the user.
+        then.limits = now.access.limits.clone();
+    }
+    let gained = now.access.diff_in(&then, Some(Path::new(&now.folder)));
+    if gained.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "queued_before_increase: the queued message was not sent, because this thread gained access after it was queued: {}. Withdraw the message and send it again",
+        gained.join("; ")
+    ))
 }
 
 /// The maximum time reserved for the answer.

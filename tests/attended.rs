@@ -2209,6 +2209,67 @@ fn queued_question_uses_the_settings_in_effect_when_it_runs() {
     assert_eq!(asked(&m).last().unwrap().last().unwrap(), "and then?");
 }
 
+// DESIGN.md PERM-14
+#[test]
+fn queued_message_never_runs_with_access_added_after_it_was_queued() {
+    let m = Model::new(1, Duration::ZERO);
+    let h = Home::new(&m);
+    let name = h.leave(&["-n", "t", "HANG"]);
+    waits_for(|| m.asked() == 1 && m.first.lock().unwrap().is_some());
+    let o = h.skein("one", &["reply", "-d", "--later", &name, "RUN touch new"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(h.skein("one", &["stop", &name]).status.success());
+    h.until(&name, "stopped");
+
+    // The increase is refused while the message waits. A reduction is not.
+    let o = h.skein("one", &["set", &name, "files=edit"]);
+    assert!(
+        !o.status.success()
+            && text(&o.stderr).contains("a queued message never gains access")
+            && text(&o.stderr).contains("try: skein unsend t"),
+        "{o:?}"
+    );
+    assert!(h
+        .skein("one", &["set", &name, "requests=5"])
+        .status
+        .success());
+
+    // Even if the increase was recorded first, as when both happen at the same moment, the message
+    // is not delivered.
+    let note = h.thread(&name).join("notes");
+    let away = h.thread(&name).join("notes-away");
+    fs::rename(&note, &away).unwrap();
+    let o = h.skein("one", &["set", &name, "files=edit"]);
+    assert!(o.status.success(), "{o:?}");
+    fs::remove_dir_all(&note).ok();
+    fs::rename(&away, &note).unwrap();
+    let before = m.asked();
+    // The first retry finishes the stopped turn, and the second starts the turn of the message.
+    h.skein("one", &["retry", &name]);
+    let o = h.skein("one", &["retry", &name]);
+    assert!(
+        text(&o.stderr).contains("gained access after it was queued"),
+        "{o:?}"
+    );
+    assert!(!h.0.join("one/new").exists());
+    assert!(
+        asked(&m)[before..]
+            .iter()
+            .all(|all| !all.contains(&"RUN touch new".to_string())),
+        "the message was sent"
+    );
+
+    // Withdrawn and sent again, it runs with the access that the user has now approved.
+    let o = h.skein("one", &["unsend", &name]);
+    assert!(
+        o.status.success() && text(&o.stdout) == "RUN touch new\n",
+        "{o:?}"
+    );
+    let o = h.skein("one", &["reply", &name, "RUN touch new"]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(h.0.join("one/new").exists());
+}
+
 #[test]
 fn duplicate_queued_message_is_delivered_once() {
     let m = Model::new(1, Duration::ZERO);

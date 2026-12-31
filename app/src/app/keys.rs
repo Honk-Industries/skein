@@ -16,8 +16,17 @@ impl App {
             return self.menu_key(key);
         }
         if self.role_switch_confirm.is_some() {
-            self.role_switch_key(key);
-            return Ok(false);
+            if !matches!(key, Key::Text(_) | Key::Paste(_)) {
+                self.role_switch_key(key);
+                return Ok(false);
+            }
+            // Text belongs to the draft. Closing the confirmation also ensures that a later Enter
+            // sends the draft and does not consent to anything.
+            self.role_switch_confirm = None;
+            let done = self.any_key(key, had_note);
+            self.note =
+                Some("Nothing was changed. Press Shift-Tab or use /role to ask again.".into());
+            return done;
         }
         // On pages, letter keys navigate. Only keys with the same meaning everywhere are
         // handled below.

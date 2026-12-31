@@ -145,6 +145,9 @@ HTTP exchanges. The remaining rules apply to all routes.
   attempt's outcome is unknown.
 - **PERM-13** A thread MUST keep its recorded access until the user changes
   it. Skein MUST record a change before acting under it.
+- **PERM-14** Skein MUST NOT deliver a queued message with more access than
+  the thread had when the message was queued. The limits that a subagent
+  receives as its share of its lead's turn are not part of this comparison.
 
 ### Costs and usage
 

@@ -17,7 +17,7 @@ The application never opens thread journals directly and never touches provider 
 | `src/text.rs`, `src/term.rs`, `src/edit.rs` | Width-aware layout, ANSI/color handling, raw terminal control, and `$VISUAL`/`$EDITOR` integration |
 | `src/goose.rs`, `src/dogs.rs` | Gossamer, Frank, and Wayne (optional idle desk art, shown with `--pets`; zero CPU once settled) |
 
-The composer supports multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or trailing `\` before `Enter`) and interactive `@` file completion. `Shift-Tab` cycles core workflow roles, with explicit fork confirmation inside an active thread. `Alt-M`, `Alt-E`, and `Alt-R` open `/model`, `/effort`, and `/role` without clearing the draft.
+The composer supports multiline input (`Shift-Enter`, `Alt-Enter`, `Ctrl-J`, or trailing `\` before `Enter`) and interactive `@` file completion. `Shift-Tab` cycles core workflow roles for new threads and switches an existing thread between read and edit access. `Alt-M`, `Alt-E`, and `Alt-R` open `/model`, `/effort`, and `/role` without clearing the draft.
 
 ## Tests
 

@@ -156,6 +156,7 @@ complete suggested command or null.
 | `by` | `string`: `owner`, `piped` or `lead` | optional (omitted when null) |
 | `piped` | `string` | optional (omitted when null) |
 | `after` | `integer` | optional (omitted when null) |
+| `seen` | `integer`: the number of records in the thread when the message was queued | optional |
 
 `subagent` is part of `ThreadRecord` in version 3. Readers MUST ignore unknown optional fields.
 

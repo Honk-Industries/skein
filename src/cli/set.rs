@@ -10,6 +10,7 @@ use serde_json::{json, Value};
 use skein::config::StopConfig;
 use skein::follow;
 use skein::journal::{self, Record};
+use skein::notes;
 use skein::role::{route_file, search_file, short};
 use skein::subagents;
 use skein::terms::{Route, Terms};
@@ -797,6 +798,15 @@ fn change(
             return Err(Fail::from(
                 "the thread changed by another process; try again",
             ));
+        }
+        // The engine would refuse to deliver such a message, so say so before the change.
+        if !increases.is_empty()
+            && !notes::waiting(&location.dir, Some(journal.thread())).is_empty()
+        {
+            return Err(Fail::from(
+                "not changed: a queued message is waiting, and a queued message never gains access; send it first, or withdraw it",
+            )
+            .hint(format!("skein unsend {}", location.command_argument())));
         }
         journal
             .append(Record::Terms(Box::new(new_terms.clone())))

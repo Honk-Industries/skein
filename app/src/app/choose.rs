@@ -23,7 +23,7 @@ fn item(name: &str) -> Item {
     }
 }
 
-/// Describe the change from one role to another for the confirmation shown before a fork.
+/// Describe the change from one role to another for the confirmation of the change.
 ///
 /// `increases` lists the additional permissions as reported by the engine, which compares the
 /// complete roles. The application does not compare settings itself. `folder` names the directory
@@ -1334,8 +1334,8 @@ impl App {
     }
 
     /// `Shift-Tab`: cycle between `look`, `edit`, and `talk`. On the start screen, updates the role
-    /// for new threads immediately while preserving the draft. Inside an idle conversation, opens
-    /// an explicit fork-confirmation banner showing any permission change before creating a fork.
+    /// for new threads immediately while preserving the draft. Inside a conversation, it toggles
+    /// read and edit access in place: a reduction applies at once, and an increase needs Enter.
     pub(super) fn cycle_role(&mut self) {
         if !self.world.knows("role") {
             return;
@@ -1413,52 +1413,110 @@ impl App {
                     self.note = Some("No file access. Choose Access to allow files.".into());
                     return;
                 }
-                let to_edit = !files.can_change();
-                let current = if to_edit { "read" } else { "edit" };
-                let target = if to_edit { "edit" } else { "read" };
+                let target = if files.can_change() { "read" } else { "edit" };
                 if agent.busy() {
+                    let current = if files.can_change() { "edit" } else { "read" };
                     self.pending_files.insert(who.clone(), target.to_string());
-                    self.note = Some(format!("files: {current} ({target} after this turn)"));
+                    self.note = Some(if target == "edit" {
+                        format!("files: {current} (Enter confirms edit after this turn)")
+                    } else {
+                        format!("files: {current} ({target} after this turn)")
+                    });
                     return;
                 }
-                let folder = self
-                    .folder_of(Some(&who))
-                    .or_else(|| self.world.folder())
-                    .unwrap_or_else(|| "this directory".into());
-                let permission_delta = if to_edit {
-                    format!(
-                        "Permission increase: commands can change this directory.\nfiles: read → edit {folder}\nEnter sends and allows"
-                    )
+                self.pending_files.remove(&who);
+                if target == "edit" {
+                    self.confirm_edit(&who);
                 } else {
-                    format!("files: edit → read {folder}\nEnter sends")
-                };
-                let thread_records = self.world.fact(&who).map(|f| f.records);
-                self.role_switch_confirm = Some(RoleSwitchConfirm {
-                    who,
-                    from_role: role_name.clone(),
-                    to_role: role_name,
-                    to_about: String::new(),
-                    permission_delta,
-                    route_notice: None,
-                    escalates: to_edit,
-                    thread_entries: agent.entries.len(),
-                    thread_records,
-                    increases: if to_edit {
-                        vec!["commands can change this directory".into()]
-                    } else {
-                        Vec::new()
-                    },
-                    to_role_snapshot: Vec::new(),
-                    shown_at: Instant::now(),
-                    fits: false,
-                    files_change: Some(format!("files={target}")),
-                });
-                self.note = None;
+                    self.set_files(&who, target);
+                }
             }
             _ => {
                 self.choose(MenuKind::Role, "");
             }
         }
+    }
+
+    /// Change the file access of an idle thread in place. Increases need `confirm_edit` first.
+    pub(super) fn set_files(&mut self, who: &str, target: &str) {
+        let act = Act::SetThread {
+            who: who.to_string(),
+            changes: vec![format!("files={target}")],
+            after: self.world.fact(who).map(|f| f.records),
+        };
+        if self.act(act).is_some() {
+            self.note = Some(format!("files: {target}"));
+        }
+    }
+
+    /// Ask to let the idle thread `who` change its directory. The confirmation stores the state of
+    /// the thread, so that Enter applies only to what was displayed.
+    pub(super) fn confirm_edit(&mut self, who: &str) {
+        let Some(agent) = self.m.get(who).cloned() else {
+            return;
+        };
+        let folder = self
+            .folder_of(Some(who))
+            .or_else(|| self.world.folder())
+            .unwrap_or_else(|| "its directory".into());
+        let role_name = self.thread_role(&agent);
+        let increase = "commands can change this directory".to_string();
+        self.role_switch_confirm = Some(RoleSwitchConfirm {
+            who: who.to_string(),
+            from_role: role_name.clone(),
+            to_role: role_name,
+            to_about: String::new(),
+            permission_delta: format!("Permission increase: {increase}. It is {folder}."),
+            escalates: true,
+            thread_entries: agent.entries.len(),
+            thread_records: self.world.fact(who).map(|f| f.records),
+            increases: vec![increase],
+            to_role_snapshot: Vec::new(),
+            shown_at: Instant::now(),
+            fits: false,
+            files_change: Some("files=edit".into()),
+        });
+        self.note = None;
+    }
+
+    /// Apply the changes that `Shift-Tab` marked during work, once each thread is idle. A reduction
+    /// applies at once. An increase only opens its confirmation, and only while the thread is
+    /// displayed with an empty input line: Enter must not confirm it in place of sending a draft.
+    pub(super) fn settle_marked_files(&mut self) {
+        let idle: Vec<(String, String)> = self
+            .pending_files
+            .iter()
+            .filter(|(who, _)| {
+                self.m
+                    .get(who)
+                    .is_some_and(|a| !a.busy() && a.ask.is_none())
+            })
+            .map(|(who, target)| (who.clone(), target.clone()))
+            .collect();
+        for (who, target) in idle {
+            let is_edit = self.m.get(&who).is_some_and(|a| a.files.can_change());
+            if (target == "edit") == is_edit {
+                self.pending_files.remove(&who);
+            } else if target == "read" {
+                self.pending_files.remove(&who);
+                self.set_files(&who, &target);
+            } else if self.can_ask_about(&who) {
+                self.pending_files.remove(&who);
+                self.confirm_edit(&who);
+            }
+        }
+    }
+
+    /// Whether a confirmation for `who` can open without taking keys from something else.
+    fn can_ask_about(&self, who: &str) -> bool {
+        matches!(self.destination(), Destination::Talk(open) if open == who)
+            && self.line().is_empty()
+            && self.menus.is_empty()
+            && self.page_search.is_none()
+            && self.role_switch_confirm.is_none()
+            && self.role_editor.confirm.is_none()
+            && self.mcp_confirm.is_none()
+            && self.world.fact(who).is_none_or(|f| f.waiting.is_empty())
     }
 
     /// The role of a thread, as recorded or as last reported.
@@ -1516,14 +1574,12 @@ impl App {
         self.confirm_role_switch(who, target);
     }
 
-    /// Ask to continue the open thread `who` in a copy with role `target`, for `Shift-Tab` and
-    /// `/role`.
+    /// Ask to change the open thread `who` in place to role `target`, for `/role`.
     ///
     /// The confirmation stores a snapshot of the thread (entry count and journal records) and of
     /// the target role's settings, together with the increases reported by
-    /// the engine and any route change the switch would cause. `role_switch_key`
-    /// compares both snapshots with the current state before forking, so the user consents only to
-    /// what was displayed.
+    /// the engine. `role_switch_key` compares both snapshots with the current state before the
+    /// change, so the user consents only to what was displayed.
     fn confirm_role_switch(&mut self, who: &str, target: Choice) {
         let Some(agent) = self.m.get(who).cloned() else {
             return;
@@ -1552,43 +1608,8 @@ impl App {
                 return;
             }
         };
-        let (mut escalates, permission_delta) =
+        let (escalates, permission_delta) =
             describe_role_transition(from_choice, &target, &increases, display_folder.as_deref());
-        // Explicitly disclose if the thread's current route is not allowed by the target role so
-        // the user never consents without seeing a route change.
-        let current_route = agent
-            .route
-            .split([',', '·'])
-            .next()
-            .unwrap_or("")
-            .trim()
-            .to_string();
-        let settings = &to_page.settings;
-        let route_notice = settings.iter().find(|s| s.key == "routes").and_then(|routes_setting| {
-            let allowed: Vec<&str> = routes_setting
-                .choices
-                .iter()
-                .filter(|c| c.on)
-                .map(|c| c.value.as_str())
-                .collect();
-            if current_route.is_empty()
-                || allowed.is_empty()
-                || allowed.contains(&current_route.as_str())
-            {
-                return None;
-            }
-            escalates = true;
-            let fallback = settings
-                .iter()
-                .find(|s| s.key == "default")
-                .map(|s| s.current_value.as_str())
-                .filter(|v| !v.is_empty())
-                .unwrap_or(allowed[0]);
-            Some(format!(
-                "Route change: {current_route} is not allowed by role {}; fork will use {fallback}.",
-                target.name
-            ))
-        });
         let thread_records = self.world.fact(who).map(|f| f.records);
         self.role_switch_confirm = Some(RoleSwitchConfirm {
             who: who.to_string(),
@@ -1596,7 +1617,6 @@ impl App {
             to_role: target.name,
             to_about: target.about,
             permission_delta,
-            route_notice,
             escalates,
             thread_entries: agent.entries.len(),
             thread_records,
@@ -1610,8 +1630,8 @@ impl App {
     }
 
     /// Handle a key while the role-switch confirmation is shown. `BackTab` reopens the
-    /// confirmation for the next role, and `Esc` or `Ctrl-C` cancels it. `Enter` forks the thread
-    /// into the new role, but first re-reads the thread state and the target role's settings from
+    /// confirmation for the next role, and `Esc` or `Ctrl-C` cancels it. `Enter` changes the
+    /// thread in place, but first re-reads the thread state and the target role's settings from
     /// disk and proceeds only if both still match the snapshot taken when the confirmation opened.
     /// Any other key leaves the confirmation open.
     pub(super) fn role_switch_key(&mut self, key: Key) {
@@ -1621,7 +1641,7 @@ impl App {
         match key {
             Key::BackTab => {
                 if confirm.files_change.is_some() {
-                    self.cycle_role();
+                    self.confirm_edit(&confirm.who);
                 } else {
                     let who = confirm.who.clone();
                     let prev = confirm.to_role.clone();
@@ -1629,7 +1649,11 @@ impl App {
                 }
             }
             Key::Esc | Key::Ctrl('c') => {
-                self.note = Some("Role unchanged.".into());
+                self.note = Some(if confirm.files_change.is_some() {
+                    "files: read".into()
+                } else {
+                    "Role unchanged.".into()
+                });
             }
             Key::Ctrl('l') => {
                 self.role_switch_confirm = Some(confirm);
@@ -1669,16 +1693,11 @@ impl App {
                     }
                     let act = Act::SetThread {
                         who: confirm.who.clone(),
-                        changes: vec![change.clone()],
+                        changes: vec![change],
                         after: confirm.thread_records,
                     };
                     if self.act(act).is_some() {
-                        self.pending_files.remove(&confirm.who);
-                        self.note = Some(if change == "files=edit" {
-                            "files: edit".into()
-                        } else {
-                            "files: read".into()
-                        });
+                        self.note = Some("files: edit".into());
                     }
                     return;
                 }
@@ -1725,8 +1744,7 @@ impl App {
                     ));
                     return;
                 }
-                // Preserve any unsent non-command draft so the user can review and send it in
-                // the fork.
+                // Preserve any unsent non-command draft so the user can review and send it.
                 let carried_draft = self
                     .drafts
                     .get(&confirm.who)

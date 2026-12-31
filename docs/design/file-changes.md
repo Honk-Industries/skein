@@ -13,7 +13,7 @@ Three approaches are common in other agents:
 ## Decision
 
 - There is no editing tool. Commands can write if the role allows file changes. The model uses `perl -pi`, `git apply`, or a here-document.
-- Permission is granted by the role before the thread starts. An existing thread retains its role; changing roles requires a fork. A role-settings change that increases permissions requires explicit confirmation.
+- Permission is recorded in the thread when it starts. The user can change it in place while the thread is idle. An increase requires confirmation, and a message that was queued before the increase does not run with it.
 - There is no confirmation for each change. Skein displays changes at the point where the commands made them, and the user can undo a turn.
 - `.git` remains protected. Skein does not commit or stash.
 

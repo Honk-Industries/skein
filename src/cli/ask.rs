@@ -1722,6 +1722,7 @@ fn queue_message(order: &Order, later: bool) -> Result<Option<i32>, Fail> {
             piped,
             pictures,
             after: order.after,
+            seen: t.records.len() as u64,
         };
         let id = notes::leave(&location.dir, &words)?;
         // If the worker has ended in the meantime, the message may not have been read.

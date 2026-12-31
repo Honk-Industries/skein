@@ -625,31 +625,24 @@ impl App {
             }
         };
         let head_style = if confirm.escalates { S::Need } else { S::Bold };
-        say(
-            head_style,
-            &format!(
-                "Fork {} from role {} into role {}?",
+        let question = if confirm.files_change.is_some() {
+            format!("Allow {} to change files?", confirm.who)
+        } else {
+            format!(
+                "Change {} from role {} to role {}?",
                 confirm.who, confirm.from_role, confirm.to_role
-            ),
-        );
+            )
+        };
+        say(head_style, &question);
         say(head_style, &confirm.permission_delta);
-        if let Some(route_notice) = &confirm.route_notice {
-            say(S::Need, route_notice);
-        }
         if !confirm.to_about.is_empty() {
             say(S::Dim, &confirm.to_about);
         }
         say(
             S::Dim,
-            &format!(
-                "A thread keeps its role, so this creates a copy. {} itself is unchanged.",
-                confirm.who
-            ),
+            "This changes the thread itself, not a copy, and keeps its model.",
         );
-        say(
-            S::Bold,
-            "Enter applies this role · Shift-Tab next role · Esc cancels",
-        );
+        say(S::Bold, confirm.keys());
         out
     }
 

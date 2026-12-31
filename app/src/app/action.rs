@@ -340,6 +340,16 @@ impl App {
                 tell(false),
                 format!("Enter sends this to {} · Tab completes", agent.short()),
             )
+        } else if self
+            .pending_files
+            .get(&agent.who)
+            .is_some_and(|target| target == "edit")
+        {
+            // The confirmation did not open by itself, because of this draft.
+            (
+                tell(false),
+                "Enter sends this with read access · Shift-Tab reviews edit access".into(),
+            )
         } else {
             (
                 tell(false),
@@ -397,8 +407,8 @@ impl App {
         if self.mcp_confirm.is_some() {
             return "Enter approves · Esc cancels".into();
         }
-        if self.role_switch_confirm.is_some() {
-            return "Enter applies this role · Shift-Tab next role · Esc cancels".into();
+        if let Some(confirm) = &self.role_switch_confirm {
+            return confirm.keys().into();
         }
         const ALWAYS: u8 = 0;
         const HELP: u8 = 1;
@@ -471,7 +481,7 @@ impl App {
                         toolbar.push((MORE, "Ctrl-T turns".into()));
                     }
                     if !agent.is_subagent() && self.world.knows("role") {
-                        toolbar.push((MORE, "Shift-Tab role".into()));
+                        toolbar.push((MORE, "Shift-Tab read/edit".into()));
                     }
                 }
             }
