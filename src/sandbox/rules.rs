@@ -281,3 +281,26 @@ pub(super) fn git_config_rule() -> String {
   (require-all (regex #"/\.{git}/({modules}/.*/)?{config}(\.{others}|{copy})$") (require-not {refs})))"##
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // DESIGN.md CMD-04
+    #[test]
+    fn protected_names_and_git_suffixes_are_recognized() {
+        for name in PROTECTED_NAMES {
+            assert!(is_protected(name), "protected name {name}");
+            assert!(
+                is_protected(&name.to_uppercase()),
+                "protected name in another case {name}"
+            );
+        }
+        for name in ["x.git", "X.GIT", ".git", "repo.git"] {
+            assert!(is_protected(name), "Git suffix {name}");
+        }
+        for name in ["git", "head.txt", ".cargo2", ".vscode-old", "mcp.json"] {
+            assert!(!is_protected(name), "ordinary name {name}");
+        }
+    }
+}

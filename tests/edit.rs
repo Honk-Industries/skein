@@ -245,6 +245,112 @@ fn command_can_change_only_the_writable_directory() {
     );
 }
 
+// DESIGN.md CMD-04
+#[test]
+fn protected_configuration_names_and_git_suffixes_are_denied() {
+    let home = Home::new("http://127.0.0.1:9/v1");
+    home.git();
+    let view = home.view();
+    let ends = |command: &str| {
+        view.run(command, Duration::from_secs(20), || false)
+            .unwrap()
+            .end
+    };
+    let protected_names = [
+        "head",
+        ".cargo",
+        ".husky",
+        ".githooks",
+        ".claude",
+        ".codex",
+        ".skein",
+        ".agents",
+        ".cursor",
+        ".gemini",
+        ".vscode",
+        ".idea",
+        ".zed",
+        ".devcontainer",
+        ".docker",
+        ".mcp.json",
+    ];
+    for name in protected_names {
+        assert_ne!(
+            ends(&format!("mkdir {name}")),
+            End::Exited(0),
+            "a command created protected name {name}"
+        );
+        assert_ne!(
+            ends(&format!("echo x > {name}")),
+            End::Exited(0),
+            "a command wrote protected name {name}"
+        );
+    }
+    for name in [
+        ".husky",
+        ".githooks",
+        ".claude",
+        ".codex",
+        ".skein",
+        ".agents",
+        ".cursor",
+        ".gemini",
+        ".vscode",
+        ".idea",
+        ".zed",
+        ".devcontainer",
+        ".docker",
+    ] {
+        let file = format!("{name}/config");
+        home.put(&file, "original\n");
+        for command in [
+            format!("echo x >> {file}"),
+            format!("rm {file}"),
+            format!("mv {name} moved-{name}"),
+        ] {
+            assert_ne!(
+                ends(&command),
+                End::Exited(0),
+                "a command changed protected path with {command}"
+            );
+        }
+        assert_eq!(home.read(&file), "original\n", "{name}");
+    }
+    home.put(".mcp.json", "original\n");
+    assert_ne!(ends("echo x >> .mcp.json"), End::Exited(0));
+    assert_ne!(ends("mv .mcp.json moved-mcp"), End::Exited(0));
+    assert_eq!(home.read(".mcp.json"), "original\n");
+    home.put("head", "original\n");
+    assert_ne!(ends("echo x >> head"), End::Exited(0));
+    assert_ne!(ends("mv head moved-head"), End::Exited(0));
+    assert_eq!(home.read("head"), "original\n");
+    // The `.cargo` directory itself is protected, while a build can still write inside it.
+    home.put(".cargo/registry/item", "original\n");
+    assert_ne!(ends("mv .cargo moved-cargo"), End::Exited(0));
+    assert_eq!(
+        ends("echo x >> .cargo/registry/item"),
+        End::Exited(0),
+        "a command must be able to build inside .cargo"
+    );
+    // `.git` and every name ending in `.git` are protected, including bare repositories.
+    home.put("inner/.git/config", "[core]\n");
+    home.put("repo.git/HEAD", "ref: refs/heads/main\n");
+    for command in [
+        "echo x >> inner/.git/config",
+        "mv inner/.git moved-git",
+        "echo x >> repo.git/HEAD",
+        "mv repo.git moved-bare",
+        "mkdir other.git",
+        "echo x > other.GIT",
+    ] {
+        assert_ne!(
+            ends(command),
+            End::Exited(0),
+            "a command changed a Git path with {command}"
+        );
+    }
+}
+
 #[test]
 fn directory_containing_keys_cannot_be_writable() {
     let home = Home::new("http://127.0.0.1:9/v1");
