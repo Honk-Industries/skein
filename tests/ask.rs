@@ -561,8 +561,10 @@ fn resource_usage_is_shown_to_the_user_but_not_the_model() {
     assert!(
         !notes.to_lowercase().contains("energy")
             && !notes.to_lowercase().contains("joule")
+            && !notes.to_lowercase().contains("kwh")
             && !sent.to_lowercase().contains("energy")
-            && !sent.to_lowercase().contains("joule"),
+            && !sent.to_lowercase().contains("joule")
+            && !sent.to_lowercase().contains("kwh"),
         "energy use must not be inferred: {notes}\n{sent}"
     );
 }

@@ -729,6 +729,10 @@ fn truncated_page_notice_is_reported() {
         "{}",
         r[0]
     );
+    assert!(
+        r[0]["output"].as_str().unwrap().len() < 4_000_000,
+        "the stored page must also be truncated"
+    );
 }
 
 // DESIGN.md WEB-04

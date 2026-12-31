@@ -369,7 +369,7 @@ fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools()
     .unwrap_err();
     assert!(err.starts_with("timed_out:"), "expected timeout, got {err}");
     assert!(started.elapsed() < Duration::from_secs(5));
-    let left = Command::new("/usr/bin/pgrep")
+    let left = Command::new("pgrep")
         .args(["-f", script.to_str().unwrap()])
         .output()
         .unwrap();

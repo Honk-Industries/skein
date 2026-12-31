@@ -2535,6 +2535,12 @@ fn image_is_sent_and_stored_with_the_thread() {
         !body.to_string().contains("image_url") && !body.to_string().contains("unused.png"),
         "{body}"
     );
+    assert!(
+        !h.records("no-picture")
+            .iter()
+            .any(|r| matches!(r, Record::Say { pictures, .. } if !pictures.is_empty())),
+        "the journal must not store an unnamed picture"
+    );
 }
 
 #[test]
