@@ -209,12 +209,10 @@ impl Home {
         home
     }
     fn role(&self, more: Value) {
-        let mut role = json!({"routes": ["m"], "system_prompt": "Work for Honk.", "view": {"read": ["."]},
-            "limits": {"max_subagent_requests": 200}});
+        let mut role = json!({"model": "m", "files": "read", "subagents": ["m"], "limits": {"subagent_requests": 200}, "system_prompt": "Work for Honk."});
         for (k, v) in more.as_object().unwrap() {
             role[k] = v.clone();
         }
-        let role = support::preset_role(&role);
         fs::write(
             self.0.join(".config/skein/roles/look.json"),
             role.to_string(),
@@ -1517,10 +1515,7 @@ fn research_from_home_starts_without_local_files_and_displays_it() {
     assert!(!human.contains("can read this directory"), "{human}");
 
     // A writable role with web=on also starts with files none and displays it.
-    home.role(json!({
-        "view": {"read": ["."], "write": ["."]},
-        "web": true
-    }));
+    home.role(json!({"files": "edit", "web": true}));
     let out = home
         .command(&["ask", "-r", "look", "-n", "home-write", "hello"])
         .current_dir(&home.0)

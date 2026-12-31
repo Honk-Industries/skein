@@ -153,11 +153,7 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     .unwrap();
     fs::write(
         config.join("roles/look.json"),
-        support::preset_role(&json!({
-            "routes": ["claude"],
-            "system_prompt": "Answer from files.",
-            "view": {"read": ["."]}
-        }))
+        json!({"model": "claude", "files": "read", "subagents": ["claude"], "system_prompt": "Answer from files."})
         .to_string(),
     )
     .unwrap();

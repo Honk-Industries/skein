@@ -42,18 +42,12 @@ impl Home {
         );
         home.write(
             ".config/skein/roles/look.json",
-            &json!({"routes": ["claude"], "system_prompt": "Be brief.",
-            "view": {"read": ["."]}, "limits": {"max_requests": 5, "max_tool_calls": 5, "max_wall_seconds": 60}}),
+            &json!({"model": "claude", "files": "read", "subagents": ["claude"], "limits": {"requests": 5, "commands": 5, "seconds": 60}, "system_prompt": "Be brief."}),
         );
         home.script("steps", steps);
         home
     }
     fn write(&self, file: &str, v: &Value) {
-        let v = if file.contains("/roles/") && file.ends_with(".json") {
-            support::preset_role(v)
-        } else {
-            v.clone()
-        };
         fs::write(self.0.join(file), v.to_string()).unwrap();
     }
     /// A signed-in subscription and the provided tools, unless a test specifies otherwise.

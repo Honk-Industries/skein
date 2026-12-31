@@ -1929,7 +1929,7 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
     );
     put(
         "roles/look.json",
-        support::preset_role(&json!({"routes": ["mock"]})),
+        json!({"model": "mock", "files": "none", "subagents": ["mock"]}),
     );
     let turn = |text: &str, id: &str| vec![say(text), request(id), paid(id)];
     drop(h.thread("look", "t", turn("One", "a")));

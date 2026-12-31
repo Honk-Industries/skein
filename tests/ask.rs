@@ -33,7 +33,7 @@ impl Home {
         );
         home.write(
             "roles/look.json",
-            &json!({"routes": ["mock"], "system_prompt": "Be brief."}),
+            &json!({"model": "mock", "files": "none", "subagents": ["mock"], "system_prompt": "Be brief."}),
         );
         home
     }
@@ -43,11 +43,6 @@ impl Home {
     fn write(&self, file: &str, v: &Value) {
         let f = self.config().join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
-        let v = if file.starts_with("roles/") && file.ends_with(".json") {
-            support::preset_role(v)
-        } else {
-            v.clone()
-        };
         fs::write(f, v.to_string()).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
@@ -85,7 +80,10 @@ impl Home {
             &json!({"base_url": "https://skein-test.invalid/v1", "model": "m",
             "billing": "metered", "credential_file": key}),
         );
-        self.write("roles/look.json", &json!({"routes": ["paid"]}));
+        self.write(
+            "roles/look.json",
+            &json!({"model": "paid", "files": "none", "subagents": ["paid"]}),
+        );
     }
     /// The command that the list suggests for its only thread, as arguments of `skein`.
     fn way(&self) -> Vec<String> {
@@ -511,7 +509,7 @@ fn tool_arguments_cannot_break_out_of_their_line() {
     }
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "view": {"read": ["."]}}),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"]}),
     );
     let out = home.skein(&["ask", "?"]);
     let err = text(&out.stderr);
@@ -541,7 +539,7 @@ fn resource_usage_is_shown_to_the_user_but_not_the_model() {
     let home = Home::new(&url);
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "view": {"read": ["."]}}),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"]}),
     );
     let done = home.skein(&["ask", "?"]);
     let notes = text(&done.stderr);
@@ -594,7 +592,7 @@ fn output_the_model_did_not_see_is_counted_for_both() {
     let home = Home::new(&url);
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "view": {"read": ["."]}}),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"]}),
     );
     let (long, short) = (home.skein(&["ask", "?"]), home.skein(&["ask", "?"]));
     assert!(
@@ -751,7 +749,10 @@ fn thread_cost_is_shown_for_every_kind_of_route() {
         "routes/paid.json",
         &json!({"base_url": url, "model": "mock", "billing": "metered"}),
     );
-    home.write("roles/look.json", &json!({"routes": ["paid", "mock"]}));
+    home.write(
+        "roles/look.json",
+        &json!({"model": "paid", "files": "none", "subagents": ["paid", "mock"]}),
+    );
     home.skein(&["ask", "?"]);
     let name = home.threads().pop().unwrap();
     let err = text(&home.skein(&["reply", "-m", "mock", &name, "?"]).stderr);
@@ -766,10 +767,13 @@ fn thread_cost_is_shown_for_every_kind_of_route() {
 fn invalid_arguments_are_rejected_before_sending() {
     let (url, seen) = serve(vec![says("no")]);
     let home = Home::new(&url);
-    home.write("roles/other.json", &json!({"routes": ["mock"]}));
+    home.write(
+        "roles/other.json",
+        &json!({"model": "mock", "files": "none", "subagents": ["mock"]}),
+    );
     home.write(
         "roles/odd.json",
-        &json!({"routes": ["mock"], "stop": {"stop_usd": "0"}}),
+        &json!({"model": "mock", "files": "none", "subagents": ["mock"], "stop": {"stop_usd": "0"}}),
     );
     assert!(home.skein(&["ask", "one"]).status.success());
     let name = home.threads().pop().unwrap();
@@ -972,7 +976,7 @@ fn two_routes(home: &Home, url: &str, checked: &str) {
     );
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock", "dear"], "system_prompt": "Be brief."}),
+        &json!({"model": "mock", "files": "none", "subagents": ["mock", "dear"], "system_prompt": "Be brief."}),
     );
 }
 
@@ -1057,12 +1061,18 @@ fn selected_route_persists_in_the_thread() {
     }
 
     // Changed defaults and files: a thread keeps its settings or reports why it cannot continue.
-    home.write("roles/look.json", &json!({"routes": ["dear", "mock"]}));
+    home.write(
+        "roles/look.json",
+        &json!({"model": "dear", "files": "none", "subagents": ["dear", "mock"]}),
+    );
     assert!(home
         .skein(&["ask", "-n", "y", "-m", "mock", "one"])
         .status
         .success());
-    home.write("roles/look.json", &json!({"routes": ["mock", "dear"]}));
+    home.write(
+        "roles/look.json",
+        &json!({"model": "mock", "files": "none", "subagents": ["mock", "dear"]}),
+    );
     assert_eq!(state("x")["new_provider"], Value::Null);
     assert!(model(&["y", "nope"]).status.code() == Some(2) && sent() == 4);
     home.write(
@@ -1131,7 +1141,7 @@ fn levels(home: &Home, url: &str) {
     home.write("routes/bare.json", &route(json!([]), Value::Null));
     home.write(
         "roles/look.json",
-        &json!({"routes": ["wide", "slim", "bare"]}),
+        &json!({"model": "wide", "files": "none", "subagents": ["wide", "slim", "bare"]}),
     );
 }
 
@@ -1628,7 +1638,7 @@ fn full_context_is_reported_but_not_shortened_automatically() {
     // The prompt of the role is also sent, and is included in the first estimate.
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock", "dear"], "system_prompt": "b".repeat(960)}),
+        &json!({"model": "mock", "files": "none", "subagents": ["mock", "dear"], "system_prompt": "b".repeat(960)}),
     );
     let err = ask(&["ask", "-n", "long", "-m", "dear", "hi"]);
     assert!(
@@ -2188,7 +2198,7 @@ fn error_codes_are_not_displayed() {
     };
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "view": {"read": ["."]}}),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"]}),
     );
     let route = home.config().join("routes/broken.json");
     fs::write(&route, "{\n  oops").unwrap();
@@ -2692,7 +2702,10 @@ fn first_run_suggests_config_which_creates_the_settings() {
         "routes/mine.json",
         &json!({"base_url": "http://127.0.0.1:9/v1", "model": "m", "billing": "local"}),
     );
-    home.write("roles/look.json", &json!({"routes": ["mine"]}));
+    home.write(
+        "roles/look.json",
+        &json!({"model": "mine", "files": "none", "subagents": ["mine"]}),
+    );
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
         said.contains("mine: ready") && !said.contains("not usable"),
@@ -2788,16 +2801,19 @@ fn role_without_file_access_gets_no_exec_tool() {
         (o.status.code().unwrap(), text(&o.stdout), text(&o.stderr))
     };
     let look = if cfg!(target_os = "macos") {
-        json!({"routes": ["mock"], "system_prompt": "Look.", "view": {"read": ["."]}})
+        json!({"model": "mock", "files": "read", "subagents": ["mock"], "system_prompt": "Look."})
     } else {
-        json!({"routes": ["mock"], "system_prompt": "Look."})
+        json!({"model": "mock", "files": "none", "subagents": ["mock"], "system_prompt": "Look."})
     };
     home.write("roles/look.json", &look);
     home.write(
         "roles/talk.json",
-        &json!({"routes": ["other", "mock"], "system_prompt": "Talk."}),
+        &json!({"model": "other", "files": "none", "subagents": ["other", "mock"], "system_prompt": "Talk."}),
     );
-    home.write("roles/torn.json", &json!({"routes": ["mock"], "tools": {}}));
+    home.write(
+        "roles/torn.json",
+        &json!({"model": "mock", "files": "none", "subagents": ["mock"], "tools": {}}),
+    );
     let all = run(&["role"]).1;
     let look_reach = if cfg!(target_os = "macos") {
         "can read this directory"
@@ -2840,12 +2856,7 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
     }
     home.write(
         "roles/look.json",
-        &json!({
-            "routes": ["mock", "plain"],
-            "preferred_model": "plain",
-            "system_prompt": "Look.",
-            "view": {"read": ["."]}
-        }),
+        &json!({"model": "plain", "files": "read", "subagents": ["mock", "plain"], "system_prompt": "Look."}),
     );
     // Unambiguous shorthand on -m and -w suggests without substituting or sending.
     for args in [
@@ -2866,11 +2877,7 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
     // Ambiguous shorthand gives no suggestion.
     home.write(
         "roles/look.json",
-        &json!({
-            "routes": ["mock", "mistral-5-flash", "mistral-6-flash"],
-            "system_prompt": "Look.",
-            "view": {"read": ["."]}
-        }),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock", "mistral-5-flash", "mistral-6-flash"], "system_prompt": "Look."}),
     );
     for args in [
         vec!["ask", "-m", "mistral", "q"],
@@ -2890,11 +2897,7 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
     // The preferred model is selected for a new thread.
     home.write(
         "roles/look.json",
-        &json!({
-            "routes": ["mock", "plain"],
-            "preferred_model": "plain",
-            "system_prompt": "Look."
-        }),
+        &json!({"model": "plain", "files": "none", "subagents": ["mock", "plain"], "system_prompt": "Look."}),
     );
     let out = home.skein(&["model", "-j", "-r", "look"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
@@ -2922,11 +2925,7 @@ fn delegate_command_and_flag_persist_and_unpin_delegation_style() {
     let home = Home::new(&url);
     home.write(
         "roles/look.json",
-        &json!({
-            "routes": ["mock"],
-            "system_prompt": "Be brief.",
-            "view": {"read": ["."]}
-        }),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"], "system_prompt": "Be brief."}),
     );
     let terms = || {
         journal::read(&home.thread("t"))
@@ -3030,12 +3029,7 @@ fn delegate_command_and_flag_persist_and_unpin_delegation_style() {
     // A pinned style persists across replies even after the role default changes.
     home.write(
         "roles/look.json",
-        &json!({
-            "routes": ["mock"],
-            "system_prompt": "Be brief.",
-            "view": {"read": ["."]},
-            "delegation": "aggressive"
-        }),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"], "system_prompt": "Be brief.", "delegation": "aggressive"}),
     );
     let out = home.skein(&["reply", "t", "two"]);
     assert!(out.status.success(), "{out:?}");
@@ -3099,7 +3093,7 @@ fn pinned_gateway_does_not_confirm_unpinned_route() {
     );
     home.write(
         "roles/look.json",
-        &json!({"routes": ["pinned", "plain"], "system_prompt": "Be brief."}),
+        &json!({"model": "pinned", "files": "none", "subagents": ["pinned", "plain"], "system_prompt": "Be brief."}),
     );
     assert!(home
         .skein(&["ask", "-n", "x", "-m", "pinned", "hi"])

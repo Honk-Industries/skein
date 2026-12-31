@@ -79,7 +79,7 @@ impl Home {
         );
         home.write(
             "roles/look.json",
-            "{\n  \"view\": {\"read\": [\".\"]},\n  \"routes\": [\"own\"], \"system_prompt\": \"Mine.\"\n}\n",
+            "{\n  \"model\": \"own\", \"files\": \"read\",\n  \"subagents\": [\"own\"], \"system_prompt\": \"Mine.\"\n}\n",
         );
         home.write("openrouter.key", "sk-planted-key");
         home
@@ -87,13 +87,6 @@ impl Home {
     fn write(&self, file: &str, text: &str) {
         let f = self.dir.join(".config/skein").join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
-        let text = if file.starts_with("roles/") && file.ends_with(".json") {
-            serde_json::from_str::<Value>(text)
-                .map(|v| support::preset_role(&v).to_string())
-                .unwrap_or_else(|_| text.to_string())
-        } else {
-            text.to_string()
-        };
         fs::write(f, text).unwrap();
     }
     fn read(&self, file: &str) -> String {
@@ -317,7 +310,10 @@ fn refresh_updates_facts_and_keeps_user_settings() {
             {"hours": [["15:00", "01:00"]], "input_usd": "1.00"}])
     );
     assert!(price["also"].is_null(), "{price}");
-    home.write("roles/look.json", &json!({"routes": ["x"]}).to_string());
+    home.write(
+        "roles/look.json",
+        &json!({"model": "x", "files": "none", "subagents": ["x"]}).to_string(),
+    );
     assert!(home.skein(&["model"]).1.contains(more));
 
     let mut old = home.route("x");

@@ -770,21 +770,12 @@ impl World for Skein {
             .collect::<Result<_, String>>()?;
         let bad = || OTHER_VERSION.to_string();
         let pick = |c: &Value| {
-            let removes_from = c["removes_from"]
-                .as_array()
-                .map(|list| {
-                    list.iter()
-                        .filter_map(|v| v.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
             Ok(SettingChoice {
                 value: some(&c["value"])?,
                 sets: c["sets"].as_str().map(str::to_string),
                 description: some(&c["description"])?,
                 on: c["on"].as_bool().ok_or_else(bad)?,
                 extends: c["adds_permissions"].as_str().map(str::to_string),
-                removes_from,
                 readiness: Readiness::parse(c["readiness"].as_str()),
                 readiness_note: c["readiness_note"].as_str().map(str::to_string),
             })

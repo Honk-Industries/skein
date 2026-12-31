@@ -378,25 +378,8 @@ fn load<T: DeserializeOwned>(folder: &Path, kind: &str, name: &str) -> Result<T,
     parse(&raw).map_err(|e| reworded(&e, |e| format!("{kind} {name:?}: {}: {e}", short(&file))))
 }
 
-/// Parse a settings file, rejecting the names that older versions used.
+/// Parse a settings file.
 fn parse<T: DeserializeOwned>(raw: &str) -> Result<T, String> {
-    let value = serde_json::from_str::<Value>(raw)
-        .map_err(|error| plain(&error))
-        .map_err(invalid)?;
-    for (was, is_used, now) in [
-        ("helpers", value.get("helpers").is_some(), "subagents"),
-        (
-            "max_helper_requests",
-            value["limits"].get("max_helper_requests").is_some(),
-            "max_subagent_requests",
-        ),
-    ] {
-        if is_used {
-            return Err(invalid(format!(
-                "{was:?} is now called {now:?}; rename it in this file"
-            )));
-        }
-    }
     validate_no_duplicate_json_keys(raw).map_err(invalid)?;
     serde_json::from_str(raw)
         .map_err(|e| plain(&e))
@@ -729,59 +712,29 @@ pub fn try_out(
     settings_of(config, name, role, None, here).map(|_| ())
 }
 
-fn parse_role(settings: &str, from: From, files: &[PathBuf]) -> Result<RoleFile, String> {
-    crate::config::validate_no_duplicate_json_keys(settings).map_err(invalid)?;
+/// The settings of the role format before 0.6.0. They are recognized only to explain the error.
+const EARLIER_SETTINGS: [&str; 7] = [
+    "like",
+    "routes",
+    "preferred_model",
+    "delegate_roles",
+    "auto_delegate",
+    "allow_project_roles",
+    "view",
+];
+
+fn parse_role(settings: &str) -> Result<RoleFile, String> {
     let value: Value = serde_json::from_str(settings)
         .map_err(|e| plain(&e))
         .map_err(invalid)?;
-    for (was, is_used, now) in [
-        ("helpers", value.get("helpers").is_some(), "subagents"),
-        (
-            "max_helper_requests",
-            value["limits"].get("max_helper_requests").is_some(),
-            "subagent_requests",
-        ),
-    ] {
-        if is_used {
-            return Err(invalid(format!(
-                "{was:?} is now called {now:?}; rename it in this file"
-            )));
-        }
-    }
-    let removed = [
-        "like",
-        "routes",
-        "preferred_model",
-        "delegate_roles",
-        "auto_delegate",
-        "allow_project_roles",
-        "view",
-    ]
-    .into_iter()
-    .find(|key| value.get(*key).is_some())
-    .or_else(|| {
-        value["limits"].as_object().and_then(|limits| {
-            [
-                "max_requests",
-                "max_tool_calls",
-                "max_wall_seconds",
-                "max_subagent_requests",
-                "max_searches",
-                "max_subagent_concurrency",
-            ]
-            .into_iter()
-            .find(|key| limits.get(*key).is_some())
-        })
-    });
-    if let Some(key) = removed {
-        let where_ = files
-            .first()
-            .map_or(String::new(), |f| format!(" in {}", short(f)));
+    if let Some(key) = EARLIER_SETTINGS
+        .iter()
+        .find(|key| value.get(**key).is_some())
+    {
         return Err(invalid(format!(
-            "role setting {key:?}{where_} uses the old format; run skein config to convert the role files"
+            "this file uses the unsupported role format of an earlier version ({key:?}); it is unchanged. Rewrite it with the settings in skein(1)"
         )));
     }
-    let _ = from;
     validate_no_duplicate_json_keys(settings).map_err(invalid)?;
     serde_json::from_str(settings)
         .map_err(|e| plain(&e))
@@ -801,7 +754,7 @@ fn build(
         None => reworded(&e, |e| format!("role {name:?}: {e}")),
     };
     let own: RoleFile = match settings {
-        Some(settings) => parse_role(settings, from, &files).map_err(bad)?,
+        Some(settings) => parse_role(settings).map_err(bad)?,
         None => RoleFile::default(),
     };
     let (title, told) = words.map_or((None, None), |w| {

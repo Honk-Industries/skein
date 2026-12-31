@@ -553,9 +553,8 @@ and
 Every role starts from the built-in
 .Cm look
 settings and overrides individual keys.
-.Cm skein config
-shows older role files as a diff and writes the converted preset only after
-confirmation.
+Skein rejects a role file in the format of a version before 0.6.0 and leaves the
+file unchanged.
 With a name, show everything that a thread in this role can do in the current
 directory, and its prompt.
 .Fl e

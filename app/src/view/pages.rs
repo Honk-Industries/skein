@@ -923,10 +923,8 @@ fn effective_choice_on(
         match setting.key.as_str() {
             "subagents" if value == "auto" || value == "none" => choice.value == *value,
             "subagents" if choice.value == "auto" || choice.value == "none" => false,
-            "delegate_roles" | "allow_project_roles" | "mcp" if value == "none" => {
-                choice.value == "none"
-            }
-            "delegate_roles" | "allow_project_roles" | "mcp" if choice.value == "none" => false,
+            "mcp" if value == "none" => choice.value == "none",
+            "mcp" if choice.value == "none" => false,
             _ => value.split(',').any(|v| v == choice.value),
         }
     } else {
@@ -1081,15 +1079,6 @@ pub(crate) fn setting_edit_details(
             if cursor || active {
                 out.extend(prose(&format!("Adds: {extends}"), S::Need, 6, width));
             }
-        }
-        if cursor && active && !choice.removes_from.is_empty() {
-            let labels = choice.removes_from.join(" and ");
-            let warning = if setting.key == "routes" {
-                format!("Removing {} also removes it from {labels}", choice.value)
-            } else {
-                format!("Removing {} also changes {labels}", choice.value)
-            };
-            out.extend(prose(&warning, S::Need, 2, width));
         }
     }
     if let Some(reset) = &setting.reset {

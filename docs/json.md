@@ -405,9 +405,8 @@ The setting groups are `Model`, `Access`, `Subagents`, and `Limits`. The keys ar
 `requests`, `commands`, `seconds`, `command_seconds`, `output_bytes`, `subagent_requests`, `searches`,
 `concurrency`, `warn`, and `stop`.
 `SettingChoice`: `value: string`, `description: string`, `on: boolean`,
-`adds_permissions: string|null`, `sets: string|null`, `[removes_from: array<string>]`,
+`adds_permissions: string|null`, `sets: string|null`,
 `[readiness: Readiness]`, `[readiness_note: string|null]`.
-`removes_from` is optional and reserved for older role formats; version 2 and 4 do not emit it.
 For route choices in the `model` and `subagents` settings, `readiness` and `readiness_note` are
 both present. They are omitted together for other setting choices and for the `auto` and `none` choices.
 When present, `readiness_note` is null if `readiness` is `ready`, as it is for `RouteChoice`.

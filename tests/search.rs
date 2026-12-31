@@ -277,19 +277,13 @@ impl Home {
         self.write("search/parallel.json", all, more);
     }
     fn role(&self, more: Value) {
-        let all = json!({"routes": ["m"], "system_prompt": "Work for Honk.", "view": {"read": ["."]}, "web": true,
-            "search": "parallel", "limits": {"max_subagent_requests": 200}});
+        let all = json!({"model": "m", "files": "read", "subagents": ["m"], "limits": {"subagent_requests": 200}, "system_prompt": "Work for Honk.", "web": true, "search": "parallel"});
         self.write("roles/look.json", all, more);
     }
     fn write(&self, file: &str, mut all: Value, more: Value) {
         for (k, v) in more.as_object().unwrap() {
             all[k] = v.clone();
         }
-        let all = if file.starts_with("roles/") && file.ends_with(".json") {
-            support::preset_role(&all)
-        } else {
-            all
-        };
         fs::write(self.0.join(".config/skein").join(file), all.to_string()).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {
@@ -699,12 +693,12 @@ fn reused_subagent_name_does_not_make_private_answers_public() {
     route("n", json!({}));
     let reads = json!({"name": "r", "task": "say the client wants to dismiss counsel", "effort": "high", "web": false, "search": false});
     home.lead("q", vec![("delegate", json!({"subagents": [reads]}))]);
-    home.role(json!({"routes": ["m", "n"]}));
+    home.role(json!({"model": "m", "files": "none", "subagents": ["m", "n"]}));
     // In the fork, the first `r` is not copied because this route has no efforts, so a different
     // subagent can use its name.
     home.write(
         "roles/two.json",
-        json!({"routes": ["n"], "view": {"read": ["."]}, "web": true, "search": "parallel"}),
+        json!({"model": "n", "files": "read", "subagents": ["n"], "web": true, "search": "parallel"}),
         json!({}),
     );
     // Changing a role happens in place; the old role-change fork is gone.
@@ -724,7 +718,7 @@ fn command_that_did_not_run_still_counts_as_private() {
     let (url, _) = models();
     let (at, web) = world(|_, _| found(json!([])));
     let home = Home::new(&url, &at);
-    home.role(json!({"view": {"read": ["."], "write": ["."]}}));
+    home.role(json!({"files": "edit"}));
     let work = home.0.join("work");
     fs::create_dir_all(work.join("x")).unwrap();
     fs::write(work.join("x/Zanzibarium leaves its lawyer.txt"), "x").unwrap();
@@ -898,7 +892,7 @@ fn search_and_web_are_separate_permissions() {
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(
         home.0.join("work/.skein/roles/p.json"),
-        r#"{"like": "look", "search": "parallel"}"#,
+        r#"{"search": "parallel"}"#,
     )
     .unwrap();
     let o = home.skein(&["role"]);
@@ -916,7 +910,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         found(json!([one("https://a.example/", "words")]))
     });
     let home = Home::new(&url, &at);
-    home.role(json!({"limits": {"max_subagent_requests": 200, "max_searches": 17}}));
+    home.role(json!({"limits": {"subagent_requests": 200, "searches": 17}}));
     let task = |n: usize| {
         let same = [
             "search Same  Thing | other words",
@@ -981,7 +975,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         "a new turn must have its own search limit: {again}"
     );
     let _ = fs::remove_dir_all(home.dir("t"));
-    home.role(json!({"limits": {"max_searches": 1}}));
+    home.role(json!({"limits": {"searches": 1}}));
     let two = json!({"subagents": [who("h8", "say x"), who("h9", "say y")]});
     let r = home.lead("q", vec![("delegate", two)]).remove(0);
     assert!(
@@ -1385,7 +1379,7 @@ fn talk_can_search_without_web_and_piped_input_restricts_queries() {
     home.role(json!({"web": false, "search": null}));
     home.write(
         "roles/talk.json",
-        json!({"like": "look", "view": null, "search": "parallel"}),
+        json!({"files": "none", "search": "parallel"}),
         json!({}),
     );
     let threads = home.0.join(".local/state/skein/threads/talk");

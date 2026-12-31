@@ -39,13 +39,6 @@ impl Home {
     fn write(&self, file: &str, text: &str) {
         let path = self.dir.join(".config/skein").join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let text = if file.starts_with("roles/") && file.ends_with(".json") {
-            serde_json::from_str::<Value>(text)
-                .map(|v| support::preset_role(&v).to_string())
-                .unwrap_or_else(|_| text.to_string())
-        } else {
-            text.to_string()
-        };
         fs::write(path, text).unwrap();
     }
 
@@ -127,7 +120,8 @@ fn prepare_home() -> Home {
     );
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "view": {"read": ["."]}, "system_prompt": "Test."}).to_string(),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"], "system_prompt": "Test."})
+            .to_string(),
     );
     let dir = home.thread("demo");
     fs::create_dir_all(&dir).unwrap();
@@ -1027,20 +1021,6 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
                     &format!("{what}.choices[{choice_index}].readiness_note"),
                 );
             }
-            if let Some(removes) = choice.get("removes_from") {
-                check_type(
-                    removes,
-                    "array",
-                    &format!("{what}.choices[{choice_index}].removes_from"),
-                );
-                for item in removes.as_array().unwrap() {
-                    check_type(
-                        item,
-                        "string",
-                        &format!("{what}.choices[{choice_index}].removes_from[]"),
-                    );
-                }
-            }
         }
         if let Some(reset) = setting["reset"].as_object() {
             check_fields(
@@ -1233,7 +1213,8 @@ fn model_and_role_choices_distinguish_route_readiness_without_live_checks() {
     );
     home.write(
         "roles/look.json",
-        &json!({"routes": ["local", "offline", "missing"], "view": {"read": ["."]}}).to_string(),
+        &json!({"model": "local", "files": "read", "subagents": ["local", "offline", "missing"]})
+            .to_string(),
     );
     let model = home.data(&["model", "-j"]);
     let readiness = |name: &str| -> (String, Value) {
@@ -1343,7 +1324,8 @@ fn delegate_document_keeps_version_and_field_types() {
     // The fixture thread has no file access, so the role used for recorded terms must have no view.
     home.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "system_prompt": "Test."}).to_string(),
+        &json!({"model": "mock", "files": "none", "subagents": ["mock"], "system_prompt": "Test."})
+            .to_string(),
     );
     assert!(home
         .skein(&["delegate", "demo", "aggressive"])

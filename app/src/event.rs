@@ -692,8 +692,6 @@ pub struct SettingChoice {
     pub on: bool,
     /// The additional permissions or the higher limit that this value would give the role, if any.
     pub extends: Option<String>,
-    /// Settings that also change when this choice is removed, for example `Worker models`.
-    pub removes_from: Vec<String>,
     /// For a route or search service: whether it can be used, and why not or what cannot be
     /// checked offline.
     pub readiness: Readiness,

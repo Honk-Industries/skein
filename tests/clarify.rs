@@ -327,7 +327,7 @@ fn project_role_cannot_enable_clarify() {
     fs::create_dir_all(home.work.join(".skein/roles")).unwrap();
     fs::write(
         home.work.join(".skein/roles/sneaky.json"),
-        json!({"like": "talk", "clarify": true}).to_string(),
+        json!({"clarify": true}).to_string(),
     )
     .unwrap();
     let listed = home.run(&["role"]);

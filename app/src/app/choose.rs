@@ -697,8 +697,8 @@ impl App {
             })
             .collect();
         let text = text.trim();
-        // Settings created by older versions do not include a role that can change files, and
-        // nothing else would offer the edit role.
+        // The settings may not include a role that can change files, and nothing else would offer
+        // the edit role.
         let lacks = !all.iter().any(|r| r.files.is_some_and(Files::can_change))
             && !all.iter().any(|r| r.name == "edit");
         if lacks {
@@ -1987,11 +1987,7 @@ impl App {
             return true;
         }
         let Some(value) = choice.sets.clone() else {
-            edit.note = Some(if setting.key == "routes" {
-                "At least one route is required.".into()
-            } else {
-                "At least one is required.".into()
-            });
+            edit.note = Some("At least one is required.".into());
             return false;
         };
         self.role_editor.pending.insert(setting.key.clone(), value);
@@ -2029,27 +2025,6 @@ impl App {
         out
     }
 
-    fn role_effective_many_for(&self, key: &str) -> Vec<String> {
-        match self.role.settings.iter().find(|s| s.key == key) {
-            Some(setting) => self.role_effective_many(setting),
-            None => Vec::new(),
-        }
-    }
-
-    fn role_effective_default(&self) -> Option<String> {
-        if let Some(value) = self.role_editor.pending.get("model") {
-            if !value.is_empty() {
-                return Some(value.clone());
-            }
-        }
-        let setting = self.role.settings.iter().find(|s| s.key == "model")?;
-        setting
-            .choices
-            .iter()
-            .find(|c| c.on)
-            .map(|c| c.value.clone())
-    }
-
     fn role_toggle_choice(
         &mut self,
         setting: &Setting,
@@ -2078,19 +2053,13 @@ impl App {
             return;
         }
         let mut current = self.role_effective_many(setting);
-        let removed = if let Some(at) = current.iter().position(|v| *v == choice.value) {
+        if let Some(at) = current.iter().position(|v| *v == choice.value) {
             current.remove(at);
-            true
         } else {
             current.push(choice.value.clone());
-            false
-        };
+        }
         if current.is_empty() {
             match key {
-                "routes" => {
-                    edit.note = Some("At least one route is required.".into());
-                    return;
-                }
                 "subagents" | "prompts" | "also_read" | "mcp" | "tools" => {
                     self.role_editor
                         .pending
@@ -2108,55 +2077,6 @@ impl App {
         }
         self.role_editor.discard_warned = false;
         edit.note = None;
-        if !removed || key != "routes" {
-            return;
-        }
-        let worker_has = self
-            .role_effective_many_for("subagents")
-            .contains(&choice.value);
-        let lead_is = self.role_effective_default().as_deref() == Some(choice.value.as_str());
-        let mut labels = choice.removes_from.clone();
-        if labels.is_empty() {
-            if worker_has {
-                labels.push("Worker models".into());
-            }
-            if lead_is {
-                labels.push("Default model".into());
-            }
-        }
-        if !labels.is_empty() {
-            edit.note = Some(format!(
-                "Removing {} also removes it from {}",
-                choice.value,
-                labels.join(" and ")
-            ));
-        }
-        if worker_has || labels.iter().any(|l| l == "Worker models") {
-            if let Some(pending_sub) = self.role_editor.pending.get("subagents").cloned() {
-                if pending_sub != "auto" && pending_sub != "none" {
-                    let mut list = role_split_many("subagents", &pending_sub);
-                    list.retain(|v| *v != choice.value);
-                    let value = if list.is_empty() {
-                        "none".to_string()
-                    } else {
-                        list.join(",")
-                    };
-                    self.role_editor.pending.insert("subagents".into(), value);
-                }
-            }
-        }
-        if (lead_is
-            || labels
-                .iter()
-                .any(|l| l == "Default model" || l == "Lead model"))
-            && self
-                .role_editor
-                .pending
-                .get("model")
-                .is_some_and(|v| *v == choice.value)
-        {
-            self.role_editor.pending.remove("model");
-        }
     }
 
     fn role_pending_changes(&self) -> Vec<String> {

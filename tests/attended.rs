@@ -178,24 +178,18 @@ impl Home {
             "routes/other.json",
             &json!({"base_url": m.url, "model": "mock", "billing": "metered", "stream": true}),
         );
-        h.role("Be brief.", &["."]);
+        h.role("Be brief.", &[]);
         h
     }
     fn write(&self, file: &str, v: &Value) {
         let f = self.0.join(".config/skein").join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
-        let v = if file.starts_with("roles/") && file.ends_with(".json") {
-            support::preset_role(v)
-        } else {
-            v.clone()
-        };
         fs::write(f, v.to_string()).unwrap();
     }
-    fn role(&self, prompt: &str, reads: &[&str]) {
+    fn role(&self, prompt: &str, also_read: &[&str]) {
         self.write(
             "roles/look.json",
-            &json!({"routes": ["mock", "other"], "system_prompt": prompt, "view": {"read": reads},
-            "limits": {"max_requests": 6, "max_tool_calls": 6, "max_wall_seconds": 60}}),
+            &json!({"model": "mock", "files": "read", "also_read": also_read, "subagents": ["mock", "other"], "limits": {"requests": 6, "commands": 6, "seconds": 60}, "system_prompt": prompt}),
         );
     }
     /// The route `mock` has a key from now on.
@@ -330,7 +324,7 @@ fn thread_keeps_its_directory_prompt_and_route() {
     assert!(first.status.success(), "{first:?}");
 
     // From a different directory, and after the prompt of the role has changed.
-    h.role("Be long.", &["."]);
+    h.role("Be long.", &[]);
     let second = h.skein("two", &["reply", &name, "RUN ls"]);
     assert!(second.status.success(), "{second:?}");
     assert!(
@@ -411,8 +405,8 @@ fn missing_or_changed_context_requires_an_explicit_option() {
     fs::rename(&away, &one).unwrap();
 
     // The role keeps its authority as a template, but the thread keeps its recorded access.
-    h.role("Be brief.", &[".", "/usr/share"]);
-    h.role("Be brief.", &["."]);
+    h.role("Be brief.", &["/usr/share"]);
+    h.role("Be brief.", &[]);
 
     // The route specifies a different model.
     h.write(
@@ -840,7 +834,7 @@ fn commands_cannot_read_skein_data() {
     let h = Home::new(&m);
     let folder = |d: &str| h.0.join(d).to_str().unwrap().to_string();
     fs::create_dir_all(h.0.join(".local/state/skein/threads/look")).unwrap();
-    h.role("Be brief.", &[".", &folder(".config"), &folder(".local")]);
+    h.role("Be brief.", &[&folder(".config"), &folder(".local")]);
     fs::write(h.0.join(".config/other"), "readable").unwrap();
     let o = h.skein(
         "one",
@@ -864,7 +858,7 @@ fn commands_cannot_read_skein_data() {
         .success());
     assert!(!m.body(3)["messages"].to_string().contains("sk-other"));
     // Skein's own directories cannot be used as the working directory either.
-    h.role("Be brief.", &["."]);
+    h.role("Be brief.", &[]);
     let o = h.skein(
         ".config/skein/routes",
         &["ask", "-r", "look", "RUN cat mock.json"],
@@ -905,7 +899,7 @@ fn pipes_and_exit_codes_follow_conventions() {
     ] {
         assert_eq!(code(args), 2, "{args:?}");
     }
-    h.write("roles/look.json", &json!({"routes": ["mock"], "view": {"read": ["."]}, "limits": {"max_requests": 1, "max_tool_calls": 1, "max_wall_seconds": 60}}));
+    h.write("roles/look.json", &json!({"model": "mock", "files": "read", "subagents": ["mock"], "limits": {"requests": 1, "commands": 1, "seconds": 60}}));
     assert_eq!(
         code(&["ask", "RUN ls"]),
         1,
@@ -921,7 +915,7 @@ fn pipes_and_exit_codes_follow_conventions() {
         })
         .expect("the thread must report the reached limit");
     assert_eq!(h.state(&name)["state"], "stopped");
-    h.role("Be brief.", &["."]);
+    h.role("Be brief.", &[]);
 
     // The question itself from a pipe, which keeps it out of the process list.
     let o = h.piped(&["ask", "-"], b"from the pipe\n");
@@ -956,8 +950,7 @@ fn many_threads_do_not_consume_the_command_timeout() {
     let h = Home::new(&m);
     h.write(
         "roles/look.json",
-        &json!({"routes": ["mock"], "view": {"read": ["."], "timeout_seconds": 2},
-        "limits": {"max_requests": 6, "max_tool_calls": 6, "max_wall_seconds": 60}}),
+        &json!({"model": "mock", "files": "read", "subagents": ["mock"], "limits": {"requests": 6, "commands": 6, "seconds": 60, "command_seconds": 2}}),
     );
     // One process with eight threads, for half the time: about 8 seconds of CPU time.
     let busy = "python3 -c 'import hashlib,threading,time\nb=bytes(10**7)\ne=time.time()+1.2\ndef f():\n  while time.time()<e: hashlib.sha256(b).digest()\nt=[threading.Thread(target=f) for _ in range(8)]\n[x.start() for x in t]\n[x.join() for x in t]\nprint(\"done\")'";
@@ -2201,7 +2194,7 @@ fn queued_question_uses_the_settings_in_effect_when_it_runs() {
     assert!(o.status.success(), "{o:?}");
     // A role edit no longer changes an existing thread: the queued question keeps the recorded
     // route and settings.
-    let role = json!({"routes": ["other"], "system_prompt": "Be brief.", "view": {"read": ["."]}});
+    let role = json!({"model": "other", "files": "read", "subagents": ["other"], "system_prompt": "Be brief."});
     h.write("roles/look.json", &role);
     let s = h.until(&name, "finished");
     assert!(s["detail"].is_null(), "{s}");
@@ -2417,8 +2410,7 @@ fn withdrawn_message_is_complete_and_a_limit_reads_no_more_messages() {
     // slow.
     let m = Model::new(1, Duration::from_secs(1));
     let h = Home::new(&m);
-    let role = json!({"routes": ["mock"], "system_prompt": "Be brief.", "view": {"read": ["."]},
-        "limits": {"max_requests": 1}});
+    let role = json!({"model": "mock", "files": "read", "subagents": ["mock"], "limits": {"requests": 1}, "system_prompt": "Be brief."});
     h.write("roles/look.json", &role);
     let name = h.leave(&["-n", "t", "RUN sleep 9"]);
     waits_for(|| m.asked() == 1);
@@ -2717,11 +2709,7 @@ fn fresh_worker_survives_parallel_discovery_below_at_and_above_threshold() {
         );
         h.write(
             "roles/look.json",
-            &json!({
-                "routes": ["mock", "dnsfail"],
-                "system_prompt": "Be brief.",
-                "view": {"read": ["."]}
-            }),
+            &json!({"model": "mock", "files": "read", "subagents": ["mock", "dnsfail"], "system_prompt": "Be brief."}),
         );
         // Seed `count - 1` completed background threads plus 1 target thread = `count` total
         // directories (immediately below, at, and above the parallel discovery threshold of 32).

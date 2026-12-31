@@ -1284,13 +1284,12 @@ fn role_two_column_separator_has_space_on_both_sides() {
 
 fn role_fixture() -> crate::event::RolePage {
     use crate::event::{RolePage, Setting, SettingChoice, SettingReset};
-    let choice = |value: &str, on: bool, removes_from: &[&str]| SettingChoice {
+    let choice = |value: &str, on: bool| SettingChoice {
         value: value.into(),
         sets: Some(value.into()),
         description: format!("uses {value}"),
         on,
         extends: None,
-        removes_from: removes_from.iter().map(|s| (*s).to_string()).collect(),
         readiness: crate::event::Readiness::Unknown,
         readiness_note: None,
     };
@@ -1317,9 +1316,9 @@ fn role_fixture() -> crate::event::RolePage {
         "Allowed models",
         "deepseek, mistral-5-flash",
         vec![
-            choice("deepseek", true, &["Worker models"]),
-            choice("mistral-5-flash", true, &[]),
-            choice("neon", false, &[]),
+            choice("deepseek", true),
+            choice("mistral-5-flash", true),
+            choice("neon", false),
         ],
     );
     routes.many = true;
@@ -1333,9 +1332,9 @@ fn role_fixture() -> crate::event::RolePage {
         "Lead model",
         "deepseek",
         vec![
-            choice("deepseek", true, &[]),
-            choice("mistral-5-flash", false, &[]),
-            choice("neon", false, &[]),
+            choice("deepseek", true),
+            choice("mistral-5-flash", false),
+            choice("neon", false),
         ],
     );
     let mut subagents = setting(
@@ -1344,9 +1343,9 @@ fn role_fixture() -> crate::event::RolePage {
         "Worker models",
         "deepseek, mistral-5-flash",
         vec![
-            choice("deepseek", true, &[]),
-            choice("mistral-5-flash", true, &[]),
-            choice("neon", false, &[]),
+            choice("deepseek", true),
+            choice("mistral-5-flash", true),
+            choice("neon", false),
         ],
     );
     subagents.many = true;
@@ -1356,9 +1355,9 @@ fn role_fixture() -> crate::event::RolePage {
         "Local files",
         "can read this directory",
         vec![
-            choice("none", false, &[]),
-            choice("read", true, &[]),
-            choice("change", false, &[]),
+            choice("none", false),
+            choice("read", true),
+            choice("change", false),
         ],
     );
     let web = setting(
@@ -1366,7 +1365,7 @@ fn role_fixture() -> crate::event::RolePage {
         "web",
         "Web pages",
         "off",
-        vec![choice("off", true, &[]), choice("on", false, &[])],
+        vec![choice("off", true), choice("on", false)],
     );
     let search = setting(
         "Capabilities",
@@ -1380,11 +1379,7 @@ fn role_fixture() -> crate::event::RolePage {
         "minutes",
         "Time limit",
         "20 minutes",
-        vec![
-            choice("5", false, &[]),
-            choice("10", false, &[]),
-            choice("20", true, &[]),
-        ],
+        vec![choice("5", false), choice("10", false), choice("20", true)],
     );
     minutes.reset = Some(SettingReset {
         value: "10 minutes".into(),
@@ -1436,11 +1431,6 @@ fn role_editor_is_readable_at_narrow_and_wide_widths() {
             "{width}: {text}"
         );
         assert!(
-            text.replace('\n', " ")
-                .contains("Removing deepseek also removes it from Worker models"),
-            "{width}: {text}"
-        );
-        assert!(
             text.contains("Source & Files")
                 && text.contains("Edit prompt (e)")
                 && text.contains("Edit JSON (E)"),
@@ -1465,10 +1455,6 @@ fn role_editor_is_readable_at_narrow_and_wide_widths() {
     assert!(text.contains("Description of Allowed models."), "{text}");
     assert!(
         text.contains('›') && text.contains("[x] deepseek"),
-        "{text}"
-    );
-    assert!(
-        text.contains("Removing deepseek also removes it from Worker models"),
         "{text}"
     );
     assert!(
@@ -1536,7 +1522,6 @@ fn role_editor_choices_show_readiness_badges_and_notes() {
         description: format!("uses {value}"),
         on: false,
         extends: None,
-        removes_from: Vec::new(),
         readiness,
         readiness_note: note.map(str::to_string),
     };

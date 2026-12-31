@@ -80,11 +80,7 @@ impl Home {
         .unwrap();
         fs::write(
             config.join("roles/look.json"),
-            support::preset_role(&json!({
-                "routes": ["local"],
-                "view": {"read": ["."]}
-            }))
-            .to_string(),
+            json!({"model": "local", "files": "read", "subagents": ["local"]}).to_string(),
         )
         .unwrap();
         let work = dir.0.join("work");
@@ -387,7 +383,7 @@ fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools()
     fs::create_dir_all(home.work.join(".skein/roles")).unwrap();
     fs::write(
         home.work.join(".skein/roles/badmcp.json"),
-        json!({"like": "look", "mcp": ["slow"]}).to_string(),
+        json!({"mcp": ["slow"]}).to_string(),
     )
     .unwrap();
     let listed = home.run(&["role"]);
@@ -400,7 +396,7 @@ fn mcp_timeout_reaps_hanging_server_and_project_role_cannot_grant_mcp_or_tools()
 
     fs::write(
         home.work.join(".skein/roles/badtools.json"),
-        json!({"like": "look", "tools": ["custom"]}).to_string(),
+        json!({"tools": ["custom"]}).to_string(),
     )
     .unwrap();
     let listed = home.run(&["role"]);

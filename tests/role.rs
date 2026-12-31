@@ -316,12 +316,11 @@ fn preset_role_defaults_and_old_format_rejection() {
         json!({"like": "look"}),
         json!({"routes": ["plain"]}),
         json!({"view": {"read": ["."]}}),
-        json!({"limits": {"max_requests": 5}}),
     ] {
         home.user_config("roles/old.json", &old.to_string());
         assert!(
             home.about("old")
-                .contains("uses the old format; run skein config"),
+                .contains("uses the unsupported role format of an earlier version"),
             "{}: {}",
             old,
             home.about("old")
@@ -1175,30 +1174,6 @@ fn only_threads_without_file_access_continue_after_their_directory_is_gone() {
         !said.contains("folder") && said.contains("no file access"),
         "{said}"
     );
-}
-
-#[test]
-fn role_with_a_renamed_key_is_rejected_with_the_new_name() {
-    let home = Home::new();
-    for (settings, was, now) in [
-        (json!({"helpers": ["deep"]}), "helpers", "subagents"),
-        (
-            json!({"limits": {"max_helper_requests": 5}}),
-            "max_helper_requests",
-            "subagent_requests",
-        ),
-    ] {
-        home.user_config("roles/old.json", &settings.to_string());
-        let trouble = home.about("old");
-        assert!(
-            trouble.contains(&format!("{was:?} is now called {now:?}")),
-            "{trouble}"
-        );
-        let o = home.skein(&["ask", "-r", "old", "Anyone there?"]);
-        assert!(!o.status.success(), "{o:?}");
-        let error = String::from_utf8_lossy(&o.stderr).into_owned();
-        assert!(error.contains("rename it in this file"), "{error}");
-    }
 }
 
 #[test]
@@ -2104,7 +2079,7 @@ fn preview_from_another_role_lists_only_increases() {
 }
 
 #[test]
-fn preset_role_format_and_config_conversion_diff() {
+fn preset_role_format_sets_access_and_old_format_is_kept_unchanged() {
     let home = Home::new();
     home.user_config(
         "roles/preset.json",
@@ -2138,39 +2113,17 @@ fn preset_role_format_and_config_conversion_diff() {
         })
         .to_string(),
     );
-    let before = fs::read_to_string(home.0.join(".config/skein/roles/old.json")).unwrap();
-    let out = home.skein(&["config"]);
-    let said = String::from_utf8_lossy(&out.stdout);
-    assert!(
-        said.contains("--- ") && said.contains("\"routes\""),
-        "{said}"
-    );
-    assert!(said.contains("\"model\": \"plain\""), "{said}");
-    assert!(said.contains("\"requests\": 5"), "{said}");
-    let after = fs::read_to_string(home.0.join(".config/skein/roles/old.json")).unwrap();
-    assert_eq!(
-        before, after,
-        "non-interactive config must not rewrite role files"
-    );
-    home.user_config(
-        "roles/outside.json",
-        &json!({
-            "routes": ["plain"],
-            "view": {"read": ["/usr/share"], "write": ["."]},
-            "system_prompt": "Outside."
-        })
-        .to_string(),
-    );
-    let before = fs::read_to_string(home.0.join(".config/skein/roles/outside.json")).unwrap();
-    let out = home.skein(&["config"]);
-    let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), err(&out));
-    assert!(
-        said.contains("cannot be converted automatically")
-            && said.contains("does not read the thread directory"),
-        "{said}"
-    );
-    assert_eq!(
-        fs::read_to_string(home.0.join(".config/skein/roles/outside.json")).unwrap(),
-        before
-    );
+    let file = home.0.join(".config/skein/roles/old.json");
+    let before = fs::read_to_string(&file).unwrap();
+    let configured = home.skein(&["config"]);
+    let used = home.skein(&["ask", "-r", "old", "-n", "y", "q"]);
+    assert!(!used.status.success(), "{used:?}");
+    for out in [&configured, &used] {
+        let said = format!("{}{}", String::from_utf8_lossy(&out.stdout), err(out));
+        assert!(
+            said.contains("unsupported role format") && said.contains("it is unchanged"),
+            "the command must report the unsupported role: {said}"
+        );
+    }
+    assert_eq!(fs::read_to_string(&file).unwrap(), before);
 }
