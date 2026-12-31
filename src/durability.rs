@@ -13,6 +13,7 @@ use std::ops::Deref;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Mutex, Once};
 
 /// How a directory was synchronized, for platforms that offer more than one method.
@@ -286,43 +287,85 @@ fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
 }
 
 /// Descriptors held under `flock` by this process. A forked child closes its copies so it cannot
-/// keep a lock after the parent releases it.
-static HELD_FLOCK_FDS: Mutex<Vec<libc::c_int>> = Mutex::new(Vec::new());
+/// keep a lock after the parent releases it. The fixed array and spin lock avoid allocation and
+/// poisoned mutexes during `fork`.
+static HELD_FLOCK_FDS: [AtomicI32; 1024] = [const { AtomicI32::new(-1) }; 1024];
+static FLOCK_SPIN: AtomicBool = AtomicBool::new(false);
 static FLOCK_ATFORK: Once = Once::new();
 
-unsafe extern "C" fn close_flock_fds_in_child() {
-    if let Ok(fds) = HELD_FLOCK_FDS.try_lock() {
-        for &fd in fds.iter() {
+fn lock_flock_registry() {
+    while FLOCK_SPIN
+        .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .is_err()
+    {
+        std::hint::spin_loop();
+    }
+}
+
+fn unlock_flock_registry() {
+    FLOCK_SPIN.store(false, Ordering::Release);
+}
+
+fn untrack_flock_locked(fd: libc::c_int) {
+    for slot in &HELD_FLOCK_FDS {
+        let _ = slot.compare_exchange(fd, -1, Ordering::AcqRel, Ordering::Relaxed);
+    }
+}
+
+unsafe extern "C" fn prepare_flock_fork() {
+    lock_flock_registry();
+}
+
+unsafe extern "C" fn parent_flock_fork() {
+    unlock_flock_registry();
+}
+
+unsafe extern "C" fn child_flock_fork() {
+    for slot in &HELD_FLOCK_FDS {
+        let fd = slot.swap(-1, Ordering::Relaxed);
+        if fd >= 0 {
             libc::close(fd);
         }
     }
+    unlock_flock_registry();
 }
 
 fn track_flock(fd: libc::c_int) {
     FLOCK_ATFORK.call_once(|| unsafe {
-        libc::pthread_atfork(None, None, Some(close_flock_fds_in_child));
+        libc::pthread_atfork(
+            Some(prepare_flock_fork),
+            Some(parent_flock_fork),
+            Some(child_flock_fork),
+        );
     });
-    HELD_FLOCK_FDS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(fd);
-}
-
-fn untrack_flock(fd: libc::c_int) {
-    HELD_FLOCK_FDS
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|&held| held != fd);
+    lock_flock_registry();
+    let mut stored = false;
+    for slot in &HELD_FLOCK_FDS {
+        if slot
+            .compare_exchange(-1, fd, Ordering::AcqRel, Ordering::Relaxed)
+            .is_ok()
+        {
+            stored = true;
+            break;
+        }
+    }
+    unlock_flock_registry();
+    assert!(stored, "too many held flock descriptors");
 }
 
 /// An exclusive file lock (`flock`), held for the duration of an operation.
 pub struct ExclusiveLock {
-    _file: File,
+    _file: Option<File>,
 }
 
 impl Drop for ExclusiveLock {
     fn drop(&mut self) {
-        untrack_flock(self._file.as_raw_fd());
+        lock_flock_registry();
+        if let Some(file) = self._file.take() {
+            untrack_flock_locked(file.as_raw_fd());
+            drop(file);
+        }
+        unlock_flock_registry();
     }
 }
 
@@ -346,25 +389,29 @@ impl ExclusiveLock {
     pub fn try_folder(folder: &Path, alone: bool) -> io::Result<Option<Self>> {
         let file = File::open(folder)?;
         let how = if alone { libc::LOCK_EX } else { libc::LOCK_SH };
+        track_flock(file.as_raw_fd());
         match unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } {
-            0 => {
-                let held = Self { _file: file };
-                track_flock(held._file.as_raw_fd());
-                Ok(Some(held))
+            0 => Ok(Some(Self { _file: Some(file) })),
+            _ => {
+                let error = io::Error::last_os_error();
+                lock_flock_registry();
+                untrack_flock_locked(file.as_raw_fd());
+                unlock_flock_registry();
+                match error {
+                    e if e.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(None),
+                    e => Err(e),
+                }
             }
-            _ => match io::Error::last_os_error() {
-                e if e.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(None),
-                e => Err(e),
-            },
         }
     }
 
     /// Whether the locked file is still the one at this path.
     pub fn is(&self, path: &Path) -> bool {
         let same = |a: fs::Metadata, b: fs::Metadata| (a.dev(), a.ino()) == (b.dev(), b.ino());
-        self._file
-            .metadata()
-            .is_ok_and(|a| fs::symlink_metadata(path).is_ok_and(|b| same(a, b)))
+        self._file.as_ref().is_some_and(|file| {
+            file.metadata()
+                .is_ok_and(|a| fs::symlink_metadata(path).is_ok_and(|b| same(a, b)))
+        })
     }
 
     fn lock(lock_path: &Path, how: libc::c_int) -> io::Result<Self> {
@@ -379,13 +426,16 @@ impl ExclusiveLock {
                 .read(true)
                 .write(true),
         )?;
+        track_flock(file.as_raw_fd());
         match unsafe { libc::flock(file.as_raw_fd(), how) } {
-            0 => {
-                let held = Self { _file: file };
-                track_flock(held._file.as_raw_fd());
-                Ok(held)
+            0 => Ok(Self { _file: Some(file) }),
+            _ => {
+                let error = io::Error::last_os_error();
+                lock_flock_registry();
+                untrack_flock_locked(file.as_raw_fd());
+                unlock_flock_registry();
+                Err(error)
             }
-            _ => Err(io::Error::last_os_error()),
         }
     }
 }
