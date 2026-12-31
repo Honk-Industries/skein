@@ -122,6 +122,11 @@ def _make_publish_repo(
         "    label = args[args.index('--label') + 1] if '--label' in args else None\n"
         "    real_release.verify_sha256sums(args[i + 1], args[i + 2], args[i + 3], label=label)\n"
         "    sys.exit(0)\n"
+        "if '--verify-archive' in args:\n"
+        "    path = Path(args[args.index('--verify-archive') + 1])\n"
+        "    if not path.is_file(): sys.exit(f'release: {path} does not exist')\n"
+        "    real_release.archive_sha256(path)\n"
+        "    sys.exit(0)\n"
         "if '--verify-release' in args:\n"
         "    i = args.index('--verify-release')\n"
         "    real_release.verify_release_metadata(args[i + 1], args[i + 2], args[i + 3])\n"
@@ -243,6 +248,33 @@ class ReleaseArtifactTests(unittest.TestCase):
             sums.write_text(f"{digest}  {archive.name}\n")
             with self.assertRaisesRegex(SystemExit, "does not match rebuilt archive"):
                 release.verify_sha256sums(sums, archive.name, "0" * 64)
+
+    def test_stored_archive_must_be_intact_complete_and_built_from_the_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            top = "skein-0.5.0-macos-arm64"
+            files = {name: (b"x", 0o644) for name in release.REQUIRED_ARCHIVE_FILES}
+            files["share/man/man1/skein.1"] = (b".Os Skein 0.5.0\n", 0o644)
+            files["share/doc/skein/COMMIT"] = (b"a" * 40 + b"\n", 0o644)
+            archive = Path(tmp) / f"{top}.tar.gz"
+            sums = Path(tmp) / "SHA256SUMS"
+
+            def store(contents):
+                archive.write_bytes(release.pack(contents, top, 0))
+                sums.write_text(f"{release.sha256_file(archive)}  {archive.name}\n")
+
+            store(files)
+            release.verify_archive(archive, "a" * 40)
+            with self.assertRaisesRegex(SystemExit, "was built from"):
+                release.verify_archive(archive, "b" * 40)
+            sums.write_text(f"{'0' * 64}  {archive.name}\n")
+            with self.assertRaisesRegex(SystemExit, "SHA256SUMS does not match"):
+                release.verify_archive(archive, "a" * 40)
+            sums.unlink()
+            with self.assertRaisesRegex(SystemExit, "has no SHA256SUMS"):
+                release.verify_archive(archive, "a" * 40)
+            store({name: data for name, data in files.items() if name != "bin/skein-app"})
+            with self.assertRaisesRegex(SystemExit, "missing required files"):
+                release.verify_archive(archive, "a" * 40)
 
     def test_release_metadata_rejects_draft_missing_assets_and_invalid_json(self):
         archive = "skein-0.5.0-macos-arm64.tar.gz"
@@ -491,6 +523,64 @@ class PublishShellTests(unittest.TestCase):
                     self.assertIn(expected_err, r.stderr)
                     calls = [json.loads(line) for line in gh_log.read_text().splitlines()]
                     self.assertFalse(any(c[:2] == ["release", "create"] for c in calls), calls)
+
+    def test_publish_sh_builds_and_publishes_in_separate_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, origin, build_log, commit, sha = _make_publish_repo(root)
+            tap_origin = root / "tap-origin.git"
+            _git(root, "init", "--bare", "-q", str(tap_origin))
+            calls = root / "gh.log"
+            gh_script = (
+                f"#!{sys.executable}\n"
+                "import json, os, subprocess, sys\n"
+                "args = sys.argv[1:]\n"
+                f"open({str(calls)!r}, 'a').write(json.dumps([args[:3], os.environ.get('GH_TOKEN')]) + '\\n')\n"
+                "if args[:2] == ['repo', 'view']: print('false'); sys.exit(0)\n"
+                "if args[:2] == ['release', 'view']: print('release not found', file=sys.stderr); sys.exit(1)\n"
+                "if args[:2] == ['release', 'create']: sys.exit(0)\n"
+                "if args[:2] == ['repo', 'clone']:\n"
+                f"    subprocess.run(['git', 'clone', '-q', {str(tap_origin)!r}, args[3]], check=True)\n"
+                "    subprocess.run(['git', '-C', args[3], 'checkout', '-q', '-B', 'main'], check=True); sys.exit(0)\n"
+                "sys.exit(f'unexpected gh: {args}')\n"
+            )
+            fake_bin = _make_fake_bin(root, gh_script=gh_script)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}", "GH_TOKEN": "repository", "SKEIN_TAP_TOKEN": "tap"}
+            out = root / "release"
+
+            def publish(*args):
+                return subprocess.run(["sh", str(repo / "scripts/publish.sh"), *args], cwd=repo, env=env, capture_output=True, text=True)
+
+            missing = publish("--publish", str(out), "--notes", "Test release.")
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("does not exist", missing.stderr)
+
+            built = publish("--build", str(out))
+            self.assertEqual(built.returncode, 0, built.stderr + built.stdout)
+            self.assertFalse(calls.exists(), "--build must not contact GitHub")
+            self.assertEqual(_git(origin, "for-each-ref").strip(), "")
+
+            # Another commit follows on main. Publishing the older commit must not move main.
+            _git(repo, "commit", "--allow-empty", "-qm", "later")
+            later = _git(repo, "rev-parse", "HEAD").strip()
+            _git(repo, "push", "-q", "origin", "main")
+            _git(repo, "checkout", "-q", "-B", "main", commit)
+            build_log.unlink()
+            done = publish("--publish", str(out), "--notes", "Test release.")
+            self.assertEqual(done.returncode, 0, done.stderr + done.stdout)
+            self.assertNotIn("--twice", build_log.read_text(), "--publish must not build again")
+            self.assertEqual(_git(origin, "rev-parse", "refs/heads/main").strip(), later)
+            self.assertEqual(_git(origin, "rev-parse", "v0.2.0^{commit}").strip(), commit)
+            tokens = {tuple(args[:2]): token for args, token in map(json.loads, calls.read_text().splitlines())}
+            self.assertEqual(tokens[("repo", "clone")], "tap")
+            self.assertEqual(tokens[("repo", "view")], "tap")
+            self.assertEqual(tokens[("release", "create")], "repository")
+
+    def test_publish_sh_rejects_conflicting_modes(self):
+        for args in (["--dry-run", "--build", "x"], ["--build", "x", "--publish", "y"], ["--build", "x", "--upgrade"]):
+            with self.subTest(args=args):
+                r = subprocess.run(["sh", str(PUBLISH_SH), *args], capture_output=True, text=True)
+                self.assertEqual(r.returncode, 2, r.stderr)
 
     def test_publish_sh_targeted_homebrew_upgrade_avoids_global_brew_update(self):
         for installed_ver, expected_action in (("0.1.9", "upgrade"), ("0.2.0", "reinstall")):

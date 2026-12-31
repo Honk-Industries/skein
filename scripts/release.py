@@ -16,6 +16,8 @@
     scripts/release.py --sha256 FILE              print a file's SHA-256 digest
     scripts/release.py --verify-sums SUMS ARCHIVE DIGEST [--label LABEL]
                                                  verify SHA256SUMS against an archive digest
+    scripts/release.py --verify-archive ARCHIVE COMMIT
+                                                 verify an archive's checksum, required files, and commit
     scripts/release.py --verify-release FILE TAG ARCHIVE
                                                  verify GitHub release metadata for a tag and archive
 
@@ -364,6 +366,21 @@ def verify_archive_manifest(archive):
     return version
 
 
+def verify_archive(archive, commit):
+    """Require an archive that matches SHA256SUMS, is complete, and was built from `commit`."""
+    if not archive.is_file():
+        sys.exit(f"release: {archive} does not exist")
+    if not (archive.parent / "SHA256SUMS").is_file():
+        sys.exit(f"release: {archive.parent} has no SHA256SUMS")
+    archive_sha256(archive)
+    verify_archive_manifest(archive)
+    top = archive.name.removesuffix(".tar.gz")
+    with tarfile.open(archive) as tar:
+        built = tar.extractfile(f"{top}/share/doc/skein/COMMIT").read().decode().strip()
+    if built != commit:
+        sys.exit(f"release: {archive.name} was built from {built}, not {commit}")
+
+
 def formula(archive, url=None, github=False, tag=None):
     """Generate a Homebrew formula that refers to one verified Apple silicon archive by SHA-256."""
     version = verify_archive_manifest(archive)
@@ -429,6 +446,7 @@ if __name__ == "__main__":
     ap.add_argument("--sha256", type=Path, metavar="FILE", help="print a file's SHA-256 digest")
     ap.add_argument("--verify-sums", nargs=3, metavar=("SUMS", "ARCHIVE", "DIGEST"), help="verify SHA256SUMS against an archive digest")
     ap.add_argument("--label", default=None, help="label for --verify-sums diagnostics")
+    ap.add_argument("--verify-archive", nargs=2, metavar=("ARCHIVE", "COMMIT"), help="verify an archive's checksum, files, and commit")
     ap.add_argument("--verify-release", nargs=3, metavar=("FILE", "TAG", "ARCHIVE"), help="verify GitHub release metadata")
     ap.add_argument("--github", action="store_true", help="use the tagged GitHub release URL in the formula")
     ap.add_argument("--tag", default=None, help="expected release tag (e.g. v0.2.0)")
@@ -449,6 +467,9 @@ if __name__ == "__main__":
         sys.exit()
     if a.verify_sums is not None:
         verify_sha256sums(*a.verify_sums, label=a.label)
+        sys.exit()
+    if a.verify_archive is not None:
+        verify_archive(Path(a.verify_archive[0]).resolve(), a.verify_archive[1])
         sys.exit()
     if a.verify_release is not None:
         verify_release_metadata(*a.verify_release)

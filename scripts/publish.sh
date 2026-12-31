@@ -1,16 +1,26 @@
 #!/bin/sh
 # Verify, build reproducibly, tag, publish a GitHub release, and update the public Homebrew tap.
 #
-# Usage: scripts/publish.sh [--dry-run] [--upgrade] [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]
-# Publication requires --notes. A dry run does not.
+# Usage: scripts/publish.sh [--dry-run | --build DIR | --publish DIR] [--upgrade]
+#        [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]
+#
+# --build verifies the commit and leaves the archive and SHA256SUMS in DIR without changing GitHub.
+# --publish publishes the archive that --build left in DIR, without verifying or building again.
+# --notes is required to publish.
+# If SKEIN_TAP_TOKEN is set, it is the GitHub token for the tap repository.
+#
 # Exit status: 0 on success; 2 on invalid arguments; non-zero on any failed check or safety refusal.
 
 set -eu
 
 dry_run=0
+build_dir=""
+publish_dir=""
 upgrade=0
 tap_repo="honk-industries/homebrew-tap"
 notes=""
+
+usage='usage: scripts/publish.sh [--dry-run | --build DIR | --publish DIR] [--upgrade] [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]'
 
 die() {
 	printf 'publish: %s\n' "$*" >&2
@@ -19,7 +29,7 @@ die() {
 
 usage_err() {
 	printf 'publish: %s\n' "$*" >&2
-	printf 'usage: scripts/publish.sh [--dry-run] [--upgrade] [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]\n' >&2
+	printf '%s\n' "$usage" >&2
 	exit 2
 }
 
@@ -28,6 +38,16 @@ while [ "$#" -gt 0 ]; do
 		--dry-run)
 			dry_run=1
 			shift
+			;;
+		--build)
+			[ "$#" -ge 2 ] || usage_err "--build requires a directory"
+			build_dir="$2"
+			shift 2
+			;;
+		--publish)
+			[ "$#" -ge 2 ] || usage_err "--publish requires a directory"
+			publish_dir="$2"
+			shift 2
 			;;
 		--upgrade)
 			upgrade=1
@@ -44,7 +64,7 @@ while [ "$#" -gt 0 ]; do
 			shift 2
 			;;
 		-h|--help)
-			printf 'usage: scripts/publish.sh [--dry-run] [--upgrade] [--tap-repo OWNER/homebrew-NAME] [--notes TEXT]\n'
+			printf '%s\n' "$usage"
 			exit 0
 			;;
 		*)
@@ -53,8 +73,16 @@ while [ "$#" -gt 0 ]; do
 	esac
 done
 
+modes=$dry_run
+[ -z "$build_dir" ] || modes=$((modes + 1))
+[ -z "$publish_dir" ] || modes=$((modes + 1))
+[ "$modes" -le 1 ] || usage_err "--dry-run, --build, and --publish exclude each other"
+if [ "$upgrade" -eq 1 ] && { [ "$dry_run" -eq 1 ] || [ -n "$build_dir" ]; }; then
+	usage_err "--upgrade requires a publication"
+fi
+
 # Check the notes here, because verification and the builds take minutes.
-if [ "$dry_run" -eq 0 ] && [ -z "$notes" ]; then
+if [ "$dry_run" -eq 0 ] && [ -z "$build_dir" ] && [ -z "$notes" ]; then
 	usage_err "publication requires --notes"
 fi
 
@@ -79,6 +107,15 @@ esac
 
 root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd -P)
 cd "$root"
+
+# Run a command that contacts the tap repository with the token for that repository.
+with_tap_token() {
+	if [ -n "${SKEIN_TAP_TOKEN:-}" ]; then
+		GH_TOKEN="$SKEIN_TAP_TOKEN" "$@"
+	else
+		"$@"
+	fi
+}
 
 release_commit() {
 	dir="$1"
@@ -206,11 +243,15 @@ upgrade_homebrew() {
 
 # Pre-flight checks before cloning or building.
 commit=$(release_commit "$root")
-host=$(rustc -vV | sed -n 's/^host: //p')
-if [ "$host" != "aarch64-apple-darwin" ]; then
-	die "Homebrew publication requires Apple silicon macOS, not $host"
+if [ -n "$publish_dir" ]; then
+	host="aarch64-apple-darwin"
+else
+	host=$(rustc -vV | sed -n 's/^host: //p')
+	if [ "$host" != "aarch64-apple-darwin" ]; then
+		die "Homebrew publication requires Apple silicon macOS, not $host"
+	fi
+	command -v mandoc >/dev/null 2>&1 || die "mandoc is required to lint skein.1"
 fi
-command -v mandoc >/dev/null 2>&1 || die "mandoc is required to lint skein.1"
 
 version=$(python3 -B "$root/scripts/release.py" --version "$commit")
 tag="v$version"
@@ -232,53 +273,65 @@ trap cleanup EXIT
 trap 'cleanup; exit 130' INT
 trap 'cleanup; exit 143' TERM
 
-# 1. Verify the exact candidate commit in an isolated local clone.
-# Resolve physical path (pwd -P) so macOS Seatbelt sees /private/var instead of /var.
-verify_room=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/skein-verify-XXXXXX")" && pwd -P)
-git clone --quiet --local --single-branch --branch main "$root" "$verify_room/skein"
-require_candidate "$verify_room/skein" "$commit"
-printf 'verifying %s: sh scripts/check.sh\n' "$commit"
-(cd "$verify_room/skein" && sh scripts/check.sh)
-require_candidate "$verify_room/skein" "$commit"
-rm -rf "$verify_room"
-verify_room=""
-require_candidate "$root" "$commit"
+# 1. Verify the exact candidate commit in an isolated local clone, build it reproducibly twice, and
+#    test the archive in isolation.
+verify_and_build() {
+	# Resolve physical path (pwd -P) so macOS Seatbelt sees /private/var instead of /var.
+	verify_room=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/skein-verify-XXXXXX")" && pwd -P)
+	git clone --quiet --local --single-branch --branch main "$root" "$verify_room/skein"
+	require_candidate "$verify_room/skein" "$commit"
+	printf 'verifying %s: sh scripts/check.sh\n' "$commit"
+	(cd "$verify_room/skein" && sh scripts/check.sh)
+	require_candidate "$verify_room/skein" "$commit"
+	rm -rf "$verify_room"
+	verify_room=""
+	require_candidate "$root" "$commit"
 
-# 2. Build reproducibly twice from the exact commit and test the archive in isolation.
+	python3 -B "$root/scripts/release.py" --twice --target "$host" --revision "$commit" "$out_dir"
+	python3 -B "$root/scripts/test_archive.py" "$archive"
+}
+
 pub_room=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/skein-publish-XXXXXX")" && pwd -P)
-out_dir="$pub_room/out"
-python3 -B "$root/scripts/release.py" --twice --target "$host" --revision "$commit" "$out_dir"
+out_dir="${build_dir:-${publish_dir:-$pub_room/out}}"
 archive="$out_dir/$archive_name"
-python3 -B "$root/scripts/test_archive.py" "$archive"
+if [ -z "$publish_dir" ]; then
+	verify_and_build
+fi
+
+# 2. Require an intact archive of this commit, whether it was just built or stored earlier.
+python3 -B "$root/scripts/release.py" --verify-archive "$archive" "$commit"
 rb=$(python3 -B "$root/scripts/release.py" --formula --github --tag "$tag" "$archive")
 require_candidate "$root" "$commit"
 
-if [ "$dry_run" -eq 1 ]; then
+if [ "$dry_run" -eq 1 ] || [ -n "$build_dir" ]; then
 	printf '\n--- dry-run: would tag %s, publish release, and update %s ---\n\n' "$tag" "$tap_repo"
 	printf '%s\n' "$rb"
 	exit 0
 fi
 
 # 3. Verify the tap is public before mutating remote branch, tags, or GitHub releases.
-is_private=$(gh repo view "$tap_repo" --json isPrivate --jq .isPrivate)
+is_private=$(with_tap_token gh repo view "$tap_repo" --json isPrivate --jq .isPrivate)
 if [ "$is_private" != "false" ]; then
 	die "refusing to update private tap repository $tap_repo"
 fi
 
 require_candidate "$root" "$commit"
-git push origin "$commit:refs/heads/main"
+# A release of a commit that main already contains must not move main.
+if ! { git fetch --quiet origin main 2>/dev/null && git merge-base --is-ancestor "$commit" FETCH_HEAD; }; then
+	git push origin "$commit:refs/heads/main"
+fi
 ensure_tag "$tag" "$commit" "$version"
 ensure_release "$tag" "$version" "$archive" "$archive_name" "$out_dir/SHA256SUMS" "$notes" "$pub_room"
 
 tap_dir="$pub_room/tap"
-gh repo clone "$tap_repo" "$tap_dir"
+with_tap_token gh repo clone "$tap_repo" "$tap_dir"
 python3 -B "$root/scripts/release.py" --write-tap "$tap_dir" --github --tag "$tag" "$archive"
 git -C "$tap_dir" add Formula/skein.rb
 if git -C "$tap_dir" diff --cached --quiet; then
 	printf 'tap %s already at %s\n' "$tap_repo" "$version"
 else
 	git -C "$tap_dir" commit -m "skein $version"
-	git -C "$tap_dir" push origin main
+	with_tap_token git -C "$tap_dir" push origin main
 fi
 
 if [ "$upgrade" -eq 1 ]; then
