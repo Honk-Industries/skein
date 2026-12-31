@@ -1209,9 +1209,8 @@ fn pinned_effort_is_never_substituted() {
     assert!(run(&["effort", "x"])
         .1
         .starts_with("* default  xhigh, but now low in the route file\n"));
-    assert!(reply(&[])
-        .2
-        .contains("has changed since this thread last used it"));
+    // The recorded effort stays in force even when the route file default changes.
+    assert_eq!((reply(&[]).0, last()), (0, json!("xhigh")));
     // A fork keeps the pinned effort.
     assert_eq!(reply(&["-m", "wide", "-e", "low"]).0, 0);
     assert_eq!(run(&["fork", "x"]).0, 0);

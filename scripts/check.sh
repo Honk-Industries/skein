@@ -48,12 +48,17 @@ if printf '%s\n' "$ignored" | grep -q ': test$'; then
 fi
 
 access_list=$(cargo test --offline --locked -p skein --test access -- --list)
-for test_name in access_diff_does_not_report_lower_limits_as_increases access_diff_names_every_field_that_grants_access; do
+for test_name in access_diff_does_not_report_lower_limits_as_increases access_diff_names_every_field_that_grants_access pending_command_never_runs_after_any_access_increase; do
 	if ! printf '%s\n' "$access_list" | grep -qx "${test_name}: test"; then
 		printf 'check.sh: required access comparison test missing: %s\n' "$test_name" >&2
 		exit 1
 	fi
 done
+old_journal_list=$(cargo test --offline --locked -p skein --test old_journal -- --list)
+if ! printf '%s\n' "$old_journal_list" | grep -qx "v050_thread_opens_verifies_its_hash_chain_and_rebuilds_requests: test"; then
+	printf 'check.sh: required old journal fixture test missing\n' >&2
+	exit 1
+fi
 
 required_list=$(cargo test --offline --locked -p skein --test accounting_and_recovery -- --list)
 for test_name in \

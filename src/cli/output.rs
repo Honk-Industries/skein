@@ -585,10 +585,10 @@ pub fn change(f: &ChangedFile, folder: &Path) -> String {
 pub fn header(role: &str, terms: &Terms, name: &str) -> String {
     let sees = match &terms.view_notice {
         Some(notice) => notice.clone(),
-        None => match &terms.search {
-            Some(s) => outside(terms.web, &s.recipient()),
-            None if terms.web => ON_THE_WEB.into(),
-            None => reach(&terms.reads, &terms.writes),
+        None => match &terms.access.search {
+            Some(s) => outside(terms.access.web, &s.recipient()),
+            None if terms.access.web => ON_THE_WEB.into(),
+            None => reach(&terms.access.reads, &terms.access.writes),
         },
     };
     single_line(&format!(

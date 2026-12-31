@@ -86,14 +86,11 @@ fn local_terms() -> Terms {
         folder: "/".into(),
         system: None,
         tool_guidance: None,
-        reads: vec![],
-        writes: vec![],
-        web: false,
-        search: None,
+        access: skein::access::Access::default(),
+        prompts: None,
+        legacy: false,
         delegation: Some(DelegationStyle::Selective),
         delegation_pinned: true,
-        mcp: vec![],
-        tools: vec![],
         origin: None,
         view_notice: None,
         route: Route {
@@ -126,7 +123,9 @@ fn prepare_home() -> Home {
     let dir = home.thread("demo");
     fs::create_dir_all(&dir).unwrap();
     let mut journal = Journal::open_for(&dir, Some("look")).unwrap();
-    journal.append(Record::Terms(local_terms())).unwrap();
+    journal
+        .append(Record::Terms(Box::new(local_terms())))
+        .unwrap();
     journal.append(Record::say("first message")).unwrap();
     journal.append(Record::say("second message")).unwrap();
     journal
@@ -1378,7 +1377,7 @@ fn terms_omitting_delegation_fields_deserialize_and_events_omit_delegation() {
     assert!(serialized.get("delegation").is_none());
     assert!(serialized.get("delegation_pinned").is_none());
 
-    let record = Record::Terms(old);
+    let record = Record::Terms(Box::new(old));
     let mut builder = skein::events::EventBuilder::default();
     let events = builder.events_of(&record);
     let event = serde_json::to_value(&events).unwrap();
@@ -1390,7 +1389,7 @@ fn terms_omitting_delegation_fields_deserialize_and_events_omit_delegation() {
         .unwrap();
     assert!(terms_event.get("delegation").is_none());
 
-    let record = Record::Terms(local_terms());
+    let record = Record::Terms(Box::new(local_terms()));
     let mut builder = skein::events::EventBuilder::default();
     let events = builder.events_of(&record);
     let event = serde_json::to_value(&events).unwrap();

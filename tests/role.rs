@@ -485,25 +485,19 @@ fn thread_does_not_continue_in_a_different_role_with_the_same_name() {
         json!({"like": "look", "view": null, "limits": {"max_requests": 9}})
     };
     home.project("review.json", &review.to_string());
-    for args in [
-        &["reply", "x", "go on"][..],
-        &["retry", "x"],
-        &["model", "x", "plain"],
-    ] {
+    for args in [&["reply", "x", "go on"][..], &["retry", "x"]] {
         let out = home.skein(args);
         assert!(
-            !out.status.success()
-                && err(&out).contains(
-                    "is now a different role (inherits from look, defined in this project;"
-                )
+            !err(&out).contains("is now a different role"),
+            "{args:?}: {}",
+            err(&out)
         );
     }
-    let folder = home.0.join("work").display().to_string();
-    home.skein(&["reply", "-C", &folder, "x", "go on"]);
+    assert!(home.skein(&["model", "x", "plain"]).status.success());
+    // The recorded origin and access stay with the thread.
     assert_eq!(
         home.terms("review", "x").origin.unwrap().from,
-        skein::role::From::Project,
-        "the role must come from the project"
+        skein::role::From::Skein
     );
 }
 
@@ -520,10 +514,10 @@ fn customized_builtin_role_continues_unless_it_adds_file_access() {
         .success());
     let said = err(&home.skein(&["reply", "x", "go on"]));
     assert!(
-        !said.contains("now a different role") && home.terms("talk", "x").origin.is_none(),
+        !said.contains("now a different role") && home.terms("talk", "x").origin.is_some(),
         "{said}"
     );
-    // A similar thread whose role can read files in the meantime.
+    // A role edit does not change an existing thread's recorded access.
     let home = Home::new();
     home.skein(&["ask", "-r", "talk", "-n", "x", "q"]);
     assert!(home
@@ -532,7 +526,8 @@ fn customized_builtin_role_continues_unless_it_adds_file_access() {
         .success());
     let said = err(&home.skein(&["reply", "x", "go on"]));
     assert!(
-        said.contains("now allows commands to read") && home.terms("talk", "x").reads.is_empty(),
+        !said.contains("now allows commands to read")
+            && home.terms("talk", "x").access.reads.is_empty(),
         "{said}"
     );
 }
@@ -558,7 +553,7 @@ fn thread_with_a_missing_project_role_can_be_forked() {
     home.skein(&["ask", "-r", "notes", "-n", "x", "q"]);
     fs::remove_dir_all(home.0.join("work/.skein")).unwrap();
     let out = home.skein(&["reply", "x", "go on"]);
-    assert!(err(&out).contains("skein fork -r edit x"), "{}", err(&out));
+    assert!(!err(&out).contains("skein fork -r"), "{}", err(&out));
     let list: Value = serde_json::from_slice(&home.skein(&["list", "-j"]).stdout).unwrap();
     assert!(list["threads"][0]["new_route"].is_null(), "{list}");
     let out = home.skein(&["fork", "-r", "edit", "x"]);
@@ -1272,11 +1267,11 @@ fn talk_is_the_default_where_files_cannot_be_read() {
     // No server is listening, but the initial context is recorded.
     begun("", &["-n", "at-home"]);
     let terms = home.terms("talk", "at-home");
-    assert!(terms.reads.is_empty() && terms.folder == home.0.to_str().unwrap());
+    assert!(terms.access.reads.is_empty() && terms.folder == home.0.to_str().unwrap());
     begun(".config/skein", &["-n", "at-the-keys"]);
     home.terms("talk", "at-the-keys");
     begun("work", &["-n", "at-work"]);
-    assert!(!home.terms("look", "at-work").reads.is_empty());
+    assert!(!home.terms("look", "at-work").access.reads.is_empty());
     // An explicitly named role is never replaced.
     let said = begun("", &["-r", "look", "-n", "named"]);
     assert!(

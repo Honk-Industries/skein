@@ -185,7 +185,7 @@ The event bodies are:
 | `event` | Required and optional fields beyond the envelope |
 |---|---|
 | `began` | `role: string\|null`, `version: string\|null`, `forked_from: Origin\|null` |
-| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set, `[delegation: DelegationStyle]` omitted when null, `[view_notice: string]` omitted when null |
+| `terms` | `folder: string`, `reads: array<string>`, `writes: array<string>`, `route: string`, `model: string`, `base_url: string`, `provider: string`, `effort: string\|null`, `effort_pinned: boolean`, `tier: string\|null`, `payer: Payer`, `brief: string`, `[web: boolean]` when true, `[search: string]` when set, `[delegation: DelegationStyle]` omitted when null, `[view_notice: string]` omitted when null, `[access: Access]`, `[prompts: array<string>]` |
 | `model` | `model: string`, `base_url: string` |
 | `said` | `text: string`, `by: Speaker\|null`, `piped: string\|null`, `note: string\|null`, `midway: boolean`, `[pictures: array<PictureBrief>]` when non-empty |
 | `request` | `id: string`, `payer: Payer` |
@@ -210,6 +210,27 @@ The event bodies are:
 | `state` | all `ThreadRecord` fields, plus `event: "state"`; `seq` and `at` are omitted |
 
 `delegation` is the delegation style in effect for the thread. The key is optional and is omitted when null.
+
+`Access` is the complete recorded authority of a thread:
+
+| Field | Type | Presence |
+|---|---|---|
+| `reads` | `array<string>` | required |
+| `writes` | `array<string>` | required |
+| `web` | `boolean` | required |
+| `search` | `SearchService`\|`null` | required |
+| `subagent_web` | `boolean` | required |
+| `subagent_search` | `SearchService`\|`null` | required |
+| `mcp` | `array<string>` | required |
+| `tools` | `array<string>` | required |
+| `subagent_models` | `array<string>` | required |
+| `limits` | `object{max_requests: integer, max_tool_calls: integer, max_wall_seconds: integer, max_subagent_requests: integer, max_searches: integer, max_subagent_concurrency: integer}` | required |
+| `stop` | `object{warn_usd: string, stop_usd: string}` | required |
+| `command_seconds` | `integer` | required |
+| `max_output_bytes` | `integer` | required |
+
+`SearchService` is `object{name: string, service: "parallel", url: string, mode: string, credential_file: string, price_usd: string, checked_on: string}`.
+`web` and `search` describe the thread's own online access (an online subagent); `subagent_web` and `subagent_search` describe what a lead may give its subagents.
 
 `view_notice` explains why a lead thread has no local file access although its role names a view that contains an
 excluded directory. It is omitted when there is no such notice.
@@ -261,6 +282,11 @@ Written by `show -j` for a thread in the old journal format, and by `journal::ex
 For `format: 1`, each record is an old event object. For `format: 2`, each record has an optional `at`
 (`integer`, omitted when unknown) and a flattened journal record with `kind: string` and fields defined by
 that kind. `tail` is `clean`, `torn: …` or `corrupt: …`.
+A `terms` record written by this version contains `access` as defined under `show -j`. A `terms` record
+written by an older version has flat `reads`, `writes`, `web`, `search`, `mcp` and `tools` fields and no
+`access` field; readers MUST accept both and MUST apply the conservative defaults for missing fields.
+An `answer` record written by this version contains `decision` (`"allow"`, `"deny"`, or `"cancel"`) for a
+permission request. The older `granted` string remains readable.
 
 ## `skein_add` (version 1)
 

@@ -1218,6 +1218,13 @@ fn only_user_roles_can_allow_web_access() {
     assert!(asked(&web).contains(&"b.example/".to_string()));
 
     home.role(json!({}));
+    // The existing thread and its subagent keep their recorded web access.
+    assert!(home
+        .skein(&["reply", "t/w", "open 1; say done"])
+        .status
+        .success());
+    // A new thread in the changed role has no web access.
+    let _ = fs::remove_dir_all(home.dir("t"));
     seen.lock().unwrap().clear();
     let back = home.send("https://a.example/", "open 1; say done");
     assert!(
@@ -1225,11 +1232,6 @@ fn only_user_roles_can_allow_web_access() {
         "{back}"
     );
     assert!(!offer(&seen.lock().unwrap()[0]));
-    let o = home.skein(&["reply", "t/w", "open 1; say done"]);
-    assert!(
-        !o.status.success() && String::from_utf8_lossy(&o.stderr).contains("allow web access"),
-        "{o:?}"
-    );
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(home.0.join("work/.skein/roles/own.json"), "{\"web\": true}").unwrap();
     let o = home.skein(&["ask", "-r", "own", "Hello"]);
@@ -1351,7 +1353,12 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
         .status
         .success());
     seen.lock().unwrap().clear();
-    ask("say hello");
+    let o = home
+        .command(&["ask", "-n", "fresh", "say hello"])
+        .current_dir(&home.0)
+        .output()
+        .unwrap();
+    assert!(o.status.success(), "{o:?}");
     assert!(seen.lock().unwrap().last().unwrap().get("tools").is_none());
 }
 
@@ -1418,7 +1425,7 @@ fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
     assert!(dir.exists());
     let (thread, _) = journal::read(&dir).unwrap();
     let terms = thread.terms().unwrap();
-    assert!(terms.reads.is_empty() && terms.writes.is_empty());
+    assert!(terms.access.reads.is_empty() && terms.access.writes.is_empty());
     assert_eq!(
         terms.view_notice.as_deref(),
         Some("home directory excluded; running without local file access (web subagents only)")
@@ -1558,9 +1565,13 @@ fn page_conversion_ends_with_the_time_of_the_turn() {
     home.send("https://a.example/", "say ready");
     // One second is reserved for the answer. The user continues the subagent directly, because a
     // lead does not start one if so little time is left.
-    home.role(
-        json!({"web": true, "limits": {"max_subagent_requests": 200, "max_wall_seconds": 3}}),
-    );
+    let dir = home.dir("t/w");
+    let (thread, _) = journal::read(&dir).unwrap();
+    let mut terms = thread.terms().unwrap().clone();
+    terms.access.limits.max_wall_seconds = 3;
+    let mut journal = journal::Journal::open_existing(&dir, Some("look")).unwrap();
+    journal.append(Record::Terms(Box::new(terms))).unwrap();
+    drop(journal);
     home.skein(&["reply", "t/w", "open 1; say done"]);
     let page = &home.results("t/w")[0];
     assert!(

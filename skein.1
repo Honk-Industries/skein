@@ -675,8 +675,9 @@ Nothing is written unless the resulting role is usable.
 If the role does not exist, it is created and inherits from the role given with
 .Fl r .
 Files that belong to a project are never changed.
-A thread keeps the role in which it was started; to continue in another role,
-see
+A thread keeps the role in which it was started and the access recorded in its
+journal; later changes to the role do not change an existing thread.
+To continue in another role, see
 .Cm fork .
 .It Cm rm
 Permanently delete a thread, its subagents, and its unsent draft.

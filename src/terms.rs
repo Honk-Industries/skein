@@ -4,20 +4,20 @@
 //! re-derived from the current settings or the current directory. If the recorded terms cannot be
 //! verified or no longer match the settings, the thread cannot continue until the user decides.
 
+use crate::access::Access;
 use crate::config::{Billing, DelegationStyle, RouteConfig};
 use crate::provider::claude_code;
 use crate::role::{keys, settings, From, Origin};
 use crate::run::{RunConfig, ViewSettings};
 use crate::sandbox::plain_path;
 use crate::search::SearchService;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The terms that a thread keeps: where it works, what it may do and who answers.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Terms {
     /// The canonical path, so that a symlink changed later cannot redirect the thread.
     pub folder: String,
@@ -28,19 +28,14 @@ pub struct Terms {
     /// adopted via `-C`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_guidance: Option<String>,
-    /// Canonical paths of the directories that commands can read. If empty, commands are not
-    /// available.
-    #[serde(default)]
-    pub reads: Vec<String>,
-    /// The subset of directories in which commands can change files.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub writes: Vec<String>,
-    /// The thread can read public web pages, and has no access to the user's files.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub web: bool,
-    /// The search service the thread can use. Such a thread also has no access to the user's files.
+    /// Everything that grants authority. New records always write this shape.
+    pub access: Access,
+    /// Prompts a lead may choose for subagents. It grants no access, so it stays outside `Access`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub search: Option<Box<SearchService>>,
+    pub prompts: Option<Vec<String>>,
+    /// Set when this value was read from the flat fields of an older journal.
+    #[serde(skip)]
+    pub legacy: bool,
     /// The delegation aggressiveness style in effect for this thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation: Option<DelegationStyle>,
@@ -48,12 +43,6 @@ pub struct Terms {
     /// changes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub delegation_pinned: bool,
-    /// External local stdio MCP servers authorized when the thread started.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub mcp: Vec<String>,
-    /// Custom executable tools authorized when the thread started.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tools: Vec<String>,
     /// The origin of the role and the role it inherits from, unless it is one of the user's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
@@ -61,6 +50,82 @@ pub struct Terms {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub view_notice: Option<String>,
     pub route: Route,
+}
+
+/// The journal shape of a `Terms` record, including the flat fields of older versions.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TermsRaw {
+    folder: String,
+    #[serde(default)]
+    system: Option<String>,
+    #[serde(default)]
+    tool_guidance: Option<String>,
+    #[serde(default)]
+    access: Option<Access>,
+    #[serde(default)]
+    prompts: Option<Vec<String>>,
+    #[serde(default)]
+    reads: Vec<String>,
+    #[serde(default)]
+    writes: Vec<String>,
+    #[serde(default)]
+    web: bool,
+    #[serde(default)]
+    search: Option<Box<SearchService>>,
+    #[serde(default)]
+    mcp: Vec<String>,
+    #[serde(default)]
+    tools: Vec<String>,
+    #[serde(default)]
+    delegation: Option<DelegationStyle>,
+    #[serde(default)]
+    delegation_pinned: bool,
+    #[serde(default)]
+    origin: Option<Origin>,
+    #[serde(default)]
+    view_notice: Option<String>,
+    route: Route,
+}
+
+impl<'de> Deserialize<'de> for Terms {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = TermsRaw::deserialize(deserializer)?;
+        let (access, legacy) = match raw.access {
+            Some(access) => (access, false),
+            None => (
+                Access {
+                    reads: raw.reads,
+                    writes: raw.writes,
+                    web: raw.web,
+                    search: raw.search,
+                    subagent_web: false,
+                    subagent_search: None,
+                    mcp: raw.mcp,
+                    tools: raw.tools,
+                    subagent_models: vec![raw.route.name.clone()],
+                    limits: Default::default(),
+                    stop: Default::default(),
+                    command_seconds: 60,
+                    max_output_bytes: 16_384,
+                },
+                true,
+            ),
+        };
+        Ok(Self {
+            folder: raw.folder,
+            system: raw.system,
+            tool_guidance: raw.tool_guidance,
+            access,
+            prompts: raw.prompts,
+            legacy,
+            delegation: raw.delegation,
+            delegation_pinned: raw.delegation_pinned,
+            origin: raw.origin,
+            view_notice: raw.view_notice,
+            route: raw.route,
+        })
+    }
 }
 
 /// Everything that determines who receives the thread, which model answers and how it is billed.
@@ -134,10 +199,10 @@ pub enum Subagent {
 impl Subagent {
     /// The kind of subagent that these terms describe.
     pub fn of(terms: &Terms) -> Self {
-        match (terms.outside(), terms.writes.is_empty()) {
+        match (terms.outside(), terms.access.writes.is_empty()) {
             (true, _) => Self::Outside {
-                web: terms.web,
-                search: terms.search.is_some(),
+                web: terms.access.web,
+                search: terms.access.search.is_some(),
             },
             (_, true) => Self::Reads,
             (_, false) => Self::Changes,
@@ -350,17 +415,66 @@ impl Terms {
     /// Whether the thread can access the web or a search service, and therefore has no access to
     /// files.
     pub fn outside(&self) -> bool {
-        self.web || self.search.is_some()
+        self.access.web || self.access.search.is_some()
     }
 
     /// Whether the thread can continue after its directory was moved or deleted. This requires that
     /// it has no file access and that its role is not defined in that directory.
     fn is_independent_of_directory(&self) -> bool {
-        self.reads.is_empty()
+        self.access.reads.is_empty()
             && !self
                 .origin
                 .as_ref()
                 .is_some_and(|o| o.from == From::Project)
+    }
+
+    /// The access implied by a run configuration.
+    fn access_of(cfg: &RunConfig) -> Access {
+        let online = cfg.pages.is_some();
+        let view = cfg.view.as_ref().or(cfg.pages.as_ref());
+        let (reads, writes) = if online {
+            (Vec::new(), Vec::new())
+        } else {
+            cfg.view.as_ref().map_or((Vec::new(), Vec::new()), |v| {
+                (v.read.clone(), v.write.clone())
+            })
+        };
+        let lead = !cfg.subagent && !online;
+        Access {
+            reads,
+            writes,
+            web: online && cfg.web,
+            search: if online {
+                cfg.search.clone().map(Box::new)
+            } else {
+                None
+            },
+            subagent_web: lead && cfg.web,
+            subagent_search: if lead {
+                cfg.search.clone().map(Box::new)
+            } else {
+                None
+            },
+            mcp: if cfg.subagent || online {
+                Vec::new()
+            } else {
+                cfg.mcp.clone()
+            },
+            tools: if cfg.subagent || online {
+                Vec::new()
+            } else {
+                cfg.custom_tools.clone()
+            },
+            subagent_models: if lead {
+                cfg.subagents.iter().map(|o| o.route.clone()).collect()
+            } else {
+                Vec::new()
+            },
+            limits: cfg.limits.clone().unwrap_or_default(),
+            stop: cfg.stop.clone().unwrap_or_default(),
+            command_seconds: view.map_or(60, |v| v.timeout_seconds),
+            max_output_bytes: view.map_or(16_384, |v| v.max_output_bytes),
+        }
     }
 
     /// The terms of this configuration for this directory and route.
@@ -369,34 +483,11 @@ impl Terms {
             folder,
             system: cfg.system_prompt.clone(),
             tool_guidance: cfg.tool_guidance.clone(),
-            reads: cfg
-                .view
-                .as_ref()
-                .map(|v| v.read.clone())
-                .unwrap_or_default(),
-            writes: cfg
-                .view
-                .as_ref()
-                .map(|v| v.write.clone())
-                .unwrap_or_default(),
-            web: cfg.pages.is_some() && cfg.web,
-            search: cfg
-                .search
-                .clone()
-                .filter(|_| cfg.pages.is_some())
-                .map(Box::new),
+            access: Self::access_of(cfg),
+            prompts: None,
+            legacy: false,
             delegation: cfg.delegation,
             delegation_pinned: false,
-            mcp: if cfg.subagent || cfg.pages.is_some() {
-                Vec::new()
-            } else {
-                cfg.mcp.clone()
-            },
-            tools: if cfg.subagent || cfg.pages.is_some() {
-                Vec::new()
-            } else {
-                cfg.custom_tools.clone()
-            },
             origin: cfg.origin.clone(),
             view_notice: cfg.view_notice.clone(),
             route: Route::of(route, &cfg.route),
@@ -457,8 +548,7 @@ impl Terms {
     }
 
     /// Check that the directory and the route are unchanged, regardless of the thread's own role.
-    /// `like` is one of the user's roles that allows the route.
-    pub fn check_unchanged(&self, config: &Path, like: &str) -> Result<(), String> {
+    pub fn check_unchanged(&self, config: &Path, _like: &str) -> Result<(), String> {
         let folder = if self.is_independent_of_directory() {
             self.folder.clone()
         } else {
@@ -467,12 +557,12 @@ impl Terms {
         if folder != self.folder {
             return Err(format!("{} now resolves to {folder}", self.folder));
         }
-        let (cfg, name) = settings(config, like, Some(&self.route.name), Path::new(&folder))?;
-        let (effort, effort_pinned) = (self.route.effort.clone(), self.route.effort_pinned);
+        let file = crate::role::route_file(config, &self.route.name)
+            .ok_or_else(|| format!("route {:?} doesn't exist or can't be read", self.route.name))?;
         let now = Route {
-            effort,
-            effort_pinned,
-            ..Route::of(name, &cfg.route)
+            effort: self.route.effort.clone(),
+            effort_pinned: self.route.effort_pinned,
+            ..Route::of(self.route.name.clone(), &file)
         };
         match now.is(&self.route) {
             true => Ok(()),
@@ -520,17 +610,126 @@ impl Terms {
         stands: &Path,
         guidance_for: impl Fn(bool) -> String,
     ) -> Result<RunSettings, String> {
-        // A pinned effort persists until the user changes it, regardless of the settings.
-        let effort = requested.effort.or(old.and_then(Self::pinned));
-        let carried_delegation = match requested.delegation {
-            Some(delegation) => Some(delegation),
-            None => old
-                .filter(|terms| terms.delegation_pinned)
-                .and_then(|terms| terms.delegation)
-                .map(|style| style.as_str()),
+        let Some(old) = old else {
+            return Err(
+                "this thread predates recorded directories; specify its directory with -C"
+                    .to_string(),
+            );
         };
-        // Choosing another directory does not imply consent to a changed route.
-        let same = |new: &Route, old: &Route| {
+        let role_file = crate::role::open(config, role, Path::new(&old.folder)).ok();
+        let new_folder = if requested.here {
+            let folder = resolved(stands)?;
+            let probe = if old.is_independent_of_directory() {
+                old.folder.clone()
+            } else {
+                resolved(Path::new(&old.folder)).unwrap_or_else(|_| old.folder.clone())
+            };
+            if !old.is_independent_of_directory() {
+                let _ = probe;
+            }
+            folder
+        } else {
+            let now = if old.is_independent_of_directory() {
+                Ok(old.folder.clone())
+            } else {
+                resolved(Path::new(&old.folder))
+            };
+            let now = now.map_err(|e| {
+                format!(
+                    "the directory of this thread is not available: {e}; specify another one with -C"
+                )
+            })?;
+            if now != old.folder {
+                return Err(format!(
+                    "the directory of this thread, {}, now resolves to {now}; specify the directory to continue in with -C",
+                    old.folder
+                ));
+            }
+            now
+        };
+        let mut access = old.access.clone();
+        if requested.here && new_folder != old.folder {
+            let move_own = |list: &mut Vec<String>| {
+                for path in list.iter_mut() {
+                    if *path == old.folder {
+                        *path = new_folder.clone();
+                    }
+                }
+            };
+            move_own(&mut access.reads);
+            move_own(&mut access.writes);
+            for path in access.reads.iter().chain(&access.writes) {
+                if let Some(why) = crate::sandbox::exclusion_reason_for(Path::new(path)) {
+                    return Err(format!("view directory {path:?} {why}"));
+                }
+            }
+        }
+        if old.legacy {
+            if let Some(role_cfg) = &role_file {
+                let (_, role_limits, role_stop, _) = role_cfg.parts();
+                access.limits.max_requests =
+                    access.limits.max_requests.min(role_limits.max_requests);
+                access.limits.max_tool_calls =
+                    access.limits.max_tool_calls.min(role_limits.max_tool_calls);
+                access.limits.max_wall_seconds = access
+                    .limits
+                    .max_wall_seconds
+                    .min(role_limits.max_wall_seconds);
+                access.limits.max_subagent_requests = access
+                    .limits
+                    .max_subagent_requests
+                    .min(role_limits.max_subagent_requests);
+                access.limits.max_searches =
+                    access.limits.max_searches.min(role_limits.max_searches);
+                access.limits.max_subagent_concurrency = access
+                    .limits
+                    .max_subagent_concurrency
+                    .min(role_limits.max_subagent_concurrency);
+                let picos = |s: &str| {
+                    crate::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default()
+                };
+                if picos(&role_stop.warn_usd) < picos(&access.stop.warn_usd) {
+                    access.stop.warn_usd = role_stop.warn_usd.clone();
+                }
+                if picos(&role_stop.stop_usd) < picos(&access.stop.stop_usd) {
+                    access.stop.stop_usd = role_stop.stop_usd.clone();
+                }
+            }
+        }
+        // The route is the recorded one unless the user names another. Its file must still match
+        // the recorded configuration unless the user explicitly accepts the change with -m.
+        let route_name = requested.route.unwrap_or(&old.route.name);
+        let mut route_cfg = crate::role::route_file(config, route_name)
+            .ok_or_else(|| format!("route {route_name:?} doesn't exist or can't be read"))?;
+        let effort = requested.effort.or(old.pinned()).filter(|e| *e != UNPINNED);
+        if let Some(effort) = effort {
+            let levels = route_cfg.levels();
+            if !levels.iter().any(|l| l == effort) {
+                let error = match levels.as_slice() {
+                    [] => format!(
+                        "route {route_name:?} doesn't list the efforts its model supports, so {effort:?} can't be pinned"
+                    ),
+                    some => format!(
+                        "route {route_name:?} supports effort {}, not {effort:?}",
+                        some.join(", ")
+                    ),
+                };
+                return Err(match requested.effort {
+                    None => format!(
+                        "{error}, to which this thread is pinned; choose another effort, or {UNPINNED}, with -e"
+                    ),
+                    Some(_) => error,
+                });
+            }
+            route_cfg.reasoning_effort = Some(effort.to_string());
+        }
+        let mut route = Route::of(route_name.to_string(), &route_cfg);
+        route.effort_pinned = effort.is_some();
+        if requested.route.is_none() && requested.effort.is_none() {
+            route.effort = old.route.effort.clone();
+            route.effort_pinned = old.route.effort_pinned;
+        }
+        let same_route = |new: &Route, old: &Route| {
             let asked = requested.effort.is_some();
             let effort = if asked {
                 new.effort.clone()
@@ -548,78 +747,127 @@ impl Terms {
                 ..old.clone()
             })
         };
-        let same_route = |new: &Self| {
-            match old {
-            Some(old) if requested.route.is_none() && !same(&new.route, &old.route) => Err(format!(
+        if requested.route.is_none() && !same_route(&route, &old.route) {
+            return Err(format!(
                 "route {:?} has changed since this thread last used it: {}; to accept this, use -m {}",
                 old.route.name,
-                new.route.changes(&old.route),
+                route.changes(&old.route),
                 old.route.name
-            )),
-            _ => Ok(()),
+            ));
         }
+        // Delegation is behavior, not authority.
+        let requested_style = match requested.delegation {
+            Some(UNPINNED) => None,
+            Some(raw) => Some(DelegationStyle::parse(raw)?),
+            None => None,
         };
-        if requested.here {
-            let route = requested.route.or(old.map(|t| t.route.name.as_str()));
-            let settled = Self::first_with_guidance(
-                config,
-                role,
-                TermChanges {
-                    route,
-                    effort,
-                    delegation: carried_delegation,
-                    ..requested
-                },
-                stands,
-                guidance_for,
-            )?;
-            same_route(&settled.terms)?;
-            return Ok(settled);
-        }
-        let Some(old) = old else {
-            return Err(
-                "this thread predates recorded directories; specify its directory with -C"
-                    .to_string(),
-            );
-        };
-        let now = if old.is_independent_of_directory() {
-            Ok(old.folder.clone())
-        } else {
-            resolved(Path::new(&old.folder))
-        };
-        let now = now.map_err(|e| {
-            format!(
-                "the directory of this thread is not available: {e}; specify another one with -C"
+        let (delegation, delegation_pinned) = if requested.subagent.is_some() {
+            (None, false)
+        } else if let Some(style) = requested_style {
+            (Some(style), true)
+        } else if requested.delegation == Some(UNPINNED) {
+            (
+                role_file.as_ref().map(|r| r.effective_delegation(role)),
+                false,
             )
-        })?;
-        if now != old.folder {
-            return Err(format!(
-                "the directory of this thread, {}, now resolves to {now}; specify the directory to continue in with -C",
-                old.folder
-            ));
+        } else if old.delegation_pinned {
+            (old.delegation, true)
+        } else {
+            (
+                old.delegation
+                    .or_else(|| role_file.as_ref().map(|r| r.effective_delegation(role))),
+                false,
+            )
+        };
+        if let Some((lead_reads, lead_writes)) = requested.lead_bounds {
+            if !access.reads.is_empty() {
+                let reads = crate::role::intersect_canonical_paths(lead_reads, &access.reads);
+                if reads.is_empty() {
+                    return Err(
+                        "specialist role shares no readable directories with the lead".into(),
+                    );
+                }
+                access.reads = reads;
+            }
+            if !access.writes.is_empty() {
+                let writes = crate::role::intersect_canonical_paths(lead_writes, &access.writes);
+                if writes.is_empty() {
+                    return Err(
+                        "specialist role shares no writable directories with the lead".into(),
+                    );
+                }
+                access.writes = writes;
+            }
         }
-        let route = requested.route.unwrap_or(&old.route.name);
+        let guidance =
+            if !access.reads.is_empty() && role_file.as_ref().is_some_and(|r| r.tool_guidance) {
+                Some(guidance_for(!access.writes.is_empty()))
+            } else {
+                None
+            };
+        let tool_guidance_changed = old.tool_guidance.is_some() && guidance != old.tool_guidance;
+        let tool_guidance = if requested.here {
+            guidance
+        } else {
+            old.tool_guidance.clone()
+        };
+        let terms = Terms {
+            folder: new_folder,
+            system: old.system.clone(),
+            tool_guidance,
+            access,
+            prompts: old.prompts.clone(),
+            legacy: false,
+            delegation,
+            delegation_pinned,
+            origin: old.origin.clone(),
+            view_notice: old.view_notice.clone(),
+            route,
+        };
+        let cfg = cfg_from_terms(config, &terms, role_file.as_ref(), role, &requested)?;
+        let prompt_changed = role_file
+            .as_ref()
+            .is_some_and(|r| r.system_prompt != old.system);
+        Ok(RunSettings {
+            cfg,
+            terms,
+            prompt_changed,
+            tool_guidance_changed,
+        })
+    }
+}
+
+impl Terms {
+    /// Continue a thread in another role's settings. Used only by `fork -r` until it is removed;
+    /// recorded access otherwise takes precedence over the role.
+    pub fn next_as_role(
+        old: &Self,
+        config: &Path,
+        role: &str,
+        requested: TermChanges,
+        stands: &Path,
+    ) -> Result<RunSettings, String> {
+        let folder = if requested.here {
+            resolved(stands)?
+        } else {
+            let now = if old.is_independent_of_directory() {
+                old.folder.clone()
+            } else {
+                resolved(Path::new(&old.folder))?
+            };
+            if now != old.folder {
+                return Err(format!(
+                    "the directory of this thread, {}, now resolves to {now}; specify the directory to continue in with -C",
+                    old.folder
+                ));
+            }
+            now
+        };
         let (mut cfg, route) =
-            resolve_settings(config, role, Some(route), &old.folder, requested.subagent)?;
+            resolve_settings(config, role, requested.route, &folder, requested.subagent)?;
         clamp_subagent_view(&mut cfg, requested)?;
-        // Customizing a built-in role creates a role of the user's own with the same name. That
-        // is not a different role, so the thread can continue. Changes to its permissions are still
-        // checked below.
-        let customized =
-            cfg.origin.is_none() && old.origin.as_ref().is_some_and(|o| o.from == From::Skein);
-        if cfg.origin != old.origin && !customized {
-            return Err(format!(
-                "role {role:?} is now a different role ({}; previously: {}); to accept this, use -C {}",
-                Origin::words(cfg.origin.as_ref()),
-                Origin::words(old.origin.as_ref()).replace("your own", "one of yours"),
-                old.folder
-            ));
-        }
-        let effort = effort.filter(|e| *e != UNPINNED);
-        pin(&mut cfg, &route, effort).map_err(|e| match requested.effort {
-            None => format!("{e}, to which this thread is pinned; choose another effort, or {UNPINNED}, with -e"),
-            Some(_) => e,
-        })?;
+        let effort = requested.effort.or(old.pinned()).filter(|e| *e != UNPINNED);
+        pin(&mut cfg, &route, effort)?;
         let pinned_from_old = if old.delegation_pinned {
             old.delegation
         } else {
@@ -628,71 +876,156 @@ impl Terms {
         let delegation_pinned = apply_delegation(&mut cfg, requested.delegation, pinned_from_old)?;
         if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
             let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
-            cfg.tool_guidance = Some(guidance_for(writable));
+            cfg.tool_guidance = Some(crate::tools::live_tool_guidance(writable));
         }
-        let mut new = Self::of(&cfg, now, route);
-        new.route.effort_pinned = effort.is_some();
-        new.delegation_pinned = delegation_pinned;
-        same_route(&new)?;
-        if new.reads != old.reads {
-            return Err(format!(
-                "role {role:?} now allows commands to read {}, but this thread started with {}; to accept this, use -C {}",
-                list(&new.reads),
-                list(&old.reads),
-                old.folder
-            ));
-        }
-        if new.writes != old.writes {
-            return Err(format!(
-                "role {role:?} now allows commands to change {}, but this thread started with {}; to accept this, use -C {}",
-                list(&new.writes),
-                list(&old.writes),
-                old.folder
-            ));
-        }
-        if new.mcp != old.mcp {
-            return Err(format!(
-                "role {role:?} now authorizes MCP servers {}, but this thread started with {}; to accept this, use -C {}",
-                list(&new.mcp),
-                list(&old.mcp),
-                old.folder
-            ));
-        }
-        if new.tools != old.tools {
-            return Err(format!(
-                "role {role:?} now authorizes custom tools {}, but this thread started with {}; to accept this, use -C {}",
-                list(&new.tools),
-                list(&old.tools),
-                old.folder
-            ));
-        }
-        if let (Some(now), Some(was)) = (&new.search, &old.search) {
-            if !now.is(was) {
-                return Err(format!(
-                    "role {role:?} now searches with {}, but this thread started with {}; to accept this, use -C {}",
-                    now.recipient(),
-                    was.recipient(),
-                    old.folder
-                ));
-            }
-        }
-        let prompt_changed = new.system != old.system;
-        // Keep the thread's original persisted tool guidance (including `None` for pre-guidance
-        // threads) so host inventory changes never mutate existing prompts, replay hashes, or
-        // provider reasoning continuity.
-        let tool_guidance_changed =
-            old.tool_guidance.is_some() && new.tool_guidance != old.tool_guidance;
+        let mut terms = Self::of(&cfg, folder, route);
+        terms.route.effort_pinned = effort.is_some();
+        terms.delegation_pinned = delegation_pinned;
+        terms.system.clone_from(&old.system);
+        terms.tool_guidance.clone_from(&old.tool_guidance);
+        terms.prompts.clone_from(&old.prompts);
         cfg.system_prompt.clone_from(&old.system);
-        new.system.clone_from(&old.system);
         cfg.tool_guidance.clone_from(&old.tool_guidance);
-        new.tool_guidance.clone_from(&old.tool_guidance);
         Ok(RunSettings {
             cfg,
-            terms: new,
-            prompt_changed,
-            tool_guidance_changed,
+            terms,
+            prompt_changed: false,
+            tool_guidance_changed: false,
         })
     }
+}
+
+/// Build a run configuration from recorded terms, without re-reading authority from the role.
+fn cfg_from_terms(
+    config: &Path,
+    terms: &Terms,
+    role_file: Option<&crate::role::Role>,
+    role: &str,
+    requested: &TermChanges<'_>,
+) -> Result<RunConfig, String> {
+    let mut route = crate::role::route_file(config, &terms.route.name).ok_or_else(|| {
+        format!(
+            "route {:?} doesn't exist or can't be read",
+            terms.route.name
+        )
+    })?;
+    route.reasoning_effort = terms.route.effort.clone();
+    let access = &terms.access;
+    let online = access.web || access.search.is_some();
+    let is_subagent = requested.subagent.is_some();
+    let view = if access.reads.is_empty() && access.writes.is_empty() {
+        None
+    } else {
+        Some(ViewSettings {
+            read: access.reads.clone(),
+            write: access.writes.clone(),
+            timeout_seconds: access.command_seconds,
+            max_output_bytes: access.max_output_bytes,
+            resolved: true,
+            keys: keys(config)?,
+            held: false,
+            pages: false,
+        })
+    };
+    let pages = if online {
+        Some(ViewSettings {
+            read: Vec::new(),
+            write: Vec::new(),
+            timeout_seconds: access.command_seconds,
+            max_output_bytes: access.max_output_bytes,
+            resolved: false,
+            keys: keys(config)?,
+            held: false,
+            pages: false,
+        })
+    } else {
+        None
+    };
+    let search = if online {
+        access.search.clone().map(|s| *s)
+    } else {
+        access.subagent_search.clone().map(|s| *s)
+    };
+    // A changed search service endpoint, account or mode requires explicit consent (PERM-08).
+    for recorded in [access.search.as_deref(), access.subagent_search.as_deref()]
+        .into_iter()
+        .flatten()
+    {
+        let current = crate::role::search_file(config, &recorded.name)
+            .map_err(|e| format!("search service {:?}: {e}", recorded.name))?;
+        if !current.is(recorded) {
+            return Err(format!(
+                "search service {:?} has changed: it previously searched with {}, not {}; to accept this, use skein set {} search={}",
+                recorded.name,
+                recorded.recipient(),
+                current.recipient(),
+                role,
+                recorded.name
+            ));
+        }
+    }
+    if !is_subagent {
+        if let Some(service) = &search {
+            crate::search::check_credential_file(service)?;
+        }
+    }
+    let (subagents, excluded_subagent_routes) =
+        if !is_subagent && !online && !access.subagent_models.is_empty() {
+            crate::role::offers_for(config, &access.subagent_models, &terms.route.name)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+    let specialists = role_file
+        .filter(|_| !is_subagent && !online)
+        .map(|r| crate::role::specialist_offers(config, r, &subagents, Path::new(&terms.folder)))
+        .unwrap_or_default();
+    let stop = if route.spends_money() || search.is_some() {
+        Some(access.stop.clone())
+    } else {
+        None
+    };
+    let mut cfg = RunConfig {
+        route,
+        system_prompt: terms.system.clone(),
+        authority: Default::default(),
+        view,
+        limits: Some(access.limits.clone()),
+        stop,
+        subagents,
+        specialists,
+        delegate_roles: role_file.map_or(Vec::new(), |r| r.delegate_roles.clone()),
+        auto_delegate: role_file.is_some_and(|r| r.auto_delegate),
+        delegation: terms.delegation,
+        allow_project_roles: role_file.map_or(Vec::new(), |r| r.allow_project_roles.clone()),
+        subagent: is_subagent,
+        web: access.subagent_web || access.web,
+        search,
+        pages,
+        clarify: role_file.is_some_and(|r| r.clarify),
+        mcp: if is_subagent || online {
+            Vec::new()
+        } else {
+            access.mcp.clone()
+        },
+        custom_tools: if is_subagent || online {
+            Vec::new()
+        } else {
+            access.tools.clone()
+        },
+        tool_guidance_enabled: role_file.is_some_and(|r| r.tool_guidance),
+        tool_guidance: terms.tool_guidance.clone(),
+        config_dir: Some(config.to_path_buf()),
+        origin: terms.origin.clone(),
+        view_notice: terms.view_notice.clone(),
+        excluded_subagent_routes,
+    };
+    if is_subagent {
+        cfg.delegation = None;
+    }
+    let _ = role;
+    cfg.validate()
+        .map_err(|e| format!("route {:?}: {e}", terms.route.name))?;
+    Ok(cfg)
 }
 
 /// Restrict a specialist's view to the directories that its lead can also reach.
@@ -719,15 +1052,6 @@ fn clamp_subagent_view(cfg: &mut RunConfig, requested: TermChanges<'_>) -> Resul
     view.read = reads;
     view.write = writes;
     Ok(())
-}
-
-/// The directories as words, or `nothing`.
-fn list(folders: &[String]) -> String {
-    if folders.is_empty() {
-        "nothing".to_string()
-    } else {
-        folders.join(", ")
-    }
 }
 
 /// Settings of a route that affect requests but have no field of their own in `Route`.

@@ -299,7 +299,7 @@ pub(crate) fn new_user_addresses(
     text: &str,
     of_lead: &[String],
 ) -> Vec<String> {
-    if !thread.terms().is_some_and(|terms| terms.web) {
+    if !thread.terms().is_some_and(|terms| terms.access.web) {
         return Vec::new();
     }
     let own = by.is_none_or(|b| b == Speaker::Owner);

@@ -406,6 +406,12 @@ pub enum Event<'a> {
         /// Why commands have no local file access although the role names a view.
         #[serde(skip_serializing_if = "Option::is_none")]
         view_notice: Option<&'a str>,
+        /// The complete typed access, including subagent permissions and limits.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        access: Option<&'a crate::access::Access>,
+        /// Prompts a lead may choose for subagents, when recorded.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prompts: Option<&'a [String]>,
     },
     /// A different model is used from this point on.
     Model {
@@ -577,6 +583,9 @@ pub enum Event<'a> {
         text: &'a str,
         #[serde(skip_serializing_if = "Option::is_none")]
         granted: Option<&'a str>,
+        /// Typed permission decision, when recorded by this version.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        decision: Option<&'a str>,
     },
     /// An open question was withdrawn.
     Withdrawn {
@@ -1031,10 +1040,10 @@ impl EventBuilder {
                 self.terms_payer = Some(route_payer);
                 out.push(Event::Terms {
                     folder: &t.folder,
-                    reads: &t.reads,
-                    writes: &t.writes,
-                    web: t.web,
-                    search: t.search.as_ref().map(|s| s.recipient()),
+                    reads: &t.access.reads,
+                    writes: &t.access.writes,
+                    web: t.access.web,
+                    search: t.access.search.as_ref().map(|s| s.recipient()),
                     delegation: t.delegation,
                     route: &t.route.name,
                     model: &t.route.model,
@@ -1046,6 +1055,8 @@ impl EventBuilder {
                     payer: route_payer,
                     brief: t.route.brief(),
                     view_notice: t.view_notice.as_deref(),
+                    access: Some(&t.access),
+                    prompts: t.prompts.as_deref(),
                 })
             }
             Record::Say {
@@ -1244,15 +1255,21 @@ impl EventBuilder {
                 choice,
                 text,
                 granted,
+                decision,
             } => {
                 self.open_ask = None;
+                let shown_grant = granted.as_deref().or_else(|| {
+                    matches!(decision, Some(crate::journal::PermissionDecision::Allow))
+                        .then_some(text.as_str())
+                });
                 out.push(Event::Answered {
                     id,
                     // Expose 1-based option number to match CLI `--choice` and model-facing
                     // `choice_number`.
                     choice: choice.map(|index| index + 1),
                     text,
-                    granted: granted.as_deref(),
+                    granted: shown_grant,
+                    decision: decision.as_ref().map(|d| d.as_str()),
                 });
             }
             Record::Withdraw { id, why } => {

@@ -1274,9 +1274,18 @@ fn invalid_user_named_subagents_prevent_the_request() {
         "{o:?}"
     );
     assert!(seen.lock().unwrap().is_empty());
-    // A retry repeats all of it, and once it is complete, it is not repeated.
+    // The thread keeps its recorded subagent request limit even after the role changes.
     home.role("look", json!({}));
-    assert!(home.skein(&["retry", "t"]).status.success());
+    let o = home.skein(&["retry", "t"]);
+    assert!(
+        !o.status.success() && text(&o.stderr).contains("max_subagent_requests"),
+        "{o:?}"
+    );
+    // A new thread uses the current role and repeats all of it once.
+    assert!(home
+        .skein(&["ask", "-n", "t2", "-w", "small", "x"])
+        .status
+        .success());
     let all = seen.lock().unwrap().clone();
     assert!(
         all.len() == 2 && all[1]["messages"].to_string().contains("Got x"),
@@ -1821,15 +1830,12 @@ fn subagent_continues_only_on_an_allowed_route_at_a_known_price() {
         json!({"routes": ["small", "paid"], "subagents": ["small"]}),
     );
     assert!(home.skein(&["reply", "t", &again]).status.success());
-    assert!(
-        why(&home).contains("uses route paid, which is no longer allowed for subagents"),
-        "{}",
-        home.back()
-    );
+    // The existing thread keeps its recorded subagent models when the role changes.
+    assert_eq!(why(&home), "", "{}", home.back());
     assert_eq!(
         of_subagent(&seen, "first").len(),
-        1,
-        "the subagent must send one request"
+        2,
+        "the subagent keeps its recorded model and sends the follow-up"
     );
 }
 
@@ -2799,10 +2805,10 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         .join(".local/state/skein/threads/narrow-lead/clamped/helpers/b");
     let sub_terms_1 = journal::read(&sub_dir).unwrap().0.terms().unwrap().clone();
     assert_eq!(
-        sub_terms_1.reads.len(),
+        sub_terms_1.access.reads.len(),
         1,
         "must be clamped to lead view: {:?}",
-        sub_terms_1.reads
+        sub_terms_1.access.reads
     );
 
     let cont = home.skein(&["reply", "clamped/b", "Follow up"]);
@@ -2823,7 +2829,7 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
     );
     let sub_terms_2 = journal::read(&sub_dir).unwrap().0.terms().unwrap().clone();
     assert_eq!(
-        sub_terms_2.reads, sub_terms_1.reads,
+        sub_terms_2.access.reads, sub_terms_1.access.reads,
         "reply -C on specialist subagent must remain clamped to lead's view"
     );
 }

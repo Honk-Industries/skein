@@ -872,7 +872,7 @@ pub fn execute(
     match action {
         RunAction::Say(text) => {
             if let Some(t) = new_terms {
-                journal.append(Record::Terms(t))?;
+                journal.append(Record::Terms(Box::new(t)))?;
             }
             // Record earlier unread messages first, in their original order.
             while record_next_message(&mut journal, beside, false)? {}
@@ -903,7 +903,7 @@ pub fn execute(
                 return Err(NOTHING.to_string());
             }
             if let Some(t) = new_terms {
-                journal.append(Record::Terms(t))?;
+                journal.append(Record::Terms(Box::new(t)))?;
             }
             // The turn is done. A message that arrived in the meantime starts the next one.
             if done && !record_next_message(&mut journal, beside, true)? {

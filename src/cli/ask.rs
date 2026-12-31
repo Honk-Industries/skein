@@ -151,7 +151,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         subagent,
         lead_bounds: job_lead_terms
             .as_ref()
-            .map(|lt| (lt.reads.as_slice(), lt.writes.as_slice())),
+            .map(|lt| (lt.access.reads.as_slice(), lt.access.writes.as_slice())),
     };
     let config = home()?.join(".config/skein");
     let say = order
@@ -197,7 +197,10 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             .has_taken(0, say)
             .map_err(|_| taken_name(&location.name))?;
         let mut context = Context::default();
-        skein::context_usage::take(&mut context, &Record::Terms(settled.terms.clone()));
+        skein::context_usage::take(
+            &mut context,
+            &Record::Terms(Box::new(settled.terms.clone())),
+        );
         return Ok(Plan {
             location,
             settled,
@@ -267,7 +270,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         subagent,
         lead_bounds: lead_terms
             .as_ref()
-            .map(|lt| (lt.reads.as_slice(), lt.writes.as_slice())),
+            .map(|lt| (lt.access.reads.as_slice(), lt.access.writes.as_slice())),
         ..requested
     };
     let mut settled = Terms::next(t.terms(), &config, &location.role, requested, &order.folder)
@@ -1696,29 +1699,33 @@ pub fn run_subagent() -> Result<i32, Fail> {
         .into());
     }
     if !job.route_explicit {
-        let lead_allowed_subagent = match lead_role_cfg.parts().3 {
-            Some(explicit) => explicit.contains(&turn_plan.settled.terms.route.name),
-            None => {
-                turn_plan.settled.terms.route.name == sender.route.name
-                    || !turn_plan.settled.cfg.spends_money()
-            }
-        };
+        let route_name = &turn_plan.settled.terms.route.name;
+        let recorded_allows = sender
+            .access
+            .subagent_models
+            .iter()
+            .any(|m| m == route_name);
+        let lead_allowed_subagent = recorded_allows
+            || match lead_role_cfg.parts().3 {
+                Some(explicit) => explicit.contains(route_name),
+                None => route_name == &sender.route.name || !turn_plan.settled.cfg.spends_money(),
+            };
         if !lead_allowed_subagent {
             return Err(format!(
-                "route {:?} is not authorized for subagents by lead role {:?}",
-                turn_plan.settled.terms.route.name, lead_role
+                "route {route_name:?} is not authorized for subagents by lead role {lead_role:?}"
             )
             .into());
         }
     }
     if let Some(view) = &mut turn_plan.settled.cfg.view {
         if job.role != lead_role {
-            let intersected_reads = role::intersect_canonical_paths(&sender.reads, &view.read);
+            let intersected_reads =
+                role::intersect_canonical_paths(&sender.access.reads, &view.read);
             if intersected_reads.is_empty() {
                 return Err("specialist role shares no readable directories with the lead".into());
             }
             let intersected_writes = if job.changes {
-                let w = role::intersect_canonical_paths(&sender.writes, &view.write);
+                let w = role::intersect_canonical_paths(&sender.access.writes, &view.write);
                 if w.is_empty() {
                     return Err(
                         "specialist role shares no writable directories with the lead".into(),
@@ -1730,8 +1737,8 @@ pub fn run_subagent() -> Result<i32, Fail> {
             };
             view.read = intersected_reads.clone();
             view.write = intersected_writes.clone();
-            turn_plan.settled.terms.reads = intersected_reads;
-            turn_plan.settled.terms.writes = intersected_writes;
+            turn_plan.settled.terms.access.reads = intersected_reads;
+            turn_plan.settled.terms.access.writes = intersected_writes;
         }
         if let Some(lv) = lead_view {
             view.timeout_seconds = view.timeout_seconds.min(lv.timeout_seconds);
@@ -1775,8 +1782,16 @@ pub fn run_subagent() -> Result<i32, Fail> {
             .iter()
             .any(|dir| Path::new(path).starts_with(Path::new(dir)))
     };
-    if own.reads.iter().any(|r| !covered(&sender.reads, r))
-        || own.writes.iter().any(|w| !covered(&sender.writes, w))
+    if own
+        .access
+        .reads
+        .iter()
+        .any(|r| !covered(&sender.access.reads, r))
+        || own
+            .access
+            .writes
+            .iter()
+            .any(|w| !covered(&sender.access.writes, w))
     {
         return Err("the role now allows more access than the lead has".into());
     }
@@ -1881,26 +1896,21 @@ pub fn answer_question(g: &Arguments) -> Result<i32, Fail> {
             String::new()
         };
 
-        // Never label a denying or cancelling choice as a granted permission.
-        let granted = if open.kind == skein::journal::AskKind::Permission {
+        // Permission answers are typed; free text cannot reach this branch.
+        let decision = (open.kind == skein::journal::AskKind::Permission).then(|| {
             choice
-                .and_then(|index| open.choices.get(index).map(|(label, _)| label.clone()))
-                .filter(|label| {
-                    let lower = label.to_ascii_lowercase();
-                    !lower.starts_with("deny")
-                        && !lower.starts_with("refuse")
-                        && !lower.starts_with("cancel")
-                        && !lower.starts_with("no")
+                .and_then(|index| open.choices.get(index))
+                .map_or(skein::journal::PermissionDecision::Deny, |(label, _)| {
+                    skein::journal::PermissionDecision::from_label(label)
                 })
-        } else {
-            None
-        };
+        });
 
         journal.append(Record::Answer {
             id: open.id.clone(),
             choice,
             text: answer_text.clone(),
-            granted,
+            granted: None,
+            decision,
         })?;
         if let Some(tool_id) = &open.tool_intent_id {
             let content = skein::clarify::format_answer_for_model(&open, choice, &answer_text);
@@ -2140,19 +2150,25 @@ fn subagent_terms(
         subagent: Some(Subagent::of(old)),
         ..TermChanges::default()
     };
-    let mut settled = Terms::next(Some(old), &config, target_role, requested, folder)?.terms;
+    let mut settled = Terms::next_as_role(old, &config, target_role, requested, folder)?.terms;
     // Intersect specialist view with the new lead role's view so forking never widens file access.
     if is_specialist && !settled.outside() {
         let lead_settled = Terms::first(&config, new_lead_role, TermChanges::default(), folder)?;
-        let reads = role::intersect_canonical_paths(&lead_settled.terms.reads, &settled.reads);
-        if reads.is_empty() && !settled.reads.is_empty() {
+        let reads = role::intersect_canonical_paths(
+            &lead_settled.terms.access.reads,
+            &settled.access.reads,
+        );
+        if reads.is_empty() && !settled.access.reads.is_empty() {
             return Err(format!(
                 "specialist role {sub_role:?} shares no readable directories with role {new_lead_role:?}"
             ));
         }
-        let writes = role::intersect_canonical_paths(&lead_settled.terms.writes, &settled.writes);
-        settled.reads = reads;
-        settled.writes = writes;
+        let writes = role::intersect_canonical_paths(
+            &lead_settled.terms.access.writes,
+            &settled.access.writes,
+        );
+        settled.access.reads = reads;
+        settled.access.writes = writes;
     }
     Ok((target_role.to_string(), settled))
 }
@@ -2365,7 +2381,7 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
             can_continue.map_err(|e| format!("{} can't continue at the moment: {e}", from.name))?;
             // A thread without file access is not tied to a directory, so the copy uses the current
             // one.
-            let blind = old.reads.is_empty() && !old.outside();
+            let blind = old.access.reads.is_empty() && !old.outside();
             if blind {
                 moved =
                     Some(std::env::current_dir().map_err(|e| format!("current directory: {e}"))?);
@@ -2395,7 +2411,7 @@ pub fn fork(g: &Arguments) -> Result<i32, Fail> {
                 subagent,
                 ..TermChanges::default()
             };
-            let new = Terms::next(Some(old), &config, other, requested, folder)?;
+            let new = Terms::next_as_role(old, &config, other, requested, folder)?;
             if let Some(view) = &new.cfg.view {
                 View::open(view, new.cfg.route.credential_file.as_deref()).map_err(
                     |e| match blind {
@@ -2854,7 +2870,7 @@ fn record_terms(
         return Err("the thread was changed by another process; try again".into());
     }
     journal
-        .append(Record::Terms(turn_plan.settled.terms))
+        .append(Record::Terms(Box::new(turn_plan.settled.terms)))
         .map_err(Fail::failed)?;
     Ok(0)
 }

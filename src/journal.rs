@@ -65,7 +65,7 @@ pub enum Record {
         forked_from: Option<Origin>,
     },
     /// The terms of the thread from this record on.
-    Terms(Terms),
+    Terms(Box<Terms>),
     /// A message in the conversation.
     Say {
         text: String,
@@ -215,9 +215,13 @@ pub enum Record {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         choice: Option<usize>,
         text: String,
-        /// The label of the permission that the user granted, if the answer granted one.
+        /// The label of the permission that the user granted in an older record. New records use
+        /// `decision` instead; the field stays readable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         granted: Option<String>,
+        /// The typed answer to a permission request. New records write this field.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        decision: Option<PermissionDecision>,
     },
     /// The open `Ask` record was withdrawn (for example when the user stopped the thread).
     Withdraw {
@@ -235,6 +239,40 @@ pub enum AskKind {
     Choice,
     /// Permission request: requires an explicit numbered choice and never accepts free text.
     Permission,
+}
+
+/// A typed answer to a permission request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionDecision {
+    Allow,
+    Deny,
+    Cancel,
+}
+
+impl PermissionDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Allow => "allow",
+            Self::Deny => "deny",
+            Self::Cancel => "cancel",
+        }
+    }
+
+    /// Classify a choice label for a permission request without relying on free text.
+    pub fn from_label(label: &str) -> Self {
+        let lower = label.to_ascii_lowercase();
+        if lower.starts_with("cancel") {
+            Self::Cancel
+        } else if lower.starts_with("deny")
+            || lower.starts_with("refuse")
+            || lower.starts_with("no")
+        {
+            Self::Deny
+        } else {
+            Self::Allow
+        }
+    }
 }
 
 /// Snapshot of the currently unanswered `Record::Ask` in a thread.
@@ -531,6 +569,12 @@ pub struct Thread {
     seen_asks: HashSet<String>,
     /// The currently unanswered question, if any.
     active_ask: Option<OpenAsk>,
+    /// The current terms, derived once during replay.
+    current_terms: Option<Terms>,
+    /// The terms in force after each record, as an index into `terms_list` (0 = none yet).
+    terms_at: Vec<usize>,
+    /// Every recorded terms value in order.
+    terms_list: Vec<Terms>,
 }
 
 impl Thread {
@@ -589,7 +633,11 @@ impl Thread {
                 }
             }
             Record::Answer {
-                id, choice, text, ..
+                id,
+                choice,
+                text,
+                decision,
+                ..
             } => {
                 let Some(open) = &self.active_ask else {
                     return Err(format!("stale_question: question {id:?} is not open"));
@@ -615,6 +663,12 @@ impl Thread {
                     );
                 } else if text.trim().is_empty() {
                     return Err("empty_answer: provide a numbered choice or non-empty text".into());
+                }
+                if decision.is_some() && open.kind != AskKind::Permission {
+                    return Err(
+                        "permission_decision: only permission requests have a typed decision"
+                            .into(),
+                    );
                 }
             }
             Record::Withdraw { id, .. } => {
@@ -667,8 +721,14 @@ impl Thread {
             Record::Answer { .. } | Record::Withdraw { .. } => {
                 self.active_ask = None;
             }
+            Record::Terms(t) => {
+                let value = (**t).clone();
+                self.terms_list.push(value.clone());
+                self.current_terms = Some(value);
+            }
             _ => {}
         }
+        self.terms_at.push(self.terms_list.len());
         self.records.push(r);
     }
 
@@ -707,10 +767,19 @@ impl Thread {
 
     /// The current terms. `None` for threads that predate recorded terms.
     pub fn terms(&self) -> Option<&Terms> {
-        self.records.iter().rev().find_map(|r| match r {
-            Record::Terms(t) => Some(t),
-            _ => None,
-        })
+        self.current_terms.as_ref()
+    }
+
+    /// The terms in force immediately before record `index`.
+    pub fn terms_before(&self, index: usize) -> Option<&Terms> {
+        let count = if index == 0 {
+            0
+        } else {
+            self.terms_at.get(index - 1).copied().unwrap_or(0)
+        };
+        count
+            .checked_sub(1)
+            .and_then(|last| self.terms_list.get(last))
     }
 
     /// Whether images are still included in requests.
@@ -974,8 +1043,6 @@ impl Thread {
         if self.active_ask.is_some() {
             return Next::WaitAnswer;
         }
-        let reach =
-            |t: Option<&Terms>| t.map(|t| (t.folder.clone(), t.reads.clone(), t.writes.clone()));
         for (i, r) in self.records.iter().enumerate().rev() {
             match r {
                 Record::Say { .. } => return Next::CallModel,
@@ -986,13 +1053,18 @@ impl Thread {
                     if reply.tool_calls.is_empty() {
                         return Next::Wait;
                     }
-                    // A command that was requested when the thread had read-only access must not
-                    // run after write access was granted.
-                    let then = self.records[..i].iter().rev().find_map(|r| match r {
-                        Record::Terms(t) => Some(t),
-                        _ => None,
-                    });
-                    if reach(then) != reach(self.terms()) {
+                    // A command requested under earlier access must not run after the thread gained
+                    // authority, and it must not run in another directory.
+                    let then = self.terms_before(i);
+                    let now = self.terms();
+                    let changed = match (then, now) {
+                        (Some(then), Some(now)) => {
+                            then.folder != now.folder || now.access.increases(&then.access)
+                        }
+                        (None, Some(_)) => true,
+                        _ => false,
+                    };
+                    if changed {
                         return Next::CallModel;
                     }
                     let answered: HashSet<&str> = answers(&self.records[i + 1..])
@@ -1861,7 +1933,7 @@ impl Journal {
             .skip(1)
             .chain(also)
             .try_for_each(|(r, at)| new.put(r, at))?;
-        terms.map_or(Ok(()), |terms| new.append(Record::Terms(terms)))?;
+        terms.map_or(Ok(()), |terms| new.append(Record::Terms(Box::new(terms))))?;
         new.set_defer_sync(false);
         let blobs = to.join("blobs");
         if blobs.is_dir() {

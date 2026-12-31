@@ -1730,6 +1730,51 @@ fn offers(folder: &Path, file: &Role, own: &str) -> (Vec<Offer>, Vec<(String, St
     (offers, excluded)
 }
 
+/// The offers for an explicit list of subagent models recorded in a thread.
+pub fn offers_for(
+    folder: &Path,
+    models: &[String],
+    own: &str,
+) -> (Vec<Offer>, Vec<(String, String)>) {
+    let mut offers = Vec::new();
+    let mut excluded = Vec::new();
+    for name in models {
+        let Some(route) = route_file(folder, name) else {
+            continue;
+        };
+        let readiness = check_route_readiness(folder, &route);
+        if let RouteReadiness::NotReady(reason) = readiness {
+            excluded.push((name.clone(), reason));
+            continue;
+        }
+        let known = subscription_model(&route.model)
+            .filter(|_| route.billing == Billing::Subscription)
+            .map(|m| m.3);
+        let paid = match (route.billing, &route.price) {
+            (Billing::Metered, Some(p)) => Some(p.for_models()),
+            (Billing::Metered, None) => {
+                Some(crate::prompts::tools::METERED_MODEL_OFFER_LABEL.into())
+            }
+            (Billing::Local, _) => Some(crate::prompts::tools::LOCAL_MODEL_OFFER_LABEL.into()),
+            (Billing::Subscription, _) => Some("subscription".into()),
+        };
+        let levels = route.levels();
+        let efforts = (!levels.is_empty()).then(|| format!("effort {}", levels.join("/")));
+        let words = [
+            Some(route.model.clone()),
+            route.good_for.clone().or(known.map(Into::into)),
+            paid,
+            efforts,
+        ];
+        offers.push(Offer {
+            route: name.clone(),
+            words: words.into_iter().flatten().collect::<Vec<_>>().join("; "),
+        });
+    }
+    let _ = own;
+    (offers, excluded)
+}
+
 /// Evaluate whether a named specialist role can be delegated to by `lead` under
 /// `lead_subagent_routes`, returning either the resolved `SpecialistOffer` (intersection of parent
 /// permissions, specialist restrictions, and user delegation policy) or a concise human-readable

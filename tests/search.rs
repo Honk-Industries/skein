@@ -817,9 +817,12 @@ fn search_and_web_are_separate_permissions() {
     );
     // If a lead omits it, the call is rejected and no subagent starts.
     assert!(text(&sent(&home, json!(true), json!(null)).0["error"]).contains("may search"));
+    // A new thread in a role without search or web keeps those permissions off.
+    let _ = fs::remove_dir_all(home.dir("t"));
     home.role(json!({"search": null}));
     assert!(text(&sent(&home, json!(false), json!(true)).0["error"])
         .contains("does not allow web search"));
+    let _ = fs::remove_dir_all(home.dir("t"));
     home.role(json!({"web": false}));
     assert!(text(&sent(&home, json!(true), json!(true)).0["error"])
         .contains("does not allow web access"));
@@ -987,6 +990,7 @@ fn concurrent_equal_searches_are_sent_once_and_the_cost_is_shared() {
         again["error"].is_null(),
         "a new turn must have its own search limit: {again}"
     );
+    let _ = fs::remove_dir_all(home.dir("t"));
     home.role(json!({"limits": {"max_searches": 1}}));
     let two = json!({"subagents": [who("h8", "say x"), who("h9", "say y")]});
     let r = home.lead("q", vec![("delegate", two)]).remove(0);
@@ -1371,10 +1375,14 @@ fn search_settings_are_validated_before_sending() {
     // An existing subagent does not continue with a different service or mode without confirmation.
     home.send("search a; say done", "search a; say done");
     home.service(json!({"mode": "basic", "credential_file": key}));
-    let r = home.send("search a; say done", "search a; say done");
+    let o = home.skein(&["reply", "t", "search a; say done"]);
+    let said = out(&o);
     assert!(
-        text(&r["error"]).contains("previously searched with Parallel (eu.parallel.ai, fast), not"),
-        "{r}"
+        !o.status.success()
+            && said.contains("search service \"parallel\" has changed")
+            && said.contains("fast")
+            && said.contains("basic"),
+        "{said}"
     );
     assert_eq!(queries(&web).len(), 1);
 }

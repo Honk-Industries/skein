@@ -331,7 +331,10 @@ pub(crate) fn requested_by_user(records: &[Record], dir: &Path) -> Vec<Assignmen
                         let role_ok = spec.role.is_none_or(|r| t.role() == Some(r));
                         t.terms().is_some_and(|terms| {
                             let route_ok = spec.route.is_none_or(|r| terms.route.name == r);
-                            role_ok && route_ok && terms.writes.is_empty() && !terms.outside()
+                            role_ok
+                                && route_ok
+                                && terms.access.writes.is_empty()
+                                && !terms.outside()
                         })
                     }))
         };
@@ -613,9 +616,11 @@ impl Lead<'_> {
                 let (existing, _) = journal::read(&dir)?;
                 job.web = job
                     .web
-                    .or(Some(existing.terms().is_some_and(|terms| terms.web)));
+                    .or(Some(existing.terms().is_some_and(|terms| terms.access.web)));
                 job.search = job.search.or(Some(
-                    existing.terms().is_some_and(|terms| terms.search.is_some()),
+                    existing
+                        .terms()
+                        .is_some_and(|terms| terms.access.search.is_some()),
                 ));
             }
             if job.web == Some(true)
@@ -827,15 +832,20 @@ impl Lead<'_> {
                         &existing_terms.route.name,
                     ));
                 }
-                if (uses_web, uses_search) != (existing_terms.web, existing_terms.search.is_some())
+                if (uses_web, uses_search)
+                    != (
+                        existing_terms.access.web,
+                        existing_terms.access.search.is_some(),
+                    )
                 {
                     return Err(errors::subagent_mode_mismatch(
                         &job.name,
-                        existing_terms.web,
-                        existing_terms.search.is_some(),
+                        existing_terms.access.web,
+                        existing_terms.access.search.is_some(),
                     ));
                 }
-                if let (Some(previous), Some(current)) = (&existing_terms.search, &self.cfg.search)
+                if let (Some(previous), Some(current)) =
+                    (&existing_terms.access.search, &self.cfg.search)
                 {
                     if !current.is(previous) {
                         return Err(errors::subagent_search_service_changed(
@@ -845,7 +855,9 @@ impl Lead<'_> {
                         ));
                     }
                 }
-                if job.changes == existing_terms.writes.is_empty() && !existing_terms.outside() {
+                if job.changes == existing_terms.access.writes.is_empty()
+                    && !existing_terms.outside()
+                {
                     return Err(errors::subagent_write_access_mismatch(
                         &job.name,
                         job.changes,

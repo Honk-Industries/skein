@@ -1223,7 +1223,7 @@ pub fn last_changes(records: &[Record], folder: &Path) -> Option<Work> {
                     ..Turn::default()
                 });
             }
-            Record::Terms(terms) => writes = &terms.writes,
+            Record::Terms(terms) => writes = &terms.access.writes,
             Record::Changed {
                 id,
                 files,

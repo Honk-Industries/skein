@@ -36,7 +36,7 @@ impl Home {
         let dir = self.dir(role, name);
         fs::create_dir_all(&dir).unwrap();
         let mut j = Journal::open_for(&dir, Some(role)).unwrap();
-        j.append(Record::Terms(terms())).unwrap();
+        j.append(Record::Terms(Box::new(terms()))).unwrap();
         records.into_iter().for_each(|r| j.append(r).unwrap());
         j
     }
@@ -122,14 +122,11 @@ fn terms() -> Terms {
         folder: "/".into(),
         system: None,
         tool_guidance: None,
-        reads: vec![],
-        writes: vec![],
-        web: false,
-        search: None,
+        access: skein::access::Access::default(),
+        prompts: None,
+        legacy: false,
         delegation: None,
         delegation_pinned: false,
-        mcp: vec![],
-        tools: vec![],
         origin: None,
         view_notice: None,
         route,
@@ -1563,14 +1560,14 @@ fn error_states_whether_the_request_may_be_billed() {
     };
     let on = |billing: Billing, url: &str| {
         let t = terms();
-        Record::Terms(Terms {
+        Record::Terms(Box::new(Terms {
             route: Route {
                 base_url: url.into(),
                 billing,
                 ..t.route
             },
             ..t
-        })
+        }))
     };
     let paid = Record::Receipt {
         id: "p".into(),
@@ -1843,7 +1840,7 @@ fn fork_never_lowers_the_spending_total() {
         .into_iter()
         .for_each(|r| lead.append(r).unwrap());
     later();
-    sub.append(Record::Terms(terms())).unwrap();
+    sub.append(Record::Terms(Box::new(terms()))).unwrap();
     drop((lead, sub));
     let total = |name: &str| {
         let dir = h.dir("look", name);
@@ -1884,7 +1881,7 @@ fn fork_never_lowers_the_spending_total() {
 fn copy_ends_before_everything_sent_with_the_message() {
     let h = Home::new();
     let mut wider = terms();
-    wider.reads = vec!["/usr/share".into()];
+    wider.access.reads = vec!["/usr/share".into()];
     let mut unread = say("Also this");
     if let Record::Say { note, .. } = &mut unread {
         *note = Some("x".into());
@@ -1894,7 +1891,7 @@ fn copy_ends_before_everything_sent_with_the_message() {
         request("a"),
         paid("a"),
         unread,
-        Record::Terms(wider),
+        Record::Terms(Box::new(wider)),
         say("Two"),
         request("b"),
         paid("b"),
@@ -1905,7 +1902,7 @@ fn copy_ends_before_everything_sent_with_the_message() {
     let o = h.skein(&["fork", "-b", "3", "t"]);
     let copy = String::from_utf8(o.stdout).unwrap().trim().to_string();
     let copied = journal::read(&h.dir("look", &copy)).unwrap().0;
-    assert!(copied.terms().unwrap().reads.is_empty());
+    assert!(copied.terms().unwrap().access.reads.is_empty());
     let says = |r: &&Record| matches!(r, Record::Say { .. });
     assert_eq!(copied.records.iter().filter(says).count(), 1);
 }
@@ -1930,8 +1927,8 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
     drop(h.thread("look", "t", turn("One", "a")));
     let mut web = turn("Find it", "w1");
     let mut allowed = terms();
-    allowed.web = true;
-    web.insert(0, Record::Terms(allowed));
+    allowed.access.web = true;
+    web.insert(0, Record::Terms(Box::new(allowed)));
     drop(h.thread("look", "t/helpers/w", web));
     let total = |role: &str, name: &str| {
         let dir = h.dir(role, name);
@@ -1962,7 +1959,7 @@ fn missing_receipt_wording_is_accurate_route_appropriate_and_shared() {
         let mut t = terms();
         t.route.billing = billing;
         t.route.base_url = base_url.into();
-        Record::Terms(t)
+        Record::Terms(Box::new(t))
     };
     let intent = |id: &str, api: Api, billing: Option<Billing>, base_url: &str| Record::Intent {
         id: id.into(),

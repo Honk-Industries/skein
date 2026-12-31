@@ -404,9 +404,8 @@ fn missing_or_changed_context_requires_an_explicit_option() {
     fs::remove_file(&one).unwrap();
     fs::rename(&away, &one).unwrap();
 
-    // The role grants more or less access.
+    // The role keeps its authority as a template, but the thread keeps its recorded access.
     h.role("Be brief.", &[".", "/usr/share"]);
-    refused("now allows commands to read", "to accept this, use -C /");
     h.role("Be brief.", &["."]);
 
     // The route specifies a different model.
@@ -419,14 +418,6 @@ fn missing_or_changed_context_requires_an_explicit_option() {
         "routes/mock.json",
         &json!({"base_url": m.url, "model": "mock", "billing": "local", "stream": true}),
     );
-
-    // The role no longer allows the route.
-    h.write(
-        "roles/look.json",
-        &json!({"routes": ["other"], "system_prompt": "Be brief.", "view": {"read": ["."]}}),
-    );
-    refused("doesn't allow route \"mock\"", "allowed routes: other");
-    h.role("Be brief.", &["."]);
 
     // An explicit option is sufficient and remains in effect.
     let o = h.skein("two", &["reply", "-C", ".", &name, "RUN ls"]);
@@ -494,15 +485,15 @@ fn changed_symlink_does_not_extend_file_access() {
         first.status.success() && text(&first.stderr).contains("/one"),
         "{first:?}"
     );
-    let asked = m.asked();
+    // The thread keeps its recorded canonical directory, so retargeting the role's symlink does
+    // not extend what the thread may read.
     fs::remove_file(&link).unwrap();
     std::os::unix::fs::symlink(h.0.join("two"), &link).unwrap();
     let o = h.skein("one", &["reply", &name_in(&first), "RUN ls"]);
-    assert!(
-        o.status.code() == Some(2) && text(&o.stderr).contains("now allows commands to read"),
-        "{o:?}"
-    );
-    assert_eq!(m.asked(), asked);
+    assert!(o.status.success(), "{o:?}");
+    let last = m.body(m.asked() - 1);
+    let told = last.to_string();
+    assert!(told.contains("/one") && !told.contains("/two"), "{told}");
 }
 
 // DESIGN.md PERM-08
@@ -2192,23 +2183,13 @@ fn queued_question_uses_the_settings_in_effect_when_it_runs() {
     );
     let o = h.skein("one", &["reply", "-d", "--later", &name, "and then?"]);
     assert!(o.status.success(), "{o:?}");
-    // The route is removed from the role.
+    // A role edit no longer changes an existing thread: the queued question keeps the recorded
+    // route and settings.
     let role = json!({"routes": ["other"], "system_prompt": "Be brief.", "view": {"read": ["."]}});
     h.write("roles/look.json", &role);
-    let s = h.until(&name, "failed");
-    assert!(
-        s["detail"].as_str().unwrap().contains("mock") && s["waiting"][0]["text"] == "and then?",
-        "{s}"
-    );
-    assert_eq!(
-        m.asked(),
-        2,
-        "the earlier question must be answered and this one not sent"
-    );
-    // Once allowed again, it continues with the command suggested by the thread.
-    h.role("Be brief.", &["."]);
-    assert_eq!(s["resume_command"], json!("skein retry t"));
-    assert!(h.skein("one", &["retry", &name]).status.success());
+    let s = h.until(&name, "finished");
+    assert!(s["detail"].is_null(), "{s}");
+    assert_eq!(m.asked(), 3);
     assert_eq!(asked(&m).last().unwrap().last().unwrap(), "and then?");
 }
 

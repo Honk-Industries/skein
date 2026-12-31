@@ -178,10 +178,15 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
             // The model has seen these terms as well, except for the directory when the role has no
             // file access.
             Record::Terms(terms) => {
-                if !terms.reads.is_empty() {
+                if !terms.access.reads.is_empty() {
                     hide(&terms.folder);
                 }
-                for path in terms.system.iter().chain(&terms.reads).chain(&terms.writes) {
+                for path in terms
+                    .system
+                    .iter()
+                    .chain(&terms.access.reads)
+                    .chain(&terms.access.writes)
+                {
                     hide(path);
                 }
             }

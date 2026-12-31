@@ -411,6 +411,9 @@ impl Partial {
 // ---- following ----
 
 /// What a follower receives.
+// Follow updates are transient values built one at a time; boxing the event would allocate on
+// every update to save a few dozen bytes in the queue.
+#[allow(clippy::large_enum_variant)]
 pub enum FollowUpdate<'a> {
     /// `seq` is the record from which the event was derived. `None` if the event describes the
     /// current state and is not recorded.
