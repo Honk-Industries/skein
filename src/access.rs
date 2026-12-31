@@ -32,26 +32,26 @@ pub struct Access {
     pub writes: Vec<String>,
     /// The thread itself may retrieve public pages (an online subagent). A lead uses
     /// `subagent_web` instead.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub web: bool,
     /// The search service the thread itself may use, if it is an online subagent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub search: Option<Box<SearchService>>,
     /// Subagents of this thread may retrieve public pages, without access to the user's files.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[serde(default)]
     pub subagent_web: bool,
     /// The search service that subagents of this thread may use.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub subagent_search: Option<Box<SearchService>>,
     /// External local stdio MCP servers this thread may call.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub mcp: Vec<String>,
     /// Custom executable tools this thread may run.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub tools: Vec<String>,
     /// The models subagents may use. An absent list in a role means only the thread's own model;
     /// the recorded access always names the resolved list.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub subagent_models: Vec<String>,
     /// Limits for one turn.
     #[serde(default)]
@@ -87,10 +87,28 @@ impl Default for Access {
     }
 }
 
+/// Whether a recorded path is an absolute path without `.` or `..` components. Access paths are
+/// canonical when recorded; a noncanonical path in a journal fails closed in comparisons.
+fn clean(path: &str) -> bool {
+    let path = Path::new(path);
+    path.is_absolute()
+        && !path.components().any(|part| {
+            matches!(
+                part,
+                std::path::Component::CurDir | std::path::Component::ParentDir
+            )
+        })
+}
+
 /// A directory is covered when it is equal to, or inside, a recorded directory.
 fn covers(allowed: &[String], candidate: &str) -> bool {
+    if !clean(candidate) {
+        return false;
+    }
     let path = Path::new(candidate);
-    allowed.iter().any(|dir| path.starts_with(Path::new(dir)))
+    allowed
+        .iter()
+        .any(|dir| clean(dir) && path.starts_with(Path::new(dir)))
 }
 
 /// Paths in `new` that `old` does not cover, in their original order, without duplicates.
@@ -371,6 +389,31 @@ mod tests {
         ] {
             assert!(diff.contains(wanted), "missing {wanted:?} in {diff}");
         }
+    }
+
+    #[test]
+    fn noncanonical_paths_never_count_as_covered() {
+        let old = Access {
+            reads: vec!["/work".into()],
+            writes: vec!["/work".into()],
+            ..Access::default()
+        };
+        let new = Access {
+            reads: vec!["/work/../outside".into()],
+            writes: vec!["/work/../outside".into()],
+            ..Access::default()
+        };
+        let diff = new.diff(&old).join("; ");
+        assert!(diff.contains("commands can read /work/../outside"), "{diff}");
+        assert!(diff.contains("commands can change /work/../outside"), "{diff}");
+        let sibling = Access {
+            reads: vec!["/workshop".into()],
+            ..Access::default()
+        };
+        assert!(
+            !sibling.diff(&old).is_empty(),
+            "a sibling path must not be covered by a prefix"
+        );
     }
 
     #[test]

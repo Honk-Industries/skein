@@ -321,6 +321,16 @@ fn call_model(
         params[journal::LAST] = json!(journal::ANSWER_NOW);
     }
     crate::provider::prepare_params(api, &mut params, cfg.subagent, ignored_instruction);
+    // Journal the instruction snapshot before any request uses it. Unchanged snapshots are reused
+    // without another record or another copy in the context.
+    let last_instructions = crate::instructions::latest(&journal.thread().records);
+    if last_instructions != Some(cfg.instructions.as_slice())
+        && (last_instructions.is_some() || !cfg.instructions.is_empty())
+    {
+        journal.append(Record::Instructions {
+            instructions: cfg.instructions.clone(),
+        })?;
+    }
     let records = &journal.thread().records;
     let effective_system = crate::tools::combine_system_prompt(
         cfg.system_prompt.as_deref(),

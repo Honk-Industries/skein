@@ -4,6 +4,7 @@
 //! anything.
 #![cfg(target_os = "macos")]
 
+mod support;
 use serde_json::{json, Value};
 use skein::journal::{self, Effect, Outcome, Record};
 use std::collections::BTreeMap;
@@ -284,6 +285,11 @@ impl Home {
         for (k, v) in more.as_object().unwrap() {
             all[k] = v.clone();
         }
+        let all = if file.starts_with("roles/") && file.ends_with(".json") {
+            support::preset_role(&all)
+        } else {
+            all
+        };
         fs::write(self.0.join(".config/skein").join(file), all.to_string()).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {

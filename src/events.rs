@@ -413,6 +413,10 @@ pub enum Event<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         prompts: Option<&'a [String]>,
     },
+    /// Instruction files loaded for the thread from this point on.
+    Instructions {
+        instructions: &'a [crate::instructions::Instruction],
+    },
     /// A different model is used from this point on.
     Model {
         model: &'a str,
@@ -1058,6 +1062,9 @@ impl EventBuilder {
                     access: Some(&t.access),
                     prompts: t.prompts.as_deref(),
                 })
+            }
+            Record::Instructions { instructions } => {
+                out.push(Event::Instructions { instructions });
             }
             Record::Say {
                 text,

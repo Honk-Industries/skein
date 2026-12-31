@@ -24,7 +24,7 @@ use skein::journal::{self, Outcome, Record, Thread};
 use skein::notes;
 use skein::picture::Picture;
 use skein::provider::ReplyStatus;
-use skein::role::{check_name, context_limit, route_in};
+use skein::role::{check_name, context_limit, route_file};
 use skein::spend::Spend;
 use skein::subagents;
 use skein::v1;
@@ -220,12 +220,7 @@ fn row(
                     return hit.clone();
                 }
             }
-            let loaded = route_in(
-                cfg_dir,
-                &terms.route.name,
-                &location.role,
-                Path::new(&terms.folder),
-            );
+            let loaded = route_file(cfg_dir, &terms.route.name);
             if let Ok(mut guard) = cache.lock() {
                 guard.insert(key, loaded.clone());
             }
@@ -234,12 +229,7 @@ fn row(
             let cfg_dir = config_dir
                 .map(Path::to_path_buf)
                 .or_else(|| Some(home().ok()?.join(".config/skein")))?;
-            route_in(
-                &cfg_dir,
-                &terms.route.name,
-                &location.role,
-                Path::new(&terms.folder),
-            )
+            route_file(&cfg_dir, &terms.route.name)
         }
     });
     let resume = if idle

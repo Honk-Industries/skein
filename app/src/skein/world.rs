@@ -163,9 +163,18 @@ impl World for Skein {
                 who,
             ),
             Act::Route { who, route, effort } => {
+                let provider = self
+                    .routes
+                    .1
+                    .iter()
+                    .chain(self.new_thread_models.iter().flatten())
+                    .find(|c| c.name == *route)
+                    .and_then(|c| c.new_provider.clone());
+                let provider_args = provider.iter().flat_map(|p| ["--provider", p]);
                 let effort = effort.iter().flat_map(|e| ["-e", e]);
-                let args: Vec<_> = ["model"]
+                let args: Vec<_> = ["model", "--accept-metered"]
                     .into_iter()
+                    .chain(provider_args)
                     .chain(effort)
                     .chain([who.as_str(), route])
                     .collect();
@@ -961,12 +970,9 @@ impl World for Skein {
         Ok((disallowed, granting_role))
     }
 
-    fn allow(&mut self, role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
+    fn allow(&mut self, _role: &str, model: &str, tier: Option<&str>) -> Result<(), String> {
         let tier_arguments = tier.iter().flat_map(|t| ["-t", t]);
-        let args: Vec<&str> = ["add", "-r", role]
-            .into_iter()
-            .chain(tier_arguments)
-            .collect();
+        let args: Vec<&str> = ["add"].into_iter().chain(tier_arguments).collect();
         let first = self.run_with_input(&[args.as_slice(), &[model]].concat(), "");
         if !first.as_ref().is_err_and(|f| f.is("route_exists")) {
             return first.map(|_| ()).map_err(String::from);

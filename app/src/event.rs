@@ -125,6 +125,8 @@ pub enum Ev {
         reach: String,
         /// The thread has no file access.
         blind: bool,
+        /// The recorded access to files.
+        files: Files,
         lead: bool,
         timed: bool,
     },
@@ -172,6 +174,7 @@ pub enum Ev {
         now: String,
         reach: String,
         blind: bool,
+        files: Files,
         view_notice: Option<String>,
     },
     Text(String),

@@ -39,6 +39,13 @@ impl Home {
     fn write(&self, file: &str, text: &str) {
         let path = self.dir.join(".config/skein").join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let text = if file.starts_with("roles/") && file.ends_with(".json") {
+            serde_json::from_str::<Value>(text)
+                .map(|v| support::preset_role(&v).to_string())
+                .unwrap_or_else(|_| text.to_string())
+        } else {
+            text.to_string()
+        };
         fs::write(path, text).unwrap();
     }
 

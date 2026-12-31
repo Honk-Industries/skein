@@ -2,6 +2,7 @@
 //! all on this computer. No test accesses the network.
 #![cfg(target_os = "macos")]
 
+mod support;
 use serde_json::{json, Value};
 use skein::journal::{self, Effect, Outcome, Record};
 use skein::web::{is_public, written, Address};
@@ -213,6 +214,7 @@ impl Home {
         for (k, v) in more.as_object().unwrap() {
             role[k] = v.clone();
         }
+        let role = support::preset_role(&role);
         fs::write(
             self.0.join(".config/skein/roles/look.json"),
             role.to_string(),

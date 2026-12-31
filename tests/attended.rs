@@ -3,6 +3,7 @@
 //! and `skein` as a shell command.
 #![cfg(target_os = "macos")]
 
+mod support;
 use serde_json::{json, Value};
 use skein::journal::{self, Record};
 use std::fs;
@@ -183,6 +184,11 @@ impl Home {
     fn write(&self, file: &str, v: &Value) {
         let f = self.0.join(".config/skein").join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let v = if file.starts_with("roles/") && file.ends_with(".json") {
+            support::preset_role(v)
+        } else {
+            v.clone()
+        };
         fs::write(f, v.to_string()).unwrap();
     }
     fn role(&self, prompt: &str, reads: &[&str]) {

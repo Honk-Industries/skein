@@ -282,6 +282,7 @@ fn kind(r: &Record) -> &'static str {
         Record::Open { .. } => "open",
         Record::Say { .. } => "say",
         Record::Terms(_) => "terms",
+        Record::Instructions { .. } => "instructions",
         Record::NotCopied { .. } => "not_copied",
         Record::Changed { .. } => "changed",
         Record::Undone { .. } => "undone",

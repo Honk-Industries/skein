@@ -190,6 +190,12 @@ pub(crate) fn private(t: &Thread, task: &str) -> Vec<String> {
                     hide(path);
                 }
             }
+            Record::Instructions { instructions } => {
+                for instruction in instructions {
+                    hide(&instruction.text);
+                    hide(&instruction.path);
+                }
+            }
             Record::Receipt {
                 outcome: Outcome::Tool(result),
                 ..

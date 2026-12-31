@@ -1,6 +1,7 @@
 //! Claude through Claude Code, using a mock that sends nothing (`examples/claude.rs`). The behavior
 //! of the real program is checked manually after updates, see AGENTS.md.
 
+mod support;
 use serde_json::{json, Value};
 use skein::journal::{self, Effect, Outcome, Record};
 use skein::money::BillingOutcome;
@@ -48,6 +49,11 @@ impl Home {
         home
     }
     fn write(&self, file: &str, v: &Value) {
+        let v = if file.contains("/roles/") && file.ends_with(".json") {
+            support::preset_role(v)
+        } else {
+            v.clone()
+        };
         fs::write(self.0.join(file), v.to_string()).unwrap();
     }
     /// A signed-in subscription and the provided tools, unless a test specifies otherwise.
@@ -286,6 +292,7 @@ fn kind(r: &Record) -> char {
     match r {
         Record::Open { .. } => 'o',
         Record::Terms(_) => 't',
+        Record::Instructions { .. } => 'i',
         Record::Say { .. } => 's',
         Record::Intent {
             effect: Effect::Model(_),

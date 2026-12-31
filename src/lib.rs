@@ -17,6 +17,7 @@ pub mod engine;
 pub mod events;
 pub mod follow;
 pub mod frame;
+pub mod instructions;
 pub mod interrupt;
 pub mod journal;
 pub mod mcp;

@@ -153,11 +153,11 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     .unwrap();
     fs::write(
         config.join("roles/look.json"),
-        json!({
+        support::preset_role(&json!({
             "routes": ["claude"],
             "system_prompt": "Answer from files.",
             "view": {"read": ["."]}
-        })
+        }))
         .to_string(),
     )
     .unwrap();

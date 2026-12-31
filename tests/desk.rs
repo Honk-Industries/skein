@@ -1,6 +1,7 @@
 //! The commands that read, search and delete stored threads (`src/cli/desk.rs`). Reading a thread
 //! must not have side effects. The tests of the application are in `app/tests`.
 
+mod support;
 use serde_json::{json, Value};
 use skein::config::Billing;
 use skein::journal::{self, Effect, Journal, ModelRequest, Outcome, Record};
@@ -1925,7 +1926,7 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
         "routes/mock.json",
         json!({"base_url": "http://127.0.0.1:1", "model": "mock", "billing": "local"}),
     );
-    put("roles/look.json", json!({"routes": ["mock"]}));
+    put("roles/look.json", support::preset_role(&json!({"routes": ["mock"]})));
     let turn = |text: &str, id: &str| vec![say(text), request(id), paid(id)];
     drop(h.thread("look", "t", turn("One", "a")));
     let mut web = turn("Find it", "w1");

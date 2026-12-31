@@ -80,10 +80,10 @@ impl Home {
         .unwrap();
         fs::write(
             config.join("roles/look.json"),
-            json!({
+            support::preset_role(&json!({
                 "routes": ["local"],
                 "view": {"read": ["."]}
-            })
+            }))
             .to_string(),
         )
         .unwrap();

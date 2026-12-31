@@ -86,19 +86,13 @@ pub struct RunConfig {
     pub stop: Option<StopConfig>,
     /// The routes the model can use for subagents. If empty, the `delegate` tool is not offered.
     pub subagents: Vec<Offer>,
-    /// Eligible specialist roles the model may automatically choose among when delegating.
+    /// Prompt-only specialist roles the model may choose among when delegating.
     pub specialists: Vec<SpecialistOffer>,
-    /// All specialist role names explicitly allowed by this role's delegation policy.
-    pub delegate_roles: Vec<String>,
-    /// Whether the model may automatically pick among `delegate_roles` (false disables automatic
-    /// selection).
-    pub auto_delegate: bool,
+    /// Prompt names recorded for the thread, outside its access.
+    pub prompts: Vec<String>,
     /// How readily the lead delegates work to subagents. `None` for subagents and persisted
     /// configurations without a role.
     pub delegation: Option<DelegationStyle>,
-    /// Explicit user opt-in list of project-defined role names (`.skein/roles`) allowed for
-    /// delegation.
-    pub allow_project_roles: Vec<String>,
     /// Whether this thread is a subagent.
     pub subagent: bool,
     /// Whether subagents can read public web pages.
@@ -131,6 +125,8 @@ pub struct RunConfig {
     pub view_notice: Option<String>,
     /// Subagent routes that were omitted because local readiness checks found them unready.
     pub excluded_subagent_routes: Vec<(String, String)>,
+    /// Instruction files loaded for this turn from explicit, authorized sources.
+    pub instructions: Vec<crate::instructions::Instruction>,
 }
 
 impl From<SkeinConfig> for RunConfig {
@@ -144,10 +140,8 @@ impl From<SkeinConfig> for RunConfig {
             stop: settings.stop,
             subagents: Vec::new(),
             specialists: Vec::new(),
-            delegate_roles: Vec::new(),
-            auto_delegate: false,
+            prompts: Vec::new(),
             delegation: None,
-            allow_project_roles: Vec::new(),
             subagent: false,
             web: false,
             search: None,
@@ -161,6 +155,7 @@ impl From<SkeinConfig> for RunConfig {
             origin: None,
             view_notice: None,
             excluded_subagent_routes: Vec::new(),
+            instructions: Vec::new(),
         }
     }
 }
@@ -188,9 +183,6 @@ impl RunConfig {
         persisted.validate()?;
         if let Some(stop) = &self.stop {
             stop.amounts()?;
-            if !self.spends_money() && self.search.is_none() {
-                return Err("stop applies only to metered routes; use limits instead".to_string());
-            }
         }
         Ok(())
     }

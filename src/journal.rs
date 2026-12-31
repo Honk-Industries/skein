@@ -66,6 +66,11 @@ pub enum Record {
     },
     /// The terms of the thread from this record on.
     Terms(Box<Terms>),
+    /// The instruction files loaded for this thread from this record on. They are untrusted
+    /// guidance, not authority. Written before a request uses them.
+    Instructions {
+        instructions: Vec<crate::instructions::Instruction>,
+    },
     /// A message in the conversation.
     Say {
         text: String,
@@ -596,7 +601,10 @@ impl Thread {
             }
             _ if self.records.is_empty() => return Err("journal does not start with open".into()),
             Record::Open { .. } => return Err("second open record".into()),
-            Record::Say { .. } | Record::Terms(_) | Record::End { .. } => {}
+            Record::Say { .. }
+            | Record::Terms(_)
+            | Record::Instructions { .. }
+            | Record::End { .. } => {}
             Record::Changed { .. } | Record::Undone { .. } | Record::Shortened { .. } => {}
             Record::NotCopied { .. } => {}
             Record::Page { .. } | Record::Search { .. } => {}
@@ -1346,6 +1354,9 @@ pub(crate) fn turns_for(
     let (short, by_user) = last_shortened(records).map_or((0, true), |s| (s.1, s.2));
     let mut numbers = 0;
     let mut previous_terms: Option<&Terms> = None;
+    let latest_instructions = records
+        .iter()
+        .rposition(|r| matches!(r, Record::Instructions { .. }));
     for (i, r) in records.iter().enumerate() {
         match r {
             Record::Say {
@@ -1401,16 +1412,22 @@ pub(crate) fn turns_for(
             Record::Terms(terms) => {
                 let changed = previous_terms
                     .is_none_or(|prev| prev.folder != terms.folder || prev.access != terms.access);
-                let subagent = terms
-                    .system
-                    .as_deref()
-                    .is_some_and(|s| s.contains("You are a subagent:"));
-                if changed && !subagent {
+                if changed {
                     if let Some(note) = crate::prompts::runtime::access_note(terms, version) {
                         out.push(Turn::User(Cow::Owned(note), &[]));
                     }
                 }
                 previous_terms = Some(terms);
+            }
+            Record::Instructions { instructions } => {
+                if latest_instructions == Some(i) && version == crate::prompts::PromptVersion::V5
+                {
+                    if let Some(note) =
+                        crate::prompts::runtime::instructions_note(instructions, version)
+                    {
+                        out.push(Turn::User(Cow::Owned(note), &[]));
+                    }
+                }
             }
             Record::Page { links, .. } | Record::Search { links, .. } => numbers += links.len(),
             // Tell the model that the changes were undone, because it would otherwise assume that

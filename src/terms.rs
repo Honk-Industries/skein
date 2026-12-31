@@ -184,8 +184,11 @@ pub struct TermChanges<'a> {
     pub here: bool,
     /// Set if the thread is a subagent.
     pub subagent: Option<Subagent>,
-    /// Optional lead `(reads, writes)` bounds for a subagent so continuation and `-C` always stay
-    /// within the intersection of the lead's and specialist's views.
+    /// The recorded terms of the lead, for a subagent. Its access and limits come from this value.
+    pub lead: Option<&'a Terms>,
+    /// The prompt chosen for a subagent. It supplies text only; access comes from the lead.
+    pub prompt: Option<&'a str>,
+    /// Optional lead `(reads, writes)` bounds kept for older callers.
     pub lead_bounds: Option<(&'a [String], &'a [String])>,
 }
 
@@ -257,123 +260,41 @@ fn resolved(folder: &Path) -> Result<String, String> {
     plain_path(&real)
 }
 
-/// The settings of a role, with its directories resolved to canonical paths. Opening the view fails
-/// if any of these paths has been redirected in the meantime.
+/// The settings of a role, with its directories resolved to canonical paths. A directory that
+/// cannot be exposed (for example the home directory) starts the thread with files none, which is
+/// displayed, instead of failing.
 fn resolve_settings(
     config: &Path,
     role: &str,
     route: Option<&str>,
     here: &str,
-    subagent: Option<Subagent>,
 ) -> Result<(RunConfig, String), String> {
     let (mut cfg, route) = settings(config, role, route, Path::new(here))?;
-    if let Some(may) = subagent {
-        // Subagents cannot start subagents or delegate to other roles.
-        cfg.subagent = true;
-        cfg.subagents.clear();
-        cfg.specialists.clear();
-        cfg.delegate_roles.clear();
-        cfg.auto_delegate = false;
-        cfg.delegation = None;
-        cfg.allow_project_roles.clear();
-        cfg.clarify = false;
-        cfg.mcp.clear();
-        cfg.custom_tools.clear();
-        if let Some(view) = cfg.view.as_mut().filter(|_| may != Subagent::Changes) {
-            view.write.clear();
-        }
-        let more = match may {
-            Subagent::Reads => crate::prompts::subagents::SUBAGENT_READ_ONLY.to_string(),
-            Subagent::Changes => crate::prompts::subagents::SUBAGENT_WRITABLE.to_string(),
-            Subagent::Outside { web, search } => {
-                if web && !cfg.web {
-                    return Err(format!(
-                        "role {role:?} doesn't allow web access; set \"web\": true in its file"
-                    ));
-                }
-                if search && cfg.search.is_none() {
-                    return Err(format!(
-                        "role {role:?} doesn't allow search; set \"search\" in its file"
-                    ));
-                }
-                // Commands on downloaded pages use the timeout and output limit of the role's view,
-                // if it has one.
-                cfg.pages = Some(match cfg.view.take() {
-                    Some(v) => ViewSettings {
-                        read: Vec::new(),
-                        ..v
-                    },
-                    None => ViewSettings {
-                        keys: keys(config)?,
-                        ..ViewSettings::default()
-                    },
-                });
-                // The role's prompt is withheld as well, because it was written for models with
-                // file access.
-                cfg.system_prompt = None;
-                let recipient = cfg
-                    .search
-                    .as_ref()
-                    .filter(|_| search)
-                    .map(|service| service.recipient());
-                crate::prompts::subagents::online_subagent_instructions(web, recipient.as_deref())
-            }
-        };
-        let (web, search) = if let Subagent::Outside { web, search } = may {
-            (web, search)
-        } else {
-            (false, false)
-        };
-        cfg.web = web;
-        cfg.search = cfg.search.filter(|_| search);
-        if cfg.search.is_none() && !cfg.spends_money() {
-            // The spending threshold was needed only for searches, which this subagent cannot make.
-            cfg.stop = None;
-        }
-        cfg.system_prompt = Some(crate::prompts::subagents::assemble_subagent_system_prompt(
-            cfg.system_prompt.as_deref(),
-            &more,
-        ));
+    if let Some(service) = &cfg.search {
+        crate::search::check_credential_file(service)?;
     }
-    if subagent.is_none() {
-        if let Some(service) = &cfg.search {
-            crate::search::check_credential_file(service)?;
+    let excluded = cfg
+        .view
+        .as_ref()
+        .and_then(crate::role::excluded_view_reason);
+    if let Some(why) = excluded {
+        let view = cfg.view.as_ref().expect("the excluded view is present");
+        let own = Path::new(here);
+        let other = view
+            .read
+            .iter()
+            .chain(&view.write)
+            .find(|p| Path::new(p) != own && crate::sandbox::exclusion_reason_for(Path::new(p)).is_some());
+        if let Some(folder) = other {
+            return Err(format!("view directory {folder:?} {why}"));
         }
-        let excluded = cfg
-            .view
-            .as_ref()
-            .and_then(crate::role::excluded_view_reason);
-        if let Some(why) = excluded {
-            let view = cfg.view.as_ref().expect("the excluded view is present");
-            let writable = !view.write.is_empty();
-            if !writable && (cfg.web || cfg.search.is_some()) {
-                cfg.view = None;
-                cfg.system_prompt = crate::role::open(config, role, Path::new(here))
-                    .ok()
-                    .and_then(|role| role.own_prompt);
-                cfg.view_notice = Some(if why.contains("home") {
-                    "home directory excluded; running without local file access (web subagents only)".to_string()
-                } else {
-                    "Skein directory excluded; running without local file access (web subagents only)".to_string()
-                });
-            } else if why.contains("home") && !writable {
-                return Err(format!(
-                    "cannot expose home directory; enable web or search on role {role:?}, use -r talk, or run in a project directory"
-                ));
-            } else {
-                let folder = view
-                    .read
-                    .iter()
-                    .chain(view.write.iter())
-                    .find(|folder| {
-                        crate::sandbox::exclusion_reason_for(Path::new(folder)).is_some()
-                    })
-                    .cloned()
-                    .unwrap_or_else(|| here.to_string());
-                return Err(format!(
-                    "view directory {folder:?} {why}; use -r talk or run in a project directory"
-                ));
-            }
+        if crate::sandbox::exclusion_reason_for(own).is_some() {
+            cfg.view = None;
+            cfg.view_notice = Some(format!("{why}; files: none"));
+            cfg.system_prompt = crate::role::open(config, role, own)
+                .ok()
+                .and_then(|role| role.own_prompt)
+                .or(cfg.system_prompt);
         }
     }
     if let Some(view) = &mut cfg.view {
@@ -415,6 +336,339 @@ fn apply_delegation(
         }
         None => Ok(false),
     }
+}
+
+/// Apply the conservative defaults of a legacy flat record and cap them by the current role before
+/// the record is compared, continued, or rewritten. Missing limits and command bounds take the
+/// lower of the conservative default and the role's value.
+pub fn migrate_legacy(terms: &mut Terms, config: &Path, role: &str) -> Result<(), String> {
+    if !terms.legacy {
+        return Ok(());
+    }
+    if let Ok(role_cfg) = crate::role::open(config, role, Path::new(&terms.folder)) {
+        clamp_legacy_access(&mut terms.access, &role_cfg);
+    }
+    terms.legacy = false;
+    Ok(())
+}
+
+/// Cap the fields that a legacy flat record lacked by the values of the role that created it.
+fn clamp_legacy_access(access: &mut Access, role: &crate::role::Role) {
+    let (view, role_limits, role_stop, _) = role.parts();
+    access.limits.max_requests = access.limits.max_requests.min(role_limits.max_requests);
+    access.limits.max_tool_calls = access.limits.max_tool_calls.min(role_limits.max_tool_calls);
+    access.limits.max_wall_seconds = access
+        .limits
+        .max_wall_seconds
+        .min(role_limits.max_wall_seconds);
+    access.limits.max_subagent_requests = access
+        .limits
+        .max_subagent_requests
+        .min(role_limits.max_subagent_requests);
+    access.limits.max_searches = access.limits.max_searches.min(role_limits.max_searches);
+    access.limits.max_subagent_concurrency = access
+        .limits
+        .max_subagent_concurrency
+        .min(role_limits.max_subagent_concurrency);
+    access.command_seconds = access
+        .command_seconds
+        .min(view.map_or(60, |v| v.timeout_seconds));
+    access.max_output_bytes = access
+        .max_output_bytes
+        .min(view.map_or(16_384, |v| v.max_output_bytes));
+    let picos =
+        |s: &str| crate::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
+    if picos(&role_stop.warn_usd) < picos(&access.stop.warn_usd) {
+        access.stop.warn_usd = role_stop.warn_usd.clone();
+    }
+    if picos(&role_stop.stop_usd) < picos(&access.stop.stop_usd) {
+        access.stop.stop_usd = role_stop.stop_usd.clone();
+    }
+}
+
+/// Build the settings of a subagent from the recorded access of its lead. A subagent never gets
+/// authority beyond the lead's current access, even if its role file changed or its own thread was
+/// started under wider access.
+fn subagent_settings(
+    config: &Path,
+    lead: &Terms,
+    old: Option<&Terms>,
+    requested: TermChanges,
+    folder: String,
+    role: &str,
+    guidance_for: impl Fn(bool) -> String,
+) -> Result<RunSettings, String> {
+    let may = requested
+        .subagent
+        .ok_or("a subagent needs its kind of access")?;
+    let online = matches!(may, Subagent::Outside { .. });
+    if let Subagent::Outside { web, search } = may {
+        if web && !lead.access.subagent_web {
+            return Err("the lead does not allow web access for subagents".into());
+        }
+        if search && lead.access.subagent_search.is_none() {
+            return Err("the lead does not allow search for subagents".into());
+        }
+    }
+    let route_name = requested
+        .route
+        .map(str::to_string)
+        .or_else(|| old.map(|t| t.route.name.clone()))
+        .unwrap_or_else(|| lead.route.name.clone());
+    let mut route_cfg = crate::role::route_file(config, &route_name)
+        .ok_or_else(|| format!("route {route_name:?} doesn't exist or can't be read"))?;
+    let effort = requested
+        .effort
+        .filter(|e| *e != UNPINNED)
+        .map(str::to_string)
+        .or_else(|| old.and_then(|t| t.pinned()).map(str::to_string));
+    if let Some(effort) = &effort {
+        let levels = route_cfg.levels();
+        if !levels.iter().any(|l| l == effort) {
+            return Err(match levels.as_slice() {
+                [] => format!(
+                    "route {route_name:?} doesn't list the efforts its model supports, so {effort:?} can't be pinned"
+                ),
+                some => format!(
+                    "route {route_name:?} supports effort {}, not {effort:?}",
+                    some.join(", ")
+                ),
+            });
+        }
+        route_cfg.reasoning_effort = Some(effort.clone());
+    }
+    let mut recorded_route = Route::of(route_name.clone(), &route_cfg);
+    recorded_route.effort_pinned = effort.is_some();
+    if requested.route.is_none() && requested.effort.is_none() {
+        if let Some(old) = old {
+            recorded_route.effort = old.route.effort.clone();
+            recorded_route.effort_pinned = old.route.effort_pinned;
+        }
+    }
+    if requested.route.is_none() && requested.effort.is_none() {
+        if let Some(old) = old {
+            if !recorded_route.is(&old.route) {
+                return Err(format!(
+                    "route {:?} has changed since this thread last used it: {}; to accept this, use -m {}",
+                    old.route.name,
+                    recorded_route.changes(&old.route),
+                    old.route.name
+                ));
+            }
+        }
+    }
+    let mut access = lead.access.clone();
+    access.mcp.clear();
+    access.tools.clear();
+    access.subagent_models.clear();
+    access.subagent_web = false;
+    access.subagent_search = None;
+    match may {
+        Subagent::Outside { web, search } => {
+            if let Some(old) = old {
+                if !old.outside() {
+                    return Err("a file subagent cannot become an online subagent".into());
+                }
+                if old.access.web != web || old.access.search.is_some() != search {
+                    return Err("subagent mode mismatch".into());
+                }
+            }
+            access.reads.clear();
+            access.writes.clear();
+            access.web = web;
+            access.search = if search {
+                lead.access.subagent_search.clone()
+            } else {
+                None
+            };
+        }
+        Subagent::Reads | Subagent::Changes => {
+            if let Some(old) = old {
+                if old.outside() {
+                    return Err("an online subagent cannot become a file subagent".into());
+                }
+            }
+            access.web = false;
+            access.search = None;
+            access.reads = match old {
+                Some(old) => {
+                    let reads = crate::role::intersect_canonical_paths(
+                        &lead.access.reads,
+                        &old.access.reads,
+                    );
+                    if reads.is_empty() && !lead.access.reads.is_empty() && !old.access.reads.is_empty() {
+                        return Err(
+                            "the lead no longer allows the subagent's readable directories".into(),
+                        );
+                    }
+                    reads
+                }
+                None => lead.access.reads.clone(),
+            };
+            if matches!(may, Subagent::Changes) {
+                if old.is_some_and(|o| o.access.writes.is_empty()) {
+                    return Err("a read-only subagent cannot become writable".into());
+                }
+                let lead_writes = lead.access.writes.clone();
+                access.writes = match old {
+                    Some(old) => {
+                        let writes = crate::role::intersect_canonical_paths(
+                            &lead_writes,
+                            &old.access.writes,
+                        );
+                        if writes.is_empty() && !lead_writes.is_empty() && !old.access.writes.is_empty() {
+                            return Err(
+                                "the lead no longer allows the subagent's writable directories"
+                                    .into(),
+                            );
+                        }
+                        writes
+                    }
+                    None => {
+                        if lead_writes.is_empty() {
+                            return Err(
+                                "the lead has no writable directory for the subagent".into(),
+                            );
+                        }
+                        lead_writes
+                    }
+                };
+            } else {
+                access.writes.clear();
+            }
+        }
+    }
+    access.limits = lead.access.limits.clone();
+    access.stop = lead.access.stop.clone();
+    access.command_seconds = lead.access.command_seconds;
+    access.max_output_bytes = lead.access.max_output_bytes;
+    let online = access.web || access.search.is_some();
+    let keys = keys(config)?;
+    let view = if !online && (!access.reads.is_empty() || !access.writes.is_empty()) {
+        Some(ViewSettings {
+            read: access.reads.clone(),
+            write: access.writes.clone(),
+            timeout_seconds: access.command_seconds,
+            max_output_bytes: access.max_output_bytes,
+            resolved: true,
+            keys: keys.clone(),
+            held: false,
+            pages: false,
+        })
+    } else {
+        None
+    };
+    let pages = if online {
+        Some(ViewSettings {
+            read: Vec::new(),
+            write: Vec::new(),
+            timeout_seconds: access.command_seconds,
+            max_output_bytes: access.max_output_bytes,
+            resolved: false,
+            keys: keys.clone(),
+            held: false,
+            pages: false,
+        })
+    } else {
+        None
+    };
+    let recipient = if online {
+        access.search.as_ref().map(|s| s.recipient())
+    } else {
+        None
+    };
+    let more = match may {
+        Subagent::Reads => crate::prompts::subagents::SUBAGENT_READ_ONLY.to_string(),
+        Subagent::Changes => crate::prompts::subagents::SUBAGENT_WRITABLE.to_string(),
+        Subagent::Outside { web, search } => {
+            crate::prompts::subagents::online_subagent_instructions(
+                web,
+                if search { recipient.as_deref() } else { None },
+            )
+        }
+    };
+    let system_prompt = if online {
+        Some(more)
+    } else if old.is_some() && requested.prompt.is_none() {
+        old.and_then(|t| t.system.clone())
+    } else {
+        let base = requested
+            .prompt
+            .map(str::to_string)
+            .or_else(|| lead.system.clone());
+        Some(crate::prompts::subagents::assemble_subagent_system_prompt(
+            base.as_deref(),
+            &more,
+        ))
+    };
+    let tool_guidance = if view.is_some() {
+        old.and_then(|t| t.tool_guidance.clone())
+            .or_else(|| lead.tool_guidance.clone())
+            .or_else(|| Some(guidance_for(!access.writes.is_empty())))
+    } else {
+        None
+    };
+    let search = if online {
+        access.search.clone().map(|s| *s)
+    } else {
+        None
+    };
+    let mut cfg = RunConfig {
+        route: route_cfg,
+        system_prompt: system_prompt.clone(),
+        authority: Default::default(),
+        view,
+        limits: Some(access.limits.clone()),
+        stop: Some(access.stop.clone()),
+        subagents: Vec::new(),
+        specialists: Vec::new(),
+        prompts: Vec::new(),
+        delegation: None,
+        subagent: true,
+        web: online && access.web,
+        search,
+        pages,
+        clarify: false,
+        mcp: Vec::new(),
+        custom_tools: Vec::new(),
+        tool_guidance_enabled: false,
+        tool_guidance: tool_guidance.clone(),
+        config_dir: Some(config.to_path_buf()),
+        origin: old.and_then(|t| t.origin.clone()),
+        view_notice: None,
+        excluded_subagent_routes: Vec::new(),
+        instructions: Vec::new(),
+    };
+    cfg.validate()
+        .map_err(|e| format!("route {route_name:?}: {e}"))?;
+    let mut terms = Terms {
+        folder,
+        system: system_prompt,
+        tool_guidance,
+        access,
+        prompts: None,
+        confirmed_providers: old.map(|t| t.confirmed_providers.clone()).unwrap_or_default(),
+        legacy: false,
+        delegation: None,
+        delegation_pinned: false,
+        origin: old.and_then(|t| t.origin.clone()),
+        view_notice: None,
+        route: recorded_route,
+    };
+    terms.route.effort = cfg.route.reasoning_effort.clone();
+    terms.route.effort_pinned = effort.is_some();
+    let provider = terms.route.provider();
+    if !terms.confirmed_providers.iter().any(|p| p == &provider) {
+        terms.confirmed_providers.push(provider);
+    }
+    cfg.instructions = crate::instructions::load(config, &terms)?;
+    let _ = role;
+    Ok(RunSettings {
+        cfg,
+        terms,
+        prompt_changed: false,
+        tool_guidance_changed: false,
+    })
 }
 
 impl Terms {
@@ -490,7 +744,7 @@ impl Terms {
             system: cfg.system_prompt.clone(),
             tool_guidance: cfg.tool_guidance.clone(),
             access: Self::access_of(cfg),
-            prompts: (!cfg.delegate_roles.is_empty()).then(|| cfg.delegate_roles.clone()),
+            prompts: (!cfg.prompts.is_empty()).then(|| cfg.prompts.clone()),
             confirmed_providers: Vec::new(),
             legacy: false,
             delegation: cfg.delegation,
@@ -531,11 +785,10 @@ impl Terms {
             Some(Subagent::Outside { .. }) => resolved(here).or_else(|_| plain_path(here))?,
             _ => resolved(here)?,
         };
-        let (mut cfg, route) =
-            resolve_settings(config, role, requested.route, &folder, requested.subagent)?;
-        clamp_subagent_view(&mut cfg, requested)?;
-        // Persist deterministic local CLI tool guidance only for local command views when enabled
-        // by the role.
+        if let (Some(_), Some(lead)) = (requested.subagent, requested.lead) {
+            return subagent_settings(config, lead, None, requested, folder, role, guidance_for);
+        }
+        let (mut cfg, route) = resolve_settings(config, role, requested.route, &folder)?;
         if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
             let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
             cfg.tool_guidance = Some(guidance_for(writable));
@@ -546,6 +799,8 @@ impl Terms {
         let mut terms = Self::of(&cfg, folder, route);
         terms.route.effort_pinned = effort.is_some();
         terms.delegation_pinned = delegation_pinned;
+        terms.confirmed_providers.push(terms.route.provider());
+        cfg.instructions = crate::instructions::load(config, &terms)?;
         Ok(RunSettings {
             terms,
             cfg,
@@ -623,18 +878,8 @@ impl Terms {
                     .to_string(),
             );
         };
-        let role_file = crate::role::open(config, role, Path::new(&old.folder)).ok();
         let new_folder = if requested.here {
-            let folder = resolved(stands)?;
-            let probe = if old.is_independent_of_directory() {
-                old.folder.clone()
-            } else {
-                resolved(Path::new(&old.folder)).unwrap_or_else(|_| old.folder.clone())
-            };
-            if !old.is_independent_of_directory() {
-                let _ = probe;
-            }
-            folder
+            resolved(stands)?
         } else {
             let now = if old.is_independent_of_directory() {
                 Ok(old.folder.clone())
@@ -654,6 +899,18 @@ impl Terms {
             }
             now
         };
+        if let (Some(_), Some(lead)) = (requested.subagent, requested.lead) {
+            return subagent_settings(
+                config,
+                lead,
+                Some(old),
+                requested,
+                new_folder,
+                role,
+                guidance_for,
+            );
+        }
+        let role_file = crate::role::open(config, role, Path::new(&old.folder)).ok();
         let mut access = old.access.clone();
         if requested.here && new_folder != old.folder {
             let move_own = |list: &mut Vec<String>| {
@@ -673,38 +930,9 @@ impl Terms {
         }
         if old.legacy {
             if let Some(role_cfg) = &role_file {
-                let (_, role_limits, role_stop, _) = role_cfg.parts();
-                access.limits.max_requests =
-                    access.limits.max_requests.min(role_limits.max_requests);
-                access.limits.max_tool_calls =
-                    access.limits.max_tool_calls.min(role_limits.max_tool_calls);
-                access.limits.max_wall_seconds = access
-                    .limits
-                    .max_wall_seconds
-                    .min(role_limits.max_wall_seconds);
-                access.limits.max_subagent_requests = access
-                    .limits
-                    .max_subagent_requests
-                    .min(role_limits.max_subagent_requests);
-                access.limits.max_searches =
-                    access.limits.max_searches.min(role_limits.max_searches);
-                access.limits.max_subagent_concurrency = access
-                    .limits
-                    .max_subagent_concurrency
-                    .min(role_limits.max_subagent_concurrency);
-                let picos = |s: &str| {
-                    crate::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default()
-                };
-                if picos(&role_stop.warn_usd) < picos(&access.stop.warn_usd) {
-                    access.stop.warn_usd = role_stop.warn_usd.clone();
-                }
-                if picos(&role_stop.stop_usd) < picos(&access.stop.stop_usd) {
-                    access.stop.stop_usd = role_stop.stop_usd.clone();
-                }
+                clamp_legacy_access(&mut access, role_cfg);
             }
         }
-        // The route is the recorded one unless the user names another. Its file must still match
-        // the recorded configuration unless the user explicitly accepts the change with -m.
         let route_name = requested.route.unwrap_or(&old.route.name);
         let mut route_cfg = crate::role::route_file(config, route_name)
             .ok_or_else(|| format!("route {route_name:?} doesn't exist or can't be read"))?;
@@ -762,7 +990,6 @@ impl Terms {
                 old.route.name
             ));
         }
-        // Delegation is behavior, not authority.
         let requested_style = match requested.delegation {
             Some(UNPINNED) => None,
             Some(raw) => Some(DelegationStyle::parse(raw)?),
@@ -786,42 +1013,21 @@ impl Terms {
                 false,
             )
         };
-        if let Some((lead_reads, lead_writes)) = requested.lead_bounds {
-            if !access.reads.is_empty() {
-                let reads = crate::role::intersect_canonical_paths(lead_reads, &access.reads);
-                if reads.is_empty() {
-                    return Err(
-                        "specialist role shares no readable directories with the lead".into(),
-                    );
-                }
-                access.reads = reads;
-            }
-            if !access.writes.is_empty() {
-                let writes = crate::role::intersect_canonical_paths(lead_writes, &access.writes);
-                if writes.is_empty() {
-                    return Err(
-                        "specialist role shares no writable directories with the lead".into(),
-                    );
-                }
-                access.writes = writes;
-            }
-        }
-        let guidance =
-            if !access.reads.is_empty() && role_file.as_ref().is_some_and(|r| r.tool_guidance) {
-                Some(guidance_for(!access.writes.is_empty()))
-            } else {
-                None
-            };
-        let tool_guidance_changed = old.tool_guidance.is_some() && guidance != old.tool_guidance;
-        let tool_guidance = if requested.here {
-            guidance
+        let guidance = if requested.here
+            && !access.reads.is_empty()
+            && role_file.as_ref().is_some_and(|r| r.tool_guidance)
+        {
+            Some(guidance_for(!access.writes.is_empty()))
+        } else if requested.here {
+            None
         } else {
             old.tool_guidance.clone()
         };
+        let tool_guidance_changed = old.tool_guidance.is_some() && guidance != old.tool_guidance;
         let terms = Terms {
-            folder: new_folder,
+            folder: new_folder.clone(),
             system: old.system.clone(),
-            tool_guidance,
+            tool_guidance: guidance,
             access,
             prompts: old.prompts.clone(),
             confirmed_providers: old.confirmed_providers.clone(),
@@ -829,10 +1035,15 @@ impl Terms {
             delegation,
             delegation_pinned,
             origin: old.origin.clone(),
-            view_notice: old.view_notice.clone(),
+            view_notice: if requested.here && new_folder != old.folder {
+                None
+            } else {
+                old.view_notice.clone()
+            },
             route,
         };
-        let cfg = cfg_from_terms(config, &terms, role_file.as_ref(), role, &requested)?;
+        let mut cfg = cfg_from_terms(config, &terms, role_file.as_ref(), role, &requested)?;
+        cfg.instructions = crate::instructions::load(config, &terms)?;
         let prompt_changed = role_file
             .as_ref()
             .is_some_and(|r| r.system_prompt != old.system);
@@ -841,64 +1052,6 @@ impl Terms {
             terms,
             prompt_changed,
             tool_guidance_changed,
-        })
-    }
-}
-
-impl Terms {
-    /// Continue a thread in another role's settings. Used only by `fork -r` until it is removed;
-    /// recorded access otherwise takes precedence over the role.
-    pub fn next_as_role(
-        old: &Self,
-        config: &Path,
-        role: &str,
-        requested: TermChanges,
-        stands: &Path,
-    ) -> Result<RunSettings, String> {
-        let folder = if requested.here {
-            resolved(stands)?
-        } else {
-            let now = if old.is_independent_of_directory() {
-                old.folder.clone()
-            } else {
-                resolved(Path::new(&old.folder))?
-            };
-            if now != old.folder {
-                return Err(format!(
-                    "the directory of this thread, {}, now resolves to {now}; specify the directory to continue in with -C",
-                    old.folder
-                ));
-            }
-            now
-        };
-        let (mut cfg, route) =
-            resolve_settings(config, role, requested.route, &folder, requested.subagent)?;
-        clamp_subagent_view(&mut cfg, requested)?;
-        let effort = requested.effort.or(old.pinned()).filter(|e| *e != UNPINNED);
-        pin(&mut cfg, &route, effort)?;
-        let pinned_from_old = if old.delegation_pinned {
-            old.delegation
-        } else {
-            None
-        };
-        let delegation_pinned = apply_delegation(&mut cfg, requested.delegation, pinned_from_old)?;
-        if cfg.view.is_some() && cfg.pages.is_none() && cfg.tool_guidance_enabled {
-            let writable = cfg.view.as_ref().is_some_and(|v| !v.write.is_empty());
-            cfg.tool_guidance = Some(crate::tools::live_tool_guidance(writable));
-        }
-        let mut terms = Self::of(&cfg, folder, route);
-        terms.route.effort_pinned = effort.is_some();
-        terms.delegation_pinned = delegation_pinned;
-        terms.system.clone_from(&old.system);
-        terms.tool_guidance.clone_from(&old.tool_guidance);
-        terms.prompts.clone_from(&old.prompts);
-        cfg.system_prompt.clone_from(&old.system);
-        cfg.tool_guidance.clone_from(&old.tool_guidance);
-        Ok(RunSettings {
-            cfg,
-            terms,
-            prompt_changed: false,
-            tool_guidance_changed: false,
         })
     }
 }
@@ -954,7 +1107,6 @@ fn cfg_from_terms(
     } else {
         access.subagent_search.clone().map(|s| *s)
     };
-    // A changed search service endpoint, account or mode requires explicit consent (PERM-08).
     for recorded in [access.search.as_deref(), access.subagent_search.as_deref()]
         .into_iter()
         .flatten()
@@ -983,14 +1135,11 @@ fn cfg_from_terms(
         } else {
             (Vec::new(), Vec::new())
         };
-    let specialists = role_file
-        .filter(|_| !is_subagent && !online)
-        .map(|r| crate::role::specialist_offers(config, r, &subagents, Path::new(&terms.folder)))
-        .unwrap_or_default();
-    let stop = if route.spends_money() || search.is_some() {
-        Some(access.stop.clone())
+    let prompts = terms.prompts.clone().unwrap_or_default();
+    let specialists = if !is_subagent && !online && !subagents.is_empty() {
+        crate::role::specialist_offers(config, &prompts, Path::new(&terms.folder))
     } else {
-        None
+        Vec::new()
     };
     let mut cfg = RunConfig {
         route,
@@ -998,13 +1147,13 @@ fn cfg_from_terms(
         authority: Default::default(),
         view,
         limits: Some(access.limits.clone()),
-        stop,
+        stop: Some(access.stop.clone()),
         subagents,
         specialists,
-        delegate_roles: role_file.map_or(Vec::new(), |r| r.delegate_roles.clone()),
-        auto_delegate: role_file.is_some_and(|r| r.auto_delegate),
-        delegation: terms.delegation,
-        allow_project_roles: role_file.map_or(Vec::new(), |r| r.allow_project_roles.clone()),
+        prompts,
+        delegation: terms.delegation.or_else(|| {
+            role_file.map(|r| r.effective_delegation(role))
+        }),
         subagent: is_subagent,
         web: access.subagent_web || access.web,
         search,
@@ -1026,40 +1175,14 @@ fn cfg_from_terms(
         origin: terms.origin.clone(),
         view_notice: terms.view_notice.clone(),
         excluded_subagent_routes,
+        instructions: Vec::new(),
     };
     if is_subagent {
         cfg.delegation = None;
     }
-    let _ = role;
     cfg.validate()
         .map_err(|e| format!("route {:?}: {e}", terms.route.name))?;
     Ok(cfg)
-}
-
-/// Restrict a specialist's view to the directories that its lead can also reach.
-fn clamp_subagent_view(cfg: &mut RunConfig, requested: TermChanges<'_>) -> Result<(), String> {
-    let Some((lead_reads, lead_writes)) = requested.lead_bounds else {
-        return Ok(());
-    };
-    let Some(view) = &mut cfg.view else {
-        return Ok(());
-    };
-    let reads = crate::role::intersect_canonical_paths(lead_reads, &view.read);
-    if reads.is_empty() {
-        return Err("specialist role shares no readable directories with the lead".into());
-    }
-    let writes = if requested.subagent == Some(Subagent::Changes) {
-        let w = crate::role::intersect_canonical_paths(lead_writes, &view.write);
-        if w.is_empty() {
-            return Err("specialist role shares no writable directories with the lead".into());
-        }
-        w
-    } else {
-        Vec::new()
-    };
-    view.read = reads;
-    view.write = writes;
-    Ok(())
 }
 
 /// Settings of a route that affect requests but have no field of their own in `Route`.

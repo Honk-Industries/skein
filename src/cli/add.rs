@@ -2,7 +2,7 @@
 //! own file.
 //!
 //! Model information comes from OpenRouter's public list. The API key is not sent, no model is
-//! contacted, and a role can use a new route only if the user allows it.
+//! contacted, and a role does not restrict the routes a thread may choose.
 
 use super::args::Arguments;
 use super::error::Fail;
@@ -21,7 +21,7 @@ use skein::provider::models::{
 };
 use skein::provider::openrouter::{self, context_size, default_request_fields, price, Listed};
 use skein::provider::responses;
-use skein::role::{self, check_name, plain, short};
+use skein::role::{check_name, plain, short};
 use skein_shared::text::{display_width, pad_right};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -65,42 +65,13 @@ fn equivalent_route(
     None
 }
 
-/// Allow a role to use a route. The route is added at the end, so the default does not change. A
-/// role that inherits its routes gets its own list.
-fn allow(config: &Path, role: &str, route: &str) -> Result<(), Fail> {
-    check_name("role", role)?;
-    let here = std::env::current_dir().map_err(|e| format!("current directory: {e}"))?;
-    let file = config.join(format!("roles/{role}.json"));
-    let text = fs::read_to_string(&file).map_err(|e| format!("{}: {e}", short(&file)))?;
-    let mut routes = role::routes(config, role, &here)?;
-    if !routes.iter().any(|r| r == route) {
-        routes.push(route.into());
-        let new = with_value(&text, "routes", &json!(routes));
-        if let Some(new) = &new {
-            let words = role::prompt_of(config, role, &here);
-            role::try_out(config, role, new, words, &here)?;
-        }
-        change(&file, &text, new, &format!("add {route:?} to \"routes\""))?;
-    }
-    write_stdout(&format!(
-        "{role} can now use it: skein ask -r {role} -m {route}\n"
-    ))
-    .map_err(Fail::from)
-}
-
 pub fn add(g: &Arguments) -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     let routes = config.join("routes");
     private_folder(&routes)?;
-    let (name, role) = (g.value("-n"), g.value("-r"));
+    let name = g.value("-n");
     if let Some(name) = name {
         check_name("route", name)?;
-    }
-    if let Some(role) = role {
-        check_name("role", role)?;
-        if !config.join(format!("roles/{role}.json")).is_file() {
-            return Err(Fail::from(format!("role {role:?} not found")).hint("skein role"));
-        }
     }
     let wanted = g.operands[0].as_str();
     if g.has_flag("-l") {
@@ -267,29 +238,7 @@ pub fn add(g: &Arguments) -> Result<i32, Fail> {
             write_stdout(&format!("created route {made:?}\n"))?;
         }
     }
-    match role {
-        Some(role) => allow(&config, role, &made)?,
-        None => {
-            let may = |r: &String| {
-                let text =
-                    fs::read_to_string(config.join(format!("roles/{r}.json"))).unwrap_or_default();
-                let role: Value = serde_json::from_str(&text).unwrap_or_default();
-                role["routes"]
-                    .as_array()
-                    .is_some_and(|a| a.iter().any(|x| x == &made))
-            };
-            let roles: Vec<String> = names(&config.join("roles"))
-                .into_iter()
-                .filter(may)
-                .collect();
-            write_stdout(&match roles.join(", ") {
-                all if all.is_empty() => {
-                    format!("No role allows it yet. To add it to look: skein add -r look {made}\n")
-                }
-                all => format!("Roles that can use it: {all}\n"),
-            })?;
-        }
-    }
+    write_stdout(&format!("use it with: skein ask -m {made}\n"))?;
     Ok(0)
 }
 

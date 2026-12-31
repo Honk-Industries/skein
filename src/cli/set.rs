@@ -245,10 +245,11 @@ fn change(
             ));
         }
     }
-    let old = t
+    let mut old = t
         .terms()
         .cloned()
         .ok_or("this thread predates recorded settings")?;
+    skein::terms::migrate_legacy(&mut old, config, &location.role).map_err(Fail::from)?;
     let mut access = old.access.clone();
     let mut route_name = old.route.name.clone();
     let mut route_changed = false;
@@ -257,6 +258,7 @@ fn change(
     let mut named_providers: Vec<String> = Vec::new();
     let mut original: Vec<String> = Vec::new();
     let mut role_prompt: Option<Option<String>> = None;
+    let mut role_prompts: Option<Option<Vec<String>>> = None;
     let here = old.folder.clone();
     let outside = access.web || access.search.is_some();
     for change in changes {
@@ -269,24 +271,23 @@ fn change(
                 let role =
                     skein::role::open(config, value, Path::new(&here)).map_err(Fail::from)?;
                 let (view, limits, stop, _) = role.parts();
-                let resolve = |p: &String| {
-                    if p == "." {
-                        here.clone()
-                    } else if let Some(rest) = p.strip_prefix("~/") {
-                        std::env::var("HOME")
-                            .map(|h| PathBuf::from(h).join(rest).to_string_lossy().into_owned())
-                            .unwrap_or_else(|_| p.clone())
-                    } else if Path::new(p).is_relative() {
-                        Path::new(&here).join(p).to_string_lossy().into_owned()
-                    } else {
-                        p.clone()
-                    }
-                };
                 access.reads = view
-                    .map(|v| v.read.iter().map(resolve).collect())
+                    .map(|v| {
+                        v.read
+                            .iter()
+                            .map(|p| resolve_dir(&here, p))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?
                     .unwrap_or_default();
                 access.writes = view
-                    .map(|v| v.write.iter().map(resolve).collect())
+                    .map(|v| {
+                        v.write
+                            .iter()
+                            .map(|p| resolve_dir(&here, p))
+                            .collect::<Result<Vec<_>, _>>()
+                    })
+                    .transpose()?
                     .unwrap_or_default();
                 access.command_seconds = view.map_or(60, |v| v.timeout_seconds);
                 access.max_output_bytes = view.map_or(16_384, |v| v.max_output_bytes);
@@ -301,17 +302,18 @@ fn change(
                 access.tools = role.tools.clone();
                 access.limits = limits;
                 access.stop = stop;
-                access.subagent_models = if role.can_start_subagents() {
-                    role.subagent_routes(config, &route_name)
-                } else {
-                    Vec::new()
-                };
+                access.subagent_models = role.subagent_models(&route_name);
                 for path in access.reads.iter().chain(&access.writes) {
                     if let Some(why) = skein::sandbox::exclusion_reason_for(Path::new(path)) {
                         return Err(Fail::from(format!("view directory {path:?} {why}")));
                     }
                 }
                 role_prompt = Some(role.system_prompt.clone());
+                role_prompts = Some(if role.prompts.is_empty() {
+                    None
+                } else {
+                    Some(role.prompts.clone())
+                });
             }
             "model" => {
                 if route_file(config, value).is_none() {
@@ -555,6 +557,9 @@ fn change(
     if let Some(prompt) = role_prompt {
         new_terms.system = prompt;
     }
+    if let Some(prompts) = role_prompts {
+        new_terms.prompts = prompts;
+    }
 
     // New providers and metered spending need explicit consent beyond the typed access change.
     let mut extra_providers: Vec<String> = Vec::new();
@@ -683,7 +688,21 @@ fn change(
 
     let access_changed = new_terms.access != old.access;
     let reduction = access_changed && increases.is_empty();
-    let working = follow::at_work(&location.dir).unwrap_or(false);
+    let mut dirs = vec![location.dir.clone()];
+    dirs.extend(subagents::subagent_dirs(&location.dir));
+    let mut working_dirs = Vec::new();
+    for dir in &dirs {
+        match follow::at_work(dir) {
+            Ok(true) => working_dirs.push(dir.clone()),
+            Ok(false) => {}
+            Err(e) => {
+                return Err(Fail::from(format!(
+                    "the reduction did not happen: {e}"
+                )))
+            }
+        }
+    }
+    let working = !working_dirs.is_empty();
     if working && !reduction {
         return Err(Fail::from(format!(
             "{} is working; wait until it is done, or reduce access first",
@@ -693,29 +712,36 @@ fn change(
     if working && reduction {
         // Stop the worker and its subagents, then take the writer lock before recording the
         // reduction. If any step fails, the old access remains in force.
-        let mut dirs = vec![location.dir.clone()];
-        dirs.extend(subagents::subagent_dirs(&location.dir));
-        for dir in &dirs {
-            if follow::at_work(dir).unwrap_or(false) {
-                let ending = follow::ask_to_stop(dir)
-                    .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?;
-                if let Some(ending) = ending {
-                    if !ending
-                        .wait(Duration::from_secs(5))
-                        .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?
-                    {
-                        return Err(Fail::from(
-                            "the reduction did not happen: the thread did not stop in time",
-                        ));
-                    }
+        for dir in &working_dirs {
+            let ending = follow::ask_to_stop(dir)
+                .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?;
+            if let Some(ending) = ending {
+                if !ending
+                    .wait(Duration::from_secs(5))
+                    .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?
+                {
+                    return Err(Fail::from(
+                        "the reduction did not happen: the thread did not stop in time",
+                    ));
                 }
+            }
+        }
+        for dir in &dirs {
+            if follow::at_work(dir)
+                .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?
+            {
+                return Err(Fail::from(
+                    "the reduction did not happen: a worker is still active",
+                ));
             }
         }
         let began = Instant::now();
         loop {
             match crate::cli::ask::lock_thread(location) {
                 Ok((_held, mut journal)) => {
-                    if journal.thread().terms() != Some(&old) {
+                    if journal.thread().terms() != Some(&old)
+                        || after.is_some_and(|n| journal.thread().records.len() as u64 != n)
+                    {
                         return Err(Fail::from(
                             "the reduction did not happen: the thread changed; try again",
                         ));
@@ -739,7 +765,9 @@ fn change(
         }
     } else {
         let (_held, mut journal) = crate::cli::ask::lock_thread(location)?;
-        if journal.thread().terms() != Some(&old) {
+        if journal.thread().terms() != Some(&old)
+            || after.is_some_and(|n| journal.thread().records.len() as u64 != n)
+        {
             return Err(Fail::from(
                 "the thread changed by another process; try again",
             ));

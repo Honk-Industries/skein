@@ -7,22 +7,23 @@ pub(crate) const TALK_ROLE: &str = "talk";
 /// The default user role from which roles without settings inherit.
 pub(crate) const DEFAULT_LOOK_ROLE: &str = "look";
 
-/// Built-in role definitions: `(name, default_settings_json, markdown_prompt)`.
+/// Built-in role and prompt definitions: `(name, preset_settings_json, prompt)`.
 /// A user-defined role with the same name takes precedence.
-pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 8] = [
+pub(crate) const BUILT_IN_ROLES: [(&str, Option<&str>, &str); 9] = [
     ("audit", None, include_str!("roles/audit.md")),
     ("debug", None, include_str!("roles/debug.md")),
     (
         "explore",
-        Some("{\n  \"like\": \"look\",\n  \"effort\": \"low\"\n}\n"),
+        Some("{\n  \"effort\": \"low\"\n}\n"),
         include_str!("roles/explore.md"),
     ),
+    (DEFAULT_LOOK_ROLE, None, DEFAULT_LOOK_PROMPT),
     ("plan", None, include_str!("roles/plan.md")),
     ("research", None, include_str!("roles/research.md")),
     ("review", None, include_str!("roles/review.md")),
     (
         TALK_ROLE,
-        Some("{\n  \"like\": \"look\",\n  \"view\": null\n}\n"),
+        Some("{\n  \"files\": \"none\"\n}\n"),
         include_str!("roles/talk.md"),
     ),
     ("test", None, include_str!("roles/test.md")),

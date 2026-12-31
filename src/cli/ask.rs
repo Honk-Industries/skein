@@ -154,9 +154,9 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         delegation: order.delegation.as_deref(),
         here: order.moves,
         subagent,
-        lead_bounds: job_lead_terms
-            .as_ref()
-            .map(|lt| (lt.access.reads.as_slice(), lt.access.writes.as_slice())),
+        lead: job_lead_terms.as_ref(),
+        prompt: job.and_then(|e| e.prompt.as_deref()),
+        lead_bounds: None,
     };
     let config = home()?.join(".config/skein");
     let say = order
@@ -168,8 +168,18 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             .role
             .as_deref()
             .unwrap_or_else(|| role::default_role(&config, &order.folder));
-        missing_role_error(&config, role, &order.folder)?;
-        let mut settled = Terms::first(&config, role, requested, &order.folder).map_err(|e| {
+        let settings_role = job.map_or(role, |job| {
+            if job.lead_role.is_empty() {
+                job.role.as_str()
+            } else {
+                job.lead_role.as_str()
+            }
+        });
+        if job.is_none() {
+            missing_role_error(&config, settings_role, &order.folder)?;
+        }
+        let mut settled =
+            Terms::first(&config, settings_role, requested, &order.folder).map_err(|e| {
             // Another route may be usable. It could also cost money, so only suggest where to look.
             let all = if order.route.is_none() {
                 choices(None, Some(role), None, false)
@@ -189,7 +199,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             }
         })?;
         settled.cfg.clarify |= order.clarify;
-        may_send(&config, role, order, &settled)?;
+        may_send(&config, settings_role, order, &mut settled)?;
         let location = match (&order.name, order.after) {
             _ if job.is_some() => subagent_location(job)?,
             (Some(name), after) => named_thread(role, name, after.is_some())?,
@@ -274,31 +284,26 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     let subagent = t.terms().filter(stays).map(Subagent::of);
     let requested = TermChanges {
         subagent,
-        lead_bounds: lead_terms
-            .as_ref()
-            .map(|lt| (lt.access.reads.as_slice(), lt.access.writes.as_slice())),
+        lead: lead_terms.as_ref(),
+        prompt: None,
+        lead_bounds: None,
         ..requested
     };
-    let mut settled = Terms::next(t.terms(), &config, &location.role, requested, &order.folder)
-        .map_err(|e| {
-            // A project role can disappear when the branch changes. A copy can continue in the user
-            // role it inherited from.
-            match t
-                .terms()
-                .and_then(|t| Some((t.origin.as_ref()?, Path::new(&t.folder))))
-            {
-                Some((o, folder)) if !role::all(&config, folder).contains(&location.role) => {
-                    Fail::from(e).hint(format!(
-                        "skein fork -r {} {}",
-                        o.like,
-                        location.command_argument()
-                    ))
-                }
-                _ => refused(e),
-            }
-        })?;
+    let settings_role = job
+        .filter(|job| !job.lead_role.is_empty())
+        .map_or(location.role.as_str(), |job| job.lead_role.as_str());
+    let mut settled =
+        Terms::next(t.terms(), &config, settings_role, requested, &order.folder)
+            .map_err(refused)?;
+    // Providers that already received a request from this thread are confirmed for it. This lets
+    // old threads continue without asking again about providers already in their history.
+    for provider in history_providers(&t) {
+        if !settled.terms.confirmed_providers.iter().any(|p| p == &provider) {
+            settled.terms.confirmed_providers.push(provider);
+        }
+    }
     settled.cfg.clarify |= order.clarify;
-    may_send(&config, &location.role, order, &settled)?;
+    may_send(&config, settings_role, order, &mut settled)?;
     let old_folder = t.terms().map(|terms| terms.folder.clone());
     let moved = old_folder
         .filter(|old| order.moves && *old != settled.terms.folder)
@@ -387,7 +392,12 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
 
 /// Check the subagents named with `-w` before anything is recorded, instead of having each of them
 /// fail separately.
-fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> Result<(), Fail> {
+fn may_send(
+    config: &Path,
+    role: &str,
+    order: &Order,
+    settled: &mut RunSettings,
+) -> Result<(), Fail> {
     if order.with.is_empty() {
         return Ok(());
     }
@@ -406,7 +416,7 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
         .into());
     }
     let here = Path::new(&settled.terms.folder);
-    let all = role::routes(config, role, here)?;
+    let all = role::configured_routes(config);
     let specs: Vec<_> = order
         .with
         .iter()
@@ -419,89 +429,62 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
         );
     }
     for spec in specs {
-        // Explicit route naming (`-w paid` or `-w @role/paid`) authorizes any route of the lead
-        // role; implicit route selection (`-w @role` without `/route`) must stay within the
-        // lead's subagent route policy, so metered routes are never picked implicitly.
-        let mut eligible_routes: Vec<String> = if spec.route.is_some() {
-            all.clone()
-        } else {
-            settled
-                .cfg
-                .subagents
-                .iter()
-                .map(|o| o.route.clone())
-                .collect()
-        };
-        let mut spec_default_route: Option<String> = None;
-        if let Some(spec_role_name) = spec.role {
-            check_name("role", spec_role_name)?;
-            let spec_role = role::open(config, spec_role_name, here)?;
-            if spec_role.from == role::From::Project
-                && !role::is_project_role_opted_in(
-                    &settled.cfg.allow_project_roles,
-                    spec_role_name,
-                    here,
-                )
-            {
-                return Err(Fail::from(format!(
-                    "project_role_not_opted_in: project role {spec_role_name:?} requires explicit opt-in in allow_project_roles"
-                ))
-                .hint(format!(
-                    "skein role -s delegate_roles={spec_role_name} -s allow_project_roles={spec_role_name} {role}"
-                )));
-            }
-            if spec_role.parts().0.is_none() {
-                return Err(
-                    format!("specialist role {spec_role_name:?} has no file access").into(),
-                );
-            }
-            eligible_routes.retain(|r| spec_role.routes.contains(r));
-            if eligible_routes.is_empty() {
-                return Err(format!(
-                    "specialist role {spec_role_name:?} shares no allowed subagent routes with role {role:?} (name an explicit route with -w @{spec_role_name}/ROUTE if permitted)"
-                )
-                .into());
-            }
-            spec_default_route = spec_role
-                .default_route()
-                .filter(|r| eligible_routes.iter().any(|e| e == r))
-                .map(str::to_string);
+        if let Some(spec_role) = spec.role {
+            role::check_prompt_name(spec_role)?;
+            role::prompt(config, spec_role, here).map_err(Fail::from)?;
         }
+        let provider_confirmed = |name: &str, settled: &RunSettings| -> Option<String> {
+            let cfg = role::route_file(config, name)?;
+            let provider = Route::of(name.to_string(), &cfg).provider();
+            let confirmed = settled
+                .terms
+                .confirmed_providers
+                .iter()
+                .any(|p| p == &provider)
+                || settled.terms.route.provider() == provider
+                || order.providers.iter().any(|p| p == &provider);
+            confirmed.then_some(provider)
+        };
         let chosen_route = match spec.route {
             Some(route_name) => {
-                if !eligible_routes.iter().any(|r| r == route_name) {
-                    let (mut message, candidates) = match spec.role {
-                        Some(spec_role) => (
-                            format!(
-                                "route {route_name:?} is not permitted by both role {role:?} and specialist role {spec_role:?}; eligible routes: {}",
-                                eligible_routes.join(", ")
-                            ),
-                            eligible_routes.clone(),
-                        ),
-                        None => (
-                            format!(
-                                "role {role:?} doesn't allow route {route_name:?}; allowed routes: {}",
-                                all.join(", ")
-                            ),
-                            all.clone(),
-                        ),
-                    };
-                    if let Some(did) = role::suggest_route(&candidates, route_name) {
+                if role::route_file(config, route_name).is_none() {
+                    let mut message =
+                        format!("route {route_name:?} doesn't exist or can't be read");
+                    if let Some(did) = role::suggest_route(&all, route_name) {
                         message.push_str(&format!("; did you mean {did:?}?"));
                     }
                     return Err(message.into());
                 }
                 route_name.to_string()
             }
-            None => spec_default_route
-                .or_else(|| {
-                    eligible_routes
-                        .iter()
-                        .find(|r| *r == &settled.terms.route.name)
-                        .cloned()
-                })
-                .or_else(|| eligible_routes.first().cloned())
-                .ok_or_else(|| format!("role {role:?} has no eligible subagent routes"))?,
+            None => {
+                let allowed = &settled.terms.access.subagent_models;
+                let confirmed: Vec<String> = allowed
+                    .iter()
+                    .filter(|r| provider_confirmed(r, settled).is_some())
+                    .cloned()
+                    .collect();
+                if let Some(route) = confirmed
+                    .iter()
+                    .find(|r| **r == settled.terms.route.name)
+                    .or_else(|| confirmed.first())
+                {
+                    route.clone()
+                } else if allowed.is_empty() {
+                    return Err(format!(
+                        "role {role:?} does not allow any subagent model; set subagents in the role"
+                    )
+                    .into());
+                } else {
+                    return Err(Fail::from(format!(
+                        "no confirmed provider is available for the allowed subagent models {}",
+                        allowed.join(", ")
+                    ))
+                    .hint(format!(
+                        "add --provider PROVIDER, or confirm one with skein set THREAD provider=PROVIDER"
+                    )));
+                }
+            }
         };
         if let Some(effort) = spec.effort {
             let route_cfg = role::route_file(config, &chosen_route)
@@ -520,8 +503,69 @@ fn may_send(config: &Path, role: &str, order: &Order, settled: &RunSettings) -> 
                 .into());
             }
         }
+        if let Some(provider) = provider_confirmed(&chosen_route, settled) {
+            if !settled.terms.confirmed_providers.iter().any(|p| p == &provider)
+                && settled.terms.route.provider() != provider
+            {
+                settled.terms.confirmed_providers.push(provider);
+            }
+        } else {
+            let provider = role::route_file(config, &chosen_route)
+                .map(|cfg| Route::of(chosen_route.clone(), &cfg).provider())
+                .unwrap_or_default();
+            if super::threads::is_interactive() {
+                if !super::prompt::ask_to_confirm(&format!(
+                    "\n{provider} hasn't received a subagent thread before.\nAllow this provider?"
+                ))? {
+                    return Err(Fail::from(
+                        "nothing was sent: you did not allow the new provider",
+                    ));
+                }
+            } else {
+                let hint = match &order.thread {
+                    Some(thread) => format!(
+                        "skein set {} provider={}",
+                        thread,
+                        super::threads::quote_argument(&provider)
+                    ),
+                    None => format!(
+                        "add --provider {}",
+                        super::threads::quote_argument(&provider)
+                    ),
+                };
+                return Err(Fail::from(format!(
+                    "provider {provider} is not confirmed for this thread"
+                ))
+                .hint(hint));
+            }
+            settled.terms.confirmed_providers.push(provider);
+        }
     }
     Ok(())
+}
+
+/// The providers that already received a model request from this thread, in order.
+fn history_providers(thread: &Thread) -> Vec<String> {
+    let mut route: Option<&Route> = None;
+    let mut out = Vec::new();
+    for record in &thread.records {
+        match record {
+            Record::Terms(terms) => route = Some(&terms.route),
+            Record::Intent {
+                effect: Effect::Model(_),
+                ..
+            } => {
+                if let Some(route) = route {
+                    let provider = route.provider();
+                    if !out.contains(&provider) {
+                        out.push(provider);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The new provider, if the thread was sent to other providers but never to this one.
@@ -1285,13 +1329,9 @@ impl Resume {
 /// Whether the estimated cost has reached the stop line of the role, so that no request can be sent
 /// until it is raised. As in the engine, this applies only while the thread uses a metered route,
 /// for which `spent` is known.
-fn is_at_stop_line(location: &ThreadLocation, t: &Thread, spent: &Spend) -> bool {
-    let stop = || {
-        let (config, terms) = (home().ok()?.join(".config/skein"), t.terms()?);
-        let role = role::open(&config, &location.role, Path::new(&terms.folder)).ok()?;
-        spent.is_at_stop_line(&role.parts().2).ok()
-    };
-    stop() == Some(true)
+fn is_at_stop_line(_location: &ThreadLocation, t: &Thread, spent: &Spend) -> bool {
+    t.terms()
+        .is_some_and(|terms| spent.is_at_stop_line(&terms.access.stop).ok() == Some(true))
 }
 
 pub fn resume(
@@ -1722,31 +1762,18 @@ pub fn run_subagent() -> Result<i32, Fail> {
     let config = home()?.join(".config/skein");
     let sender_folder = Path::new(&sender.folder);
     // Re-verify delegation policy inside the child process, as defense in depth against
-    // configuration drift.
-    if job.role != lead_role {
-        let lead_cfg = role::open(&config, &lead_role, sender_folder)?;
-        let spec_cfg = role::open(&config, &job.role, sender_folder)?;
-        if !job.by_user {
-            if !lead_cfg.auto_delegate {
-                return Err("role_selection_disabled: automatic specialist role selection is disabled for this role".into());
-            }
-            if !lead_cfg.delegate_roles.iter().any(|r| r == &job.role) {
-                return Err(format!(
-                    "role_not_allowed: role {:?} is not allowed for delegation by role {:?}",
-                    job.role, lead_role
-                )
-                .into());
-            }
-        }
-        if spec_cfg.from == role::From::Project
-            && !role::is_project_role_opted_in(
-                &lead_cfg.allow_project_roles,
-                &job.role,
-                sender_folder,
-            )
-        {
+    // configuration drift. Specialist prompts supply only text; access comes from the lead.
+    if job.role != lead_role && !job.by_user {
+        let allowed = sender.prompts.as_deref().unwrap_or(&[]);
+        let permitted = allowed.iter().any(|p| {
+            p == &job.role
+                || role::prompt(&config, p, sender_folder)
+                    .ok()
+                    .is_some_and(|prompt| prompt.name == job.role)
+        });
+        if !permitted {
             return Err(format!(
-                "project_role_not_opted_in: project role {:?} requires explicit user opt-in in allow_project_roles",
+                "role_not_allowed: prompt {:?} is not allowed for delegation by this thread",
                 job.role
             )
             .into());
@@ -1768,126 +1795,24 @@ pub fn run_subagent() -> Result<i32, Fail> {
         ..Order::default()
     };
     let mut turn_plan = plan(&order)?;
-    // Specialist roles are prompts: access and limits come from the recorded lead thread.
-    if job.role != lead_role {
-        let access = &sender.access;
-        turn_plan.settled.terms.access.reads = if job.web || job.search {
-            Vec::new()
-        } else {
-            access.reads.clone()
-        };
-        turn_plan.settled.terms.access.writes = if job.web || job.search || !job.changes {
-            Vec::new()
-        } else {
-            access.writes.clone()
-        };
-        turn_plan.settled.terms.access.limits = access.limits.clone();
-        turn_plan.settled.terms.access.stop = access.stop.clone();
-        turn_plan.settled.terms.access.command_seconds = access.command_seconds;
-        turn_plan.settled.terms.access.max_output_bytes = access.max_output_bytes;
-        if let Some(view) = turn_plan.settled.cfg.view.as_mut() {
-            view.read = turn_plan.settled.terms.access.reads.clone();
-            view.write = turn_plan.settled.terms.access.writes.clone();
-            view.timeout_seconds = access.command_seconds;
-            view.max_output_bytes = access.max_output_bytes;
-        }
-        turn_plan.settled.cfg.limits = Some(access.limits.clone());
-        if turn_plan.settled.cfg.spends_money() || turn_plan.settled.cfg.search.is_some() {
-            turn_plan.settled.cfg.stop = Some(access.stop.clone());
-        }
+    // Apply this subagent's share of the lead's turn limits. Its access, stop threshold and command
+    // bounds came from the lead's recorded terms.
+    let mut limits = sender.access.limits.clone();
+    limits.max_requests = job.requests;
+    if let Some(tool_calls) = job.tool_calls {
+        limits.max_tool_calls = tool_calls;
     }
-    // Intersect parent permissions with specialist restrictions and fail closed if the lead role
-    // cannot be read.
-    let lead_role_cfg = role::open(&config, &lead_role, sender_folder)?;
-    let (lead_view, lead_limits, lead_stop, _) = lead_role_cfg.parts();
-    if !lead_role_cfg
-        .routes
-        .contains(&turn_plan.settled.terms.route.name)
-    {
-        return Err(format!(
-            "route {:?} is not authorized by lead role {:?}",
-            turn_plan.settled.terms.route.name, lead_role
-        )
-        .into());
+    limits.max_wall_seconds = job.seconds;
+    limits.max_searches = job.searches;
+    if let Some(concurrency) = job.max_concurrency {
+        limits.max_subagent_concurrency = concurrency;
     }
-    if !job.route_explicit {
-        let route_name = &turn_plan.settled.terms.route.name;
-        let recorded_allows = sender
-            .access
-            .subagent_models
-            .iter()
-            .any(|m| m == route_name);
-        let lead_allowed_subagent = recorded_allows
-            || match lead_role_cfg.parts().3 {
-                Some(explicit) => explicit.contains(route_name),
-                None => route_name == &sender.route.name || !turn_plan.settled.cfg.spends_money(),
-            };
-        if !lead_allowed_subagent {
-            return Err(format!(
-                "route {route_name:?} is not authorized for subagents by lead role {lead_role:?}"
-            )
-            .into());
-        }
-    }
-    if let Some(view) = &mut turn_plan.settled.cfg.view {
-        if job.role != lead_role {
-            let intersected_reads =
-                role::intersect_canonical_paths(&sender.access.reads, &view.read);
-            if intersected_reads.is_empty() {
-                return Err("specialist role shares no readable directories with the lead".into());
-            }
-            let intersected_writes = if job.changes {
-                let w = role::intersect_canonical_paths(&sender.access.writes, &view.write);
-                if w.is_empty() {
-                    return Err(
-                        "specialist role shares no writable directories with the lead".into(),
-                    );
-                }
-                w
-            } else {
-                Vec::new()
-            };
-            view.read = intersected_reads.clone();
-            view.write = intersected_writes.clone();
-            turn_plan.settled.terms.access.reads = intersected_reads;
-            turn_plan.settled.terms.access.writes = intersected_writes;
-        }
-        if let Some(lv) = lead_view {
-            view.timeout_seconds = view.timeout_seconds.min(lv.timeout_seconds);
-            view.max_output_bytes = view.max_output_bytes.min(lv.max_output_bytes);
-        }
-    }
-    // Online subagents also inherit tightened timeout/output bounds from the lead's view.
-    if let (Some(pages), Some(lv)) = (&mut turn_plan.settled.cfg.pages, lead_view) {
-        pages.timeout_seconds = pages.timeout_seconds.min(lv.timeout_seconds);
-        pages.max_output_bytes = pages.max_output_bytes.min(lv.max_output_bytes);
-    }
-    // Intersect turn limits with lead role limits as well.
-    let limits = turn_plan.settled.cfg.limits.get_or_insert_default();
-    limits.max_requests = limits.max_requests.min(lead_limits.max_requests);
-    limits.max_tool_calls = limits.max_tool_calls.min(lead_limits.max_tool_calls);
-    limits.max_wall_seconds = limits.max_wall_seconds.min(lead_limits.max_wall_seconds);
-    limits.max_searches = limits.max_searches.min(lead_limits.max_searches);
-    // Tighter spending threshold wins, so a specialist can never raise the shared stop line. The
-    // default stop is materialized first when the specialist has no explicit `stop` field.
-    if turn_plan.settled.cfg.spends_money() || turn_plan.settled.cfg.search.is_some() {
-        let spec_stop = turn_plan.settled.cfg.stop.get_or_insert_default();
-        if let (Ok((lw, ls)), Ok((sw, ss))) = (lead_stop.amounts(), spec_stop.amounts()) {
-            if lw < sw {
-                spec_stop.warn_usd = lead_stop.warn_usd.clone();
-            }
-            if ls < ss {
-                spec_stop.stop_usd = lead_stop.stop_usd.clone();
-            }
-            if let Ok((fw, fs)) = spec_stop.amounts() {
-                if fw > fs {
-                    spec_stop.warn_usd = spec_stop.stop_usd.clone();
-                }
-            }
-        }
-    }
-    // Final invariant check: a subagent never gets more access than its lead, even if settings
-    // changed.
+    turn_plan.settled.terms.access.limits = limits.clone();
+    turn_plan.settled.terms.access.stop = sender.access.stop.clone();
+    turn_plan.settled.cfg.limits = Some(limits);
+    turn_plan.settled.cfg.stop = Some(sender.access.stop.clone());
+    // Final invariant check: a subagent never gets more access than its lead, even if the lead's
+    // access changed after the subagent started.
     let own = &turn_plan.settled.terms;
     let covered = |allowed: &[String], path: &str| {
         allowed
@@ -1905,7 +1830,28 @@ pub fn run_subagent() -> Result<i32, Fail> {
             .iter()
             .any(|w| !covered(&sender.access.writes, w))
     {
-        return Err("the role now allows more access than the lead has".into());
+        return Err("the subagent would have more access than its lead".into());
+    }
+    let route_name = &turn_plan.settled.terms.route.name;
+    if !job.route_explicit && !sender.access.subagent_models.iter().any(|m| m == route_name) {
+        return Err(format!(
+            "route {route_name:?} is not authorized for subagents by this thread"
+        )
+        .into());
+    }
+    let route_cfg = role::route_file(&config, route_name)
+        .ok_or_else(|| format!("route {route_name:?} doesn't exist or can't be read"))?;
+    let provider = Route::of(route_name.clone(), &route_cfg).provider();
+    let confirmed = sender
+        .confirmed_providers
+        .iter()
+        .any(|p| p == &provider)
+        || sender.route.provider() == provider;
+    if !confirmed {
+        return Err(format!(
+            "provider {provider} is not confirmed for this thread; nothing was sent"
+        )
+        .into());
     }
     if let Some(who) = &turn_plan.new_provider {
         return Err(format!(
@@ -2570,7 +2516,7 @@ fn choices(
         .or(role)
         .unwrap_or_else(|| role::default_role(&config, &here));
     missing_role_error(&config, role, &here)?;
-    let names = role::routes(&config, role, &here)?;
+    let names = role::configured_routes(&config);
     let role_default = role::open(&config, role, &here)
         .ok()
         .and_then(|role| role.default_route().map(str::to_string));
@@ -2805,6 +2751,8 @@ fn record_terms(
     route: Option<String>,
     effort: Option<String>,
     delegation: Option<String>,
+    providers: Vec<String>,
+    accept_metered: bool,
 ) -> Result<i32, Fail> {
     let turn_plan = plan(&Order {
         thread: Some(
@@ -2816,6 +2764,8 @@ fn record_terms(
         route,
         effort,
         delegation,
+        providers,
+        accept_metered,
         folder: PathBuf::from("/"),
         ..Order::default()
     })?;
@@ -2840,7 +2790,14 @@ pub fn effort(g: &Arguments) -> Result<i32, Fail> {
         .map(|name| threads::find_thread(name))
         .transpose()?;
     if let (Some(location), Some(level)) = (&location, g.operands.get(1)) {
-        return record_terms(location, None, Some(level.clone()), None);
+        return record_terms(
+            location,
+            None,
+            Some(level.clone()),
+            None,
+            Vec::new(),
+            false,
+        );
     }
     let all = choices(location.as_ref(), g.value("-r"), None, false)?;
     let selected = all
@@ -2896,14 +2853,10 @@ pub fn model(g: &Arguments) -> Result<i32, Fail> {
                 .or_else(|| std::env::current_dir().ok())
                 .unwrap_or_default();
             let named = location.as_ref().map(|p| p.role.as_str()).or(g.value("-r"));
-            let grants = role::permission_source(
-                &config,
-                named.unwrap_or_else(|| role::default_role(&config, &here)),
-                &here,
-            );
+            let role_name = named.unwrap_or_else(|| role::default_role(&config, &here));
             write_stdout(&format!(
                 "{}\n",
-                json!({"skein_model": 1, "routes": all, "in": grants})
+                json!({"skein_model": 1, "routes": all, "in": role_name})
             ))?;
             return Ok(0);
         }
@@ -2922,7 +2875,7 @@ pub fn model(g: &Arguments) -> Result<i32, Fail> {
             write_stdout(&format!("{mark} {:wide$}  {what}\n", text(row, "name")))?;
         }
         if all.iter().any(|row| row["add"].is_string()) {
-            write_stderr("to allow a route marked with -, use: skein add -r ROLE NAME");
+            write_stderr("to add a route marked with -, use: skein add NAME");
         }
         return Ok(0);
     };
@@ -2937,6 +2890,8 @@ pub fn model(g: &Arguments) -> Result<i32, Fail> {
         Some(route.clone()),
         g.value("-e").map(str::to_string),
         None,
+        g.values_of("--provider").to_vec(),
+        g.has_flag("--accept-metered"),
     )
 }
 
@@ -2946,7 +2901,14 @@ pub fn delegate(g: &Arguments) -> Result<i32, Fail> {
     let style = g.operands.get(1).map(String::as_str);
     if let (Some(thread_name), Some(style)) = (thread_name, style) {
         let location = threads::find_thread(thread_name)?;
-        return record_terms(&location, None, None, Some(style.to_string()));
+        return record_terms(
+            &location,
+            None,
+            None,
+            Some(style.to_string()),
+            Vec::new(),
+            false,
+        );
     }
     if thread_name.is_some() && g.value("-r").is_some() {
         return Err("a thread keeps its role; -r can't be combined with a thread".into());

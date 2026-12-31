@@ -400,6 +400,16 @@ impl TerminalOutput {
                 }
             }
             // The queries are printed with the call, and the number of searches at the end.
+            Event::Instructions { instructions } => {
+                for instruction in *instructions {
+                    write_stderr(&format!(
+                        "  instructions: {} ({} bytes, sha256 {})",
+                        line(&instruction.path),
+                        instruction.bytes,
+                        &instruction.sha256[..instruction.sha256.len().min(12)]
+                    ));
+                }
+            }
             Event::Search { .. } => {}
             Event::Undone { .. } | Event::Shortened { kept_tokens: None } => {}
             Event::Shortened { .. } => {

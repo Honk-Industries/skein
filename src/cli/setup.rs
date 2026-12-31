@@ -128,6 +128,9 @@ pub fn may_change(config: &Path) -> bool {
             Ok(role) => role,
             Err(_) => continue,
         };
+        if matches!(role["files"].as_str(), Some("edit" | "change")) {
+            return true;
+        }
         let writable = role["view"]["write"].as_array();
         if writable.is_some_and(|folders| !folders.is_empty()) {
             return true;
@@ -227,7 +230,7 @@ fn convert_roles(config: &Path, interactive: bool) -> Result<(), Fail> {
         if !legacy {
             continue;
         }
-        // Follow a `like` chain so that the converted preset names the same settings.
+        // Follow a `like` chain so that the converted preset names the same effective settings.
         let mut chain = vec![value.clone()];
         let mut parent = value
             .get("like")
@@ -296,32 +299,51 @@ fn convert_roles(config: &Path, interactive: bool) -> Result<(), Fail> {
         if let Some(model) = &model {
             out.insert("model".into(), json!(model));
         }
-        if let Some(view) = value.get("view") {
-            if view.is_null() {
-                out.insert("files".into(), json!("none"));
-            } else {
-                let writes = view["write"].as_array().map(Vec::len).unwrap_or(0);
-                out.insert(
-                    "files".into(),
-                    json!(if writes > 0 { "edit" } else { "read" }),
+        let mut limits = serde_json::Map::new();
+        let view = value.get("view");
+        if view.is_none() || view.is_some_and(Value::is_null) {
+            out.insert("files".into(), json!("none"));
+        } else if let Some(view) = view {
+            let view_read: Vec<String> = view["read"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            let view_write: Vec<String> = view["write"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect();
+            if let Some(other) = view_write.iter().find(|p| p.as_str() != ".") {
+                eprintln!(
+                    "role {} cannot be converted automatically: it can change {other:?}, but a preset can change only the thread directory; left unchanged",
+                    short(&file)
                 );
-                let extra: Vec<String> = view["read"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .filter_map(Value::as_str)
-                    .filter(|p| *p != ".")
-                    .map(str::to_string)
-                    .collect();
-                if !extra.is_empty() {
-                    out.insert("also_read".into(), json!(extra));
-                }
-                if let Some(t) = view["timeout_seconds"].as_u64() {
-                    out.insert("command_seconds".into(), json!(t));
-                }
+                continue;
+            }
+            out.insert(
+                "files".into(),
+                json!(if view_write.is_empty() { "read" } else { "edit" }),
+            );
+            let extra: Vec<String> = view_read
+                .iter()
+                .filter(|p| p.as_str() != ".")
+                .cloned()
+                .collect();
+            if !extra.is_empty() {
+                out.insert("also_read".into(), json!(extra));
+            }
+            if let Some(t) = view["timeout_seconds"].as_u64() {
+                limits.insert("command_seconds".into(), json!(t));
+            }
+            if let Some(t) = view["max_output_bytes"].as_u64() {
+                limits.insert("output_bytes".into(), json!(t));
             }
         }
-        let mut limits = serde_json::Map::new();
         if let Some(old_limits) = value["limits"].as_object() {
             for (old_key, new_key) in [
                 ("max_requests", "requests"),
@@ -335,9 +357,6 @@ fn convert_roles(config: &Path, interactive: bool) -> Result<(), Fail> {
                     limits.insert(new_key.into(), v.clone());
                 }
             }
-        }
-        if let Some(t) = out.remove("command_seconds") {
-            limits.insert("command_seconds".into(), t);
         }
         if let Some(v) = value["subagents"].as_array() {
             out.insert("subagents".into(), json!(v));
@@ -358,6 +377,11 @@ fn convert_roles(config: &Path, interactive: bool) -> Result<(), Fail> {
         }
         if let Some(prompts) = value.get("delegate_roles") {
             out.insert("prompts".into(), prompts.clone());
+        }
+        if value.get("auto_delegate").and_then(Value::as_bool) == Some(false)
+            && !out.contains_key("delegation")
+        {
+            out.insert("delegation".into(), json!("manual"));
         }
         if !limits.is_empty() {
             out.insert("limits".into(), Value::Object(limits));
@@ -384,9 +408,7 @@ fn convert_roles(config: &Path, interactive: bool) -> Result<(), Fail> {
             write_stdout("run skein config in a terminal to write the converted role files\n")?;
         }
     }
-    if changed && !interactive {
-        // The diff above is the only change; no file is written without confirmation.
-    }
+    let _ = changed;
     Ok(())
 }
 
@@ -475,24 +497,32 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
             all.extend(paid);
             all.extend(chatgpt_routes);
         }
-        let mut role = json!({"routes": all, "view": {"read": ["."]},
+        let model = all.first().cloned();
+        let mut role = json!({"files": "read",
             "system_prompt": skein::prompts::roles::DEFAULT_LOOK_PROMPT,
-            "limits": {"max_requests": 20, "max_tool_calls": 40, "max_wall_seconds": 600}});
+            "limits": {"requests": 20, "commands": 40, "seconds": 600}});
+        if let Some(model) = &model {
+            role["model"] = json!(model);
+        }
         if !sandbox::SANDBOX_AVAILABLE {
             write_stdout(
                 "On this system, Skein currently supports conversation only, because sandboxing is not implemented.\n",
             )?;
-            role = json!({"routes": role["routes"], "view": null,
+            role = json!({"files": "none",
                 "system_prompt": skein::prompts::roles::DEFAULT_LOOK_NO_SANDBOX_PROMPT});
+            if let Some(model) = &model {
+                role["model"] = json!(model);
+            }
         }
         write_new(&config, "roles/look.json", &role)?;
     }
 
     if sandbox::SANDBOX_AVAILABLE && !may_change(&config) {
         // The only default role that can change files. It is used only if the user names it.
-        if let Ok(routes) = role::routes(&config, "look", Path::new("/")) {
+        let configured = role::configured_routes(&config);
+        if !configured.is_empty() {
             // The directories in the home directory in which build tools store dependencies.
-            let mut read = vec![".".to_string()];
+            let mut also_read = Vec::new();
             for relative in [".cargo/registry", ".local/share/mise/installs"] {
                 let Ok(home_dir) = home() else {
                     continue;
@@ -502,91 +532,51 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
                     continue;
                 }
                 if let Some(path) = folder.to_str() {
-                    read.push(path.to_string());
+                    also_read.push(path.to_string());
                 }
             }
-            let role = json!({"routes": routes, "view": {"read": read, "write": ["."], "timeout_seconds": 300},
+            let mut role = json!({
+                "model": configured[0],
+                "files": "edit",
                 "system_prompt": skein::prompts::roles::DEFAULT_EDIT_PROMPT,
-                "limits": {"max_requests": 40, "max_tool_calls": 80, "max_wall_seconds": 1800}});
+                "limits": {"requests": 40, "commands": 80, "seconds": 1800, "command_seconds": 300}
+            });
+            if !also_read.is_empty() {
+                role["also_read"] = json!(also_read);
+            }
             write_new(&config, "roles/edit.json", &role)?;
         }
     }
 
-    // The routes with their status, and the roles to which each status applies.
-    let mut found: Vec<(String, String, Vec<String>)> = Vec::new();
+    // Each configured route with its status. Model selection is independent of roles.
     let mut usable = false;
-    for role_name in role::user_roles(&config) {
-        let role_routes = match role::routes(&config, &role_name, Path::new("/")) {
-            Ok(routes) => routes,
-            Err(e) => {
-                write_stdout(&format!(
-                    "{role_name}: not usable: {}\n",
-                    single_line(plain(&e))
-                ))?;
-                continue;
-            }
-        };
-        for route_name in role_routes {
-            let settings = role::settings(&config, &role_name, Some(&route_name), Path::new("/"));
-            let state = match settings {
-                Ok((cfg, _)) => match role::check_route_readiness(&config, &cfg.route) {
-                    RouteReadiness::Ready => {
-                        usable = true;
-                        if cfg.spends_money() {
-                            "ready, metered".to_string()
-                        } else {
-                            "ready".to_string()
-                        }
+    for route_name in role::configured_routes(&config) {
+        let state = match role::route_file(&config, &route_name) {
+            Some(route) => match role::check_route_readiness(&config, &route) {
+                RouteReadiness::Ready => {
+                    usable = true;
+                    if route.spends_money() {
+                        "ready, metered".to_string()
+                    } else {
+                        "ready".to_string()
                     }
-                    RouteReadiness::UnverifiableOffline(_) => {
-                        usable = true;
-                        if cfg.spends_money() {
-                            "ready (offline unchecked), metered".to_string()
-                        } else {
-                            "ready (offline unchecked)".to_string()
-                        }
-                    }
-                    RouteReadiness::NotReady(reason) => format!(
-                        "not ready: {}",
-                        single_line(plain(&route_problem(&routes, &route_name, reason)))
-                    ),
-                },
-                Err(e) => format!(
-                    "not ready: {}",
-                    single_line(plain(&route_problem(&routes, &route_name, e)))
-                ),
-            };
-            let mut grouped = false;
-            for (found_route, found_state, roles) in &mut found {
-                if *found_route == route_name && *found_state == state {
-                    roles.push(role_name.clone());
-                    grouped = true;
-                    break;
                 }
-            }
-            if !grouped {
-                found.push((route_name, state, vec![role_name.clone()]));
-            }
-        }
-    }
-    // Combine routes with the same status into one line.
-    let mut lines: Vec<(String, String, Vec<String>)> = Vec::new();
-    for (route, state, roles) in &found {
-        let roles = roles.join(", ");
-        let mut grouped = false;
-        for (line_roles, line_state, line_routes) in &mut lines {
-            if *line_roles == roles && *line_state == *state {
-                line_routes.push(route.clone());
-                grouped = true;
-                break;
-            }
-        }
-        if !grouped {
-            lines.push((roles, state.clone(), vec![route.clone()]));
-        }
-    }
-    for (roles, state, routes) in &lines {
-        write_stdout(&format!("{roles} with {}: {state}\n", routes.join(", ")))?;
+                RouteReadiness::UnverifiableOffline(_) => {
+                    usable = true;
+                    if route.spends_money() {
+                        "ready (offline unchecked), metered".to_string()
+                    } else {
+                        "ready (offline unchecked)".to_string()
+                    }
+                }
+                RouteReadiness::NotReady(reason) => format!(
+                    "not ready: {}",
+                    single_line(plain(&route_problem(&routes, &route_name, reason)))
+                ),
+            },
+            None => "not ready: cannot be read".to_string(),
+        };
+        write_stdout(&format!("{route_name}: {state}\n"))?;
     }
     for name in names(&config.join("search")) {
         let checked = role::search_file(&config, &name)
@@ -610,14 +600,6 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
         write_stdout(
             "Claude subscription: detected claude — run skein config in a terminal to confirm extra usage is off and enable Claude routes\n",
         )?;
-    }
-    let mut unnamed = names(&routes);
-    unnamed.retain(|route_name| !found.iter().any(|f| f.0 == *route_name));
-    if let Some(first) = unnamed.first() {
-        write_stdout(&format!(
-            "no role allows {} yet; to add it to look: skein add -r look {first}\n",
-            unnamed.join(", ")
-        ))?;
     }
     for (plan_name, is_claude) in [("Claude", true), ("ChatGPT", false)] {
         let mut present_models = Vec::new();

@@ -1377,20 +1377,7 @@ impl App {
                     return;
                 }
                 let role_name = self.thread_role(&agent);
-                let files = self
-                    .world
-                    .roles()
-                    .into_iter()
-                    .find(|r| r.name == role_name)
-                    .and_then(|r| r.files);
-                let Some(files) = files else {
-                    if agent.busy() {
-                        self.note = Some(format!("{} is still working.", agent.name));
-                        return;
-                    }
-                    self.open_role_switch_confirm(&who, None);
-                    return;
-                };
+                let files = agent.files;
                 if files == Files::None {
                     self.go(Destination::Role(Some(who.clone()), role_name));
                     self.note = Some("No file access. Choose Access to allow files.".into());

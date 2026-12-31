@@ -41,6 +41,10 @@ pub(super) fn protected_files_rule() -> String {
     rules.push_str(&format!("  (regex #\"\\.{}(/|$)\")\n", any_case(&["git"])));
     rules.push_str(&format!("  (regex #\"/{}$\")\n", any_case(&["head"])));
     rules.push_str(&format!("  (regex #\"/\\.{}$\")\n", any_case(&["cargo"])));
+    rules.push_str(&format!(
+        "  (regex #\"/{}$\")\n",
+        any_case(&["AGENTS.md"])
+    ));
     let mut directories = Vec::new();
     for name in PROTECTED_NAMES {
         let Some(directory) = name.strip_prefix('.') else {
@@ -61,7 +65,7 @@ pub(super) fn protected_files_rule() -> String {
 /// `protected_files_rule`.
 pub(super) fn is_protected(name: &str) -> bool {
     let name = name.to_lowercase();
-    if is_secret(&name) || name.ends_with(".git") {
+    if is_secret(&name) || name.ends_with(".git") || name == "agents.md" {
         return true;
     }
     PROTECTED_NAMES.contains(&name.as_str())
@@ -301,6 +305,9 @@ mod tests {
         }
         for name in ["git", "head.txt", ".cargo2", ".vscode-old", "mcp.json"] {
             assert!(!is_protected(name), "ordinary name {name}");
+        }
+        for name in ["AGENTS.md", "agents.md", "Agents.MD"] {
+            assert!(is_protected(name), "instruction file {name}");
         }
     }
 }

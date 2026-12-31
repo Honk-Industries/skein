@@ -102,6 +102,7 @@ pub struct ThreadHistory {
     folder: String,
     reach: String,
     blind: bool,
+    files: Files,
     view_notice: Option<String>,
     /// Whether the last failure was reported because the user stopped the step.
     stopped: bool,
@@ -266,6 +267,7 @@ impl ThreadHistory {
             folder: String::new(),
             reach: String::new(),
             blind: false,
+            files: Files::None,
             view_notice: None,
             stopped: false,
             route: None,
@@ -595,6 +597,7 @@ impl ThreadHistory {
                     now: now.into(),
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    files: self.files,
                     view_notice: self.view_notice.clone(),
                 });
             }
@@ -615,6 +618,7 @@ impl ThreadHistory {
                     now,
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    files: self.files,
                     view_notice: self.view_notice.clone(),
                 });
             }
@@ -630,6 +634,7 @@ impl ThreadHistory {
                     now,
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    files: self.files,
                     view_notice: self.view_notice.clone(),
                 });
             }
@@ -898,6 +903,17 @@ impl ThreadHistory {
         self.reach.clone_from(&reach);
         self.permissions.clone_from(&sees);
         self.blind = reads.is_empty();
+        self.files = if writes.is_empty() {
+            if reads.is_empty() {
+                Files::None
+            } else {
+                Files::Read
+            }
+        } else if writes.contains(&folder) {
+            Files::Change
+        } else {
+            Files::ChangeElsewhere
+        };
         self.view_notice.clone_from(&notice);
         self.answers = Some((model.into(), text(value, "base_url")?.into()));
         if self.open.is_some() {
@@ -910,6 +926,7 @@ impl ThreadHistory {
                     now,
                     reach,
                     blind: self.blind,
+                    files: self.files,
                     view_notice: notice,
                 });
             } else if notice_changed {
@@ -918,6 +935,7 @@ impl ThreadHistory {
                     now: String::new(),
                     reach,
                     blind: self.blind,
+                    files: self.files,
                     view_notice: notice,
                 });
             }
@@ -970,6 +988,7 @@ impl ThreadHistory {
                 route,
                 reach: self.reach.clone(),
                 blind: self.blind,
+                files: self.files,
                 lead,
                 timed: value["at"].is_u64(),
             });
@@ -979,6 +998,7 @@ impl ThreadHistory {
                     now: String::new(),
                     reach: self.reach.clone(),
                     blind: self.blind,
+                    files: self.files,
                     view_notice: Some(notice),
                 });
             }

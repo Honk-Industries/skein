@@ -31,8 +31,8 @@ impl Command {
 pub(super) const COMMANDS: &[Command] = &[
     Command {
         name: "add",
-        usage: "[-jl] [-n name] [-r role] [-t tier] model[@provider][:effort]",
-        options: &["-j", "-l", "-n:", "-r:", "-t:"],
+        usage: "[-jl] [-n name] [-t tier] model[@provider][:effort]",
+        options: &["-j", "-l", "-n:", "-t:"],
         takes: &["a model or a route"],
         optional_operands: 0,
         run: super::add::add,
@@ -134,8 +134,8 @@ pub(super) const COMMANDS: &[Command] = &[
     },
     Command {
         name: "model",
-        usage: "[-aj] [-e effort] [-r role] [thread [route]]",
-        options: &["-a", "-e:", "-j", "-r:"],
+        usage: "[-aj] [-e effort] [-r role] [--accept-metered] [--provider provider] [thread [route]]",
+        options: &["-a", "-e:", "-j", "-r:", "--accept-metered", "--provider+"],
         takes: &["a thread", "a route"],
         optional_operands: 2,
         run: super::ask::model,

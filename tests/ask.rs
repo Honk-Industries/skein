@@ -1,6 +1,7 @@
 //! `skein ask` with the real program, a temporary home directory and a mock model on this computer.
 //! `view.rs` tests the commands run by a model.
 
+mod support;
 use serde_json::{json, Value};
 use skein::config::{DelegationStyle, StopConfig};
 use skein::engine::{execute, CancelBoundary, CrashStep, RunAction, RunOptions};
@@ -42,6 +43,11 @@ impl Home {
     fn write(&self, file: &str, v: &Value) {
         let f = self.config().join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let v = if file.starts_with("roles/") && file.ends_with(".json") {
+            support::preset_role(v)
+        } else {
+            v.clone()
+        };
         fs::write(f, v.to_string()).unwrap();
     }
     fn command(&self, args: &[&str]) -> Command {

@@ -36,6 +36,11 @@ pub fn take(context: &mut Context, record: &Record) {
             let measured = context.measured.take().unwrap_or(0);
             context.estimated = context.estimated.saturating_add(measured);
         }
+        Record::Instructions { instructions } => {
+            for instruction in instructions {
+                context.add(instruction.text.len() + instruction.path.len() + 200);
+            }
+        }
         Record::Say {
             text,
             piped,

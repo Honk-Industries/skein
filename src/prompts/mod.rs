@@ -35,11 +35,13 @@ pub enum PromptVersion {
     V3 = 3,
     /// Record access in a history note instead of the exec tool description.
     V4 = 4,
+    /// Include journaled instruction files as a clearly marked history note.
+    V5 = 5,
 }
 
 impl PromptVersion {
     /// The version stamped onto all newly constructed live model requests.
-    pub const CURRENT: Self = Self::V4;
+    pub const CURRENT: Self = Self::V5;
 
     /// Only historical requests included partial subagent responses.
     pub(crate) fn includes_drafts(self) -> bool {
@@ -71,6 +73,7 @@ impl PromptVersion {
             Some(2) => Ok(Self::V2),
             Some(3) => Ok(Self::V3),
             Some(4) => Ok(Self::V4),
+            Some(5) => Ok(Self::V5),
             _ => Err(format!("unsupported prompt_version: {raw}")),
         }
     }

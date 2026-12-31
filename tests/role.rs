@@ -1575,7 +1575,6 @@ fn explore_builtin_and_easy_specialist_wiring() {
     let here = home.0.join("work");
     let explore = skein::role::open(&config, "explore", &here).unwrap();
     assert_eq!(explore.from, skein::role::From::Skein);
-    assert_eq!(explore.like.as_deref(), Some("look"));
     assert_eq!(
         explore.about.as_deref(),
         Some("Fast read-only codebase reconnaissance")
@@ -1593,7 +1592,7 @@ fn explore_builtin_and_easy_specialist_wiring() {
             limits.max_tool_calls,
             limits.max_wall_seconds
         ),
-        (10, 30, 600)
+        (20, 40, 600)
     );
     let view = cfg.view.unwrap();
     assert!(!view.read.is_empty() && view.write.is_empty());

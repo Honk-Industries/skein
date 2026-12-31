@@ -247,6 +247,7 @@ pub struct Agent {
     /// excluded directory.
     pub view_notice: Option<String>,
     blind: bool,
+    pub files: Files,
     pub state: State,
     pub since: Ms,
     pub last: Ms,
@@ -497,6 +498,7 @@ impl Model {
             route,
             reach,
             blind,
+            files,
             lead,
             timed,
         } = &event.ev
@@ -527,6 +529,7 @@ impl Model {
                 reach: reach.clone(),
                 view_notice: None,
                 blind: *blind,
+                files: *files,
                 state: State::Working,
                 since: event.at,
                 last: event.at,
@@ -640,10 +643,12 @@ impl Model {
                 now,
                 reach,
                 blind,
+                files,
                 view_notice,
             } => {
                 agent.reach.clone_from(reach);
                 agent.blind = *blind;
+                agent.files = *files;
                 agent.view_notice.clone_from(view_notice);
                 if *what != "notice" {
                     put(agent, Entry::Moved(what, now.clone()));

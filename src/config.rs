@@ -43,23 +43,13 @@ pub struct Offer {
     pub words: String,
 }
 
-/// An eligible specialist role that a lead may select for a subagent, with its compact description
-/// and resolved intersection bounds.
+/// A prompt that a lead may select for a subagent. It supplies only a prompt and a suggested
+/// effort; access and limits come from the lead.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpecialistOffer {
     pub role: String,
     pub summary: String,
-    pub routes: Vec<String>,
-    pub preferred_route: Option<String>,
-    pub preferred_effort: Option<String>,
-    pub can_read: bool,
-    pub can_write: bool,
-    pub web: bool,
-    pub search: bool,
-    pub max_requests: u32,
-    pub max_tool_calls: u32,
-    pub max_wall_seconds: u64,
-    pub max_concurrency: u32,
+    pub effort: Option<String>,
 }
 
 /// Spending thresholds per thread, based on an estimate. This is not a cap; only a limit on the
