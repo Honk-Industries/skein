@@ -5,6 +5,7 @@
 
 #![cfg_attr(not(target_os = "macos"), allow(dead_code))]
 
+#[cfg(target_os = "macos")]
 mod macos;
 mod rules;
 #[cfg(target_os = "macos")]
@@ -546,5 +547,26 @@ mod tests {
             let _guard = install_test_sandbox(None, Some(probe.to_str().unwrap()));
             assert_eq!(View::open(&cfg, None).unwrap_err(), UNSUPPORTED);
         }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn commands_are_unavailable_off_macos() {
+        let view = View {
+            folders: Vec::new(),
+            writes: Vec::new(),
+            own: Vec::new(),
+            keys: Vec::new(),
+            timeout: Duration::from_secs(1),
+            max_output: 4096,
+            held: false,
+            pages: false,
+        };
+        assert!(!SANDBOX_AVAILABLE);
+        assert_eq!(
+            view.run("true", Duration::from_secs(1), || false)
+                .unwrap_err(),
+            UNSUPPORTED
+        );
     }
 }
