@@ -8,6 +8,8 @@ resource usage reporting, protected-file retention, and cancellation. All
 commands are local and offline.
 """
 
+import errno
+import fcntl
 import json
 import os
 import re
@@ -22,6 +24,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 PROBE = BUILD / "sandbox_probe"
+SHIM_PROBE = BUILD / "osshim_probe"
 DIFF_DIR = ROOT / "diff"
 DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
 
@@ -39,6 +42,19 @@ def build():
             str(ROOT / "tests/sandbox_probe.cob"),
             str(ROOT / "src/sandbox.cob"),
             str(ROOT / "src/json.cob"),
+            str(ROOT / "src/osshim.c"),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        [
+            "cc",
+            "-O2",
+            "-o",
+            str(SHIM_PROBE),
+            str(ROOT / "tests/osshim_probe.c"),
             str(ROOT / "src/osshim.c"),
         ],
         check=True,
@@ -104,15 +120,17 @@ class SandboxTests(unittest.TestCase):
             return {"ok": False, "error": lines[0][8:]}
         self.fail(f"unexpected sandbox probe output: {out.stdout!r} {out.stderr!r}")
 
-    def rust_run(self, limit_ms=5000, cred=None, tmp=None):
+    def rust_run(self, limit_ms=5000, cred=None, tmp=None, extra_env=None):
         args = [str(DIFF), "sandbox-run", str(self.cfg), str(self.cmd), str(limit_ms)]
         if cred:
             args.append(str(cred))
         env = dict(os.environ, TMPDIR=str(tmp or self.tmp))
+        if extra_env:
+            env.update(extra_env)
         out = subprocess.run(args, env=env, capture_output=True, text=True, check=True).stdout
         return json.loads(out)
 
-    def cobol_run(self, limit_ms=5000, cred=None, tmp=None, popen=False):
+    def cobol_run(self, limit_ms=5000, cred=None, tmp=None, popen=False, extra_env=None):
         env = dict(
             os.environ,
             TMPDIR=str(tmp or self.tmp),
@@ -122,6 +140,8 @@ class SandboxTests(unittest.TestCase):
         )
         if cred:
             env["SANDBOX_CRED"] = str(cred)
+        if extra_env:
+            env.update(extra_env)
         if popen:
             return subprocess.Popen(
                 [str(PROBE)], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
@@ -407,6 +427,81 @@ class SandboxTests(unittest.TestCase):
         self.write_cmd(f"echo a > {self.work}/a; echo b > {second}/b; cat {self.work}/a {second}/b")
         self.assert_same_run()
         self.assertEqual((second / "b").read_text().strip(), "b")
+
+    def test_confined_environment_does_not_inherit_parent(self):
+        self.write_cfg()
+        self.write_cmd('printf \'%s\' "${SKEIN_TEST_SECRET_MARKER:-}"')
+        extra = {"SKEIN_TEST_SECRET_MARKER": "secret"}
+        rust = self.rust_run(extra_env=extra)
+        cobol = self.cobol_run(extra_env=extra)
+        self.assertTrue(rust["ok"], rust)
+        self.assertTrue(cobol["ok"], cobol)
+        self.assertEqual(bytes.fromhex(rust["output_hex"]), b"", rust)
+        self.assertEqual(bytes.fromhex(cobol["output_hex"]), b"", cobol)
+        self.assertEqual(cobol["output_hex"], rust["output_hex"])
+
+    def test_read_stdin_rejects_truncation(self):
+        cases = [
+            (b"abc", 3, f"RC 0 LEN 3 DATA 616263\n"),
+            (b"abcd", 3, f"RC {errno.EMSGSIZE} LEN 3 DATA 616263\n"),
+            (b"", 3, "RC 0 LEN 0 DATA \n"),
+            (b"abcd", 0, f"RC {errno.EMSGSIZE} LEN 0 DATA \n"),
+            (b"abc", 10, "RC 0 LEN 3 DATA 616263\n"),
+        ]
+        for data, limit, expected in cases:
+            with self.subTest(data=data, limit=limit):
+                out = subprocess.run(
+                    [str(SHIM_PROBE), "read-stdin", str(limit)],
+                    input=data,
+                    capture_output=True,
+                    check=True,
+                )
+                self.assertEqual(out.stdout.decode(), expected)
+
+    def test_run_lock_registry_and_sentinel(self):
+        path_a = self.base / "run.lock"
+        path_b = self.base / "run.lock.other"
+        out = subprocess.run(
+            [str(SHIM_PROBE), "flock-sequence", str(path_a), str(path_b)],
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout
+        lines = out.splitlines()
+        self.assertEqual(len(lines), 6, out)
+        hold = lines[0].split()
+        self.assertEqual(hold[0], "HOLD")
+        held_fd = int(hold[1])
+        self.assertGreaterEqual(held_fd, 0, out)
+        self.assertEqual(hold[2], "0", out)
+        self.assertEqual(lines[1], "SAME -2 0", out)
+        other = lines[2].split()
+        self.assertEqual(other[0], "OTHER")
+        other_fd = int(other[1])
+        self.assertGreaterEqual(other_fd, 0, out)
+        self.assertNotEqual(other_fd, held_fd, out)
+        self.assertEqual(other[2], "0", out)
+        self.assertEqual(lines[3], "OTHERRELEASE -1", out)
+        self.assertEqual(lines[4], "RELEASE -1", out)
+        after = lines[5].split()
+        self.assertEqual(after[0], "AFTER")
+        self.assertGreaterEqual(int(after[1]), 0, out)
+        self.assertEqual(after[2], "0", out)
+
+    def test_run_lock_hold_reports_contention(self):
+        lock_path = self.base / "run.lock"
+        with open(lock_path, "a+") as f:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            try:
+                out = subprocess.run(
+                    [str(SHIM_PROBE), "flock-hold", str(lock_path)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+            finally:
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        self.assertEqual(out, "HOLD -1 35\n")
 
 
 if __name__ == "__main__":

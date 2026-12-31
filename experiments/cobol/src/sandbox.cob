@@ -255,6 +255,7 @@
        01 SB-NEWPG PIC S9(9) COMP-5 VALUE 1.
        01 SB-PID PIC S9(9) COMP-5.
        01 SB-RC PIC S9(9) COMP-5.
+       01 SB-SPAWN-RC PIC S9(9) COMP-5.
        01 SB-POLL-FDS.
           05 SB-PF OCCURS 4.
              10 SB-PF-FD PIC S9(9) COMP-5.
@@ -2753,12 +2754,12 @@
              SB-CWD SB-CWDLEN
              SB-IN-RD SB-OUT-WR SB-ERR-WR
              SB-NEWPG SB-PID
-             RETURNING SB-RC
+             RETURNING SB-SPAWN-RC
            CALL "sp_close" USING SB-IN-RD RETURNING SB-RC
            MOVE -1 TO SB-IN-RD
            CALL "sp_close" USING SB-OUT-WR RETURNING SB-RC
            MOVE -1 TO SB-OUT-WR
-           IF SB-RC NOT = 0
+           IF SB-SPAWN-RC NOT = 0 OR SB-PID <= 0
               PERFORM SB-CLOSE-RUN-FDS
               MOVE SPACES TO SB-ERR
               STRING "sandbox_unavailable: start the command failed"

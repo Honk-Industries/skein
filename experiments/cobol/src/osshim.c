@@ -195,7 +195,8 @@ int sp_now_ms(long long *out) {
  *
  * argv_block is a sequence of NUL-terminated strings ending with an extra NUL.
  * env_block is a sequence of NUL-terminated "KEY=VALUE" overrides ending with
- * an extra NUL; overrides replace inherited entries with the same key.
+ * an extra NUL. Unconfined children inherit the parent environment with those
+ * overrides merged in; confined children receive only the env_block entries.
  * Returns 0 on success (pid in *pid_out), or an errno value.
  */
 static int spawn_impl(const char *path, int *path_len,
@@ -230,23 +231,30 @@ static int spawn_impl(const char *path, int *path_len,
     }
 
     int envc = 0;
-    if (environ) while (environ[envc]) envc++;
+    if (!confined && environ) while (environ[envc]) envc++;
     char **envp = calloc((size_t)envc + (size_t)nover + 1, sizeof(char *));
     if (!envp) { free(pathbuf); free(cwdbuf); return ENOMEM; }
     int e = 0;
-    for (int k = 0; k < envc; k++) {
-        int replaced = 0;
+    if (confined) {
+        /* Confined children get only the explicit environment entries. */
         for (int j = 0; j < nover; j++) {
-            const char *eq = strchr(over[j], '=');
-            size_t keylen = eq ? (size_t)(eq - over[j]) : strlen(over[j]);
-            if (strncmp(environ[k], over[j], keylen) == 0 && environ[k][keylen] == '=') {
-                replaced = 1;
-                break;
-            }
+            if (over[j][0] != 0) envp[e++] = (char *)over[j];
         }
-        if (!replaced) envp[e++] = environ[k];
+    } else {
+        for (int k = 0; k < envc; k++) {
+            int replaced = 0;
+            for (int j = 0; j < nover; j++) {
+                const char *eq = strchr(over[j], '=');
+                size_t keylen = eq ? (size_t)(eq - over[j]) : strlen(over[j]);
+                if (strncmp(environ[k], over[j], keylen) == 0 && environ[k][keylen] == '=') {
+                    replaced = 1;
+                    break;
+                }
+            }
+            if (!replaced) envp[e++] = environ[k];
+        }
+        for (int j = 0; j < nover; j++) envp[e++] = (char *)over[j];
     }
-    for (int j = 0; j < nover; j++) envp[e++] = (char *)over[j];
     envp[e] = NULL;
 
     posix_spawn_file_actions_t actions;
@@ -472,7 +480,11 @@ int sp_read_file(const char *path, int *path_len, char *buf, int *max, int *len_
  * value on failure, and sets *is_plain to 0 when the path is not a regular
  * file (including symlinks).
  */
-/* Reads all of standard input up to max bytes. Returns errno or 0. */
+/*
+ * Reads all of standard input up to max bytes. Returns errno or 0. When the
+ * input fills the buffer, probes for one more byte and returns EMSGSIZE with
+ * *len_out set to the bytes read if more input exists.
+ */
 int sp_read_stdin(char *buf, int *max, int *len_out) {
     int total = 0;
     while (total < *max) {
@@ -480,7 +492,19 @@ int sp_read_stdin(char *buf, int *max, int *len_out) {
         if (n > 0) { total += (int)n; continue; }
         if (n < 0 && errno == EINTR) continue;
         if (n < 0) { *len_out = total; return errno; }
-        break;
+        *len_out = total;
+        return 0;
+    }
+    if (total == *max) {
+        char extra;
+        for (;;) {
+            ssize_t n = read(0, &extra, 1);
+            if (n > 0) { *len_out = total; return EMSGSIZE; }
+            if (n == 0) break;
+            if (errno == EINTR) continue;
+            *len_out = total;
+            return errno;
+        }
     }
     *len_out = total;
     return 0;
@@ -736,7 +760,82 @@ int sp_wall_ms(long long *out) {
     return 0;
 }
 
+/*
+ * Process-local run-lock registry populated by sp_flock_hold. The held path
+ * is copied so comparisons use exact bytes and length.
+ */
+static char *g_held_path = NULL;
+static int g_held_path_len = 0;
+static int g_held_fd = -1;
+
+int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out) {
+    *fd_out = -1;
+    *err_out = 0;
+    if (*path_len < 0) { *err_out = EINVAL; return 0; }
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) { *err_out = ENOMEM; return 0; }
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    if (fd < 0) {
+        int e = errno;
+        free(p);
+        *err_out = e;
+        return 0;
+    }
+    free(p);
+    if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        int e = errno;
+        close(fd);
+        *err_out = (e == EWOULDBLOCK || e == EAGAIN) ? 35 : e;
+        return 0;
+    }
+    char *copy = malloc((size_t)*path_len + 1);
+    if (!copy) {
+        close(fd);
+        *err_out = ENOMEM;
+        return 0;
+    }
+    memcpy(copy, path, (size_t)*path_len); copy[*path_len] = 0;
+    if (g_held_fd >= 0) close(g_held_fd);
+    free(g_held_path);
+    g_held_path = copy;
+    g_held_path_len = *path_len;
+    g_held_fd = fd;
+    *fd_out = fd;
+    *err_out = 0;
+    return 0;
+}
+
+int sp_flock_release(int *fd) {
+    int f = *fd;
+    if (f >= 0 && f == g_held_fd) {
+        free(g_held_path);
+        g_held_path = NULL;
+        g_held_path_len = 0;
+        g_held_fd = -1;
+    }
+    if (f >= 0) close(f);
+    *fd = -1;
+    return 0;
+}
+
+/*
+ * Acquire an exclusive nonblocking flock on path. Returns the descriptor in
+ * *fd_out and 0 in *err_out on success, or -1 and errno on failure. If this
+ * process already holds a run lock for the exact same path through
+ * sp_flock_hold, succeeds without opening or re-flocking and sets
+ * *fd_out = -2, *err_out = 0. The -2 sentinel tells callers such as
+ * journal_write that the append is covered by the run lock and the returned
+ * descriptor must not be unlocked or closed.
+ */
 int sp_flock_exclusive(const char *path, int *path_len, int *fd_out, int *err_out) {
+    if (g_held_fd >= 0 && g_held_path && *path_len >= 0 &&
+        g_held_path_len == *path_len &&
+        memcmp(g_held_path, path, (size_t)*path_len) == 0) {
+        *fd_out = -2;
+        *err_out = 0;
+        return 0;
+    }
     char *p = malloc((size_t)*path_len + 1);
     if (!p) { *err_out = ENOMEM; return 0; }
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
