@@ -433,6 +433,21 @@ def write_tap(tap_dir, archive, url=None, github=False, tag=None):
     return formula_path
 
 
+def check_tap_version(tap_dir, candidate):
+    """Refuse to replace a newer tap formula with an older candidate version."""
+    formula_path = tap_dir / "Formula" / "skein.rb"
+    if not formula_path.is_file():
+        return
+    match = re.search(r'(?m)^  version "([^"]+)"$', formula_path.read_text(encoding="utf-8"))
+    if not match:
+        sys.exit(f"release: {formula_path} has no version")
+    current = validate_version(match.group(1))
+    candidate = validate_version(candidate)
+    parts = lambda version: tuple(int(part) for part in version.split("."))
+    if parts(candidate) < parts(current):
+        sys.exit(f"release: refusing to replace tap version {current} with older {candidate}")
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--target", default=None)
@@ -447,6 +462,7 @@ if __name__ == "__main__":
     ap.add_argument("--verify-sums", nargs=3, metavar=("SUMS", "ARCHIVE", "DIGEST"), help="verify SHA256SUMS against an archive digest")
     ap.add_argument("--label", default=None, help="label for --verify-sums diagnostics")
     ap.add_argument("--verify-archive", nargs=2, metavar=("ARCHIVE", "COMMIT"), help="verify an archive's checksum, files, and commit")
+    ap.add_argument("--check-tap-version", nargs=2, metavar=("TAP_DIR", "VERSION"), help="refuse to replace a newer tap formula with an older version")
     ap.add_argument("--verify-release", nargs=3, metavar=("FILE", "TAG", "ARCHIVE"), help="verify GitHub release metadata")
     ap.add_argument("--github", action="store_true", help="use the tagged GitHub release URL in the formula")
     ap.add_argument("--tag", default=None, help="expected release tag (e.g. v0.2.0)")
@@ -470,6 +486,9 @@ if __name__ == "__main__":
         sys.exit()
     if a.verify_archive is not None:
         verify_archive(Path(a.verify_archive[0]).resolve(), a.verify_archive[1])
+        sys.exit()
+    if a.check_tap_version is not None:
+        check_tap_version(Path(a.check_tap_version[0]).resolve(), a.check_tap_version[1])
         sys.exit()
     if a.verify_release is not None:
         verify_release_metadata(*a.verify_release)

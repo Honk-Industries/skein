@@ -39,6 +39,9 @@ jobs:
     timeout-minutes: 150
     permissions:
       contents: read
+    outputs:
+      archive_name: ${{ steps.archive.outputs.name }}
+      archive_sha256: ${{ steps.archive.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +68,13 @@ jobs:
             xcrun --show-sdk-version
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      - name: Record the archive digest
+        id: archive
+        run: |
+          archive=$(awk '{print $2}' "$RUNNER_TEMP/release/SHA256SUMS")
+          digest=$(python3 -B scripts/release.py --sha256 "$RUNNER_TEMP/release/$archive")
+          echo "name=$archive" >> "$GITHUB_OUTPUT"
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release
@@ -96,8 +106,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           SKEIN_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          EXPECTED_ARCHIVE_NAME: ${{ needs.build.outputs.archive_name }}
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.build.outputs.archive_sha256 }}
         run: |
           gh auth setup-git --hostname github.com --force
           git config --global user.name "github-actions[bot]"
           git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          archive=$(awk '{print $2}' "$RUNNER_TEMP/release/SHA256SUMS")
+          test "$archive" = "$EXPECTED_ARCHIVE_NAME" || { echo "stored archive name does not match the build" >&2; exit 1; }
+          digest=$(python3 -B scripts/release.py --sha256 "$RUNNER_TEMP/release/$archive")
+          test "$digest" = "$EXPECTED_ARCHIVE_SHA256" || { echo "stored archive checksum does not match the build" >&2; exit 1; }
           sh scripts/publish.sh --publish "$RUNNER_TEMP/release" --notes "$NOTES" --upgrade

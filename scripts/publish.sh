@@ -221,9 +221,9 @@ upgrade_homebrew() {
 	export HOMEBREW_NO_AUTO_UPDATE=1
 	tap_repo_dir=$(brew --repository "$tap_name")
 	if [ -d "$tap_repo_dir" ]; then
-		git -C "$tap_repo_dir" pull --ff-only
+		with_tap_token git -C "$tap_repo_dir" pull --ff-only
 	else
-		brew tap "$tap_name"
+		with_tap_token brew tap "$tap_name"
 	fi
 	installed=$(brew list --versions "$formula_ref" 2>/dev/null || true)
 	if [ -z "$installed" ]; then
@@ -316,15 +316,21 @@ if [ "$is_private" != "false" ]; then
 fi
 
 require_candidate "$root" "$commit"
-# A release of a commit that main already contains must not move main.
-if ! { git fetch --quiet origin main 2>/dev/null && git merge-base --is-ancestor "$commit" FETCH_HEAD; }; then
-	git push origin "$commit:refs/heads/main"
+if [ -n "$publish_dir" ]; then
+	git fetch --quiet origin main || die "cannot fetch origin main to verify the release commit"
+	git merge-base --is-ancestor "$commit" FETCH_HEAD || die "release commit $commit is not on origin/main"
+else
+	# A release of a commit that main already contains must not move main.
+	if ! { git fetch --quiet origin main 2>/dev/null && git merge-base --is-ancestor "$commit" FETCH_HEAD; }; then
+		git push origin "$commit:refs/heads/main"
+	fi
 fi
-ensure_tag "$tag" "$commit" "$version"
-ensure_release "$tag" "$version" "$archive" "$archive_name" "$out_dir/SHA256SUMS" "$notes" "$pub_room"
 
 tap_dir="$pub_room/tap"
 with_tap_token gh repo clone "$tap_repo" "$tap_dir"
+python3 -B "$root/scripts/release.py" --check-tap-version "$tap_dir" "$version"
+ensure_tag "$tag" "$commit" "$version"
+ensure_release "$tag" "$version" "$archive" "$archive_name" "$out_dir/SHA256SUMS" "$notes" "$pub_room"
 python3 -B "$root/scripts/release.py" --write-tap "$tap_dir" --github --tag "$tag" "$archive"
 git -C "$tap_dir" add Formula/skein.rb
 if git -C "$tap_dir" diff --cached --quiet; then

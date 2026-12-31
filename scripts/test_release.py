@@ -127,6 +127,10 @@ def _make_publish_repo(
         "    if not path.is_file(): sys.exit(f'release: {path} does not exist')\n"
         "    real_release.archive_sha256(path)\n"
         "    sys.exit(0)\n"
+        "if '--check-tap-version' in args:\n"
+        "    i = args.index('--check-tap-version')\n"
+        "    real_release.check_tap_version(Path(args[i + 1]), args[i + 2])\n"
+        "    sys.exit(0)\n"
         "if '--verify-release' in args:\n"
         "    i = args.index('--verify-release')\n"
         "    real_release.verify_release_metadata(args[i + 1], args[i + 2], args[i + 3])\n"
@@ -248,6 +252,17 @@ class ReleaseArtifactTests(unittest.TestCase):
             sums.write_text(f"{digest}  {archive.name}\n")
             with self.assertRaisesRegex(SystemExit, "does not match rebuilt archive"):
                 release.verify_sha256sums(sums, archive.name, "0" * 64)
+
+    def test_tap_version_check_refuses_downgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tap = Path(tmp)
+            formula = tap / "Formula" / "skein.rb"
+            formula.parent.mkdir()
+            formula.write_text('class Skein < Formula\n  version "0.5.0"\nend\n')
+            release.check_tap_version(tap, "0.5.0")
+            release.check_tap_version(tap, "0.6.0")
+            with self.assertRaisesRegex(SystemExit, "older 0.4.9"):
+                release.check_tap_version(tap, "0.4.9")
 
     def test_stored_archive_must_be_intact_complete_and_built_from_the_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -494,6 +509,8 @@ class PublishShellTests(unittest.TestCase):
                         f"sha = {sha!r}\n"
                         "if args[:2] == ['repo', 'view']:\n"
                         "    print('false'); sys.exit(0)\n"
+                        "if args[:2] == ['repo', 'clone']:\n"
+                        "    Path(args[3]).mkdir(parents=True, exist_ok=True); sys.exit(0)\n"
                         "if args[:2] == ['release', 'view']:\n"
                         "    if mode == 'http_401':\n"
                         "        print('HTTP 401: Bad credentials', file=sys.stderr); sys.exit(1)\n"
@@ -575,6 +592,62 @@ class PublishShellTests(unittest.TestCase):
             self.assertEqual(tokens[("repo", "clone")], "tap")
             self.assertEqual(tokens[("repo", "view")], "tap")
             self.assertEqual(tokens[("release", "create")], "repository")
+
+    def test_publish_sh_requires_the_published_commit_on_main(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, origin, _build_log, commit, _sha = _make_publish_repo(root)
+            fake_bin = _make_fake_bin(
+                root,
+                gh_script="#!/bin/sh\nif [ \"$1\" = \"repo\" ] && [ \"$2\" = \"view\" ]; then echo false; exit 0; fi\necho unexpected >&2; exit 99\n",
+            )
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            out = root / "release"
+            built = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--build", str(out)], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr + built.stdout)
+            _git(repo, "checkout", "-q", "--orphan", "other")
+            _git(repo, "commit", "--allow-empty", "-qm", "other")
+            _git(repo, "push", "-q", "origin", "other:refs/heads/main")
+            _git(repo, "checkout", "-q", "-B", "main", commit)
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--publish", str(out), "--notes", "Test."], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("is not on origin/main", r.stderr)
+
+    def test_publish_sh_refuses_older_tap_version_before_mutating_remote(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            repo, origin, _build_log, commit, _sha = _make_publish_repo(root)
+            tap_origin = root / "tap-origin.git"
+            _git(root, "init", "--bare", "-q", str(tap_origin))
+            tap_seed = root / "tap-seed"
+            _git(root, "clone", "-q", str(tap_origin), str(tap_seed))
+            (tap_seed / "Formula").mkdir()
+            (tap_seed / "Formula" / "skein.rb").write_text('class Skein < Formula\n  version "0.3.0"\nend\n')
+            _git(tap_seed, "checkout", "-q", "-b", "main")
+            _git(tap_seed, "add", ".")
+            _git(tap_seed, "commit", "-qm", "newer tap")
+            _git(tap_seed, "push", "-q", "origin", "main")
+            _git(repo, "push", "-q", "origin", f"{commit}:refs/heads/main")
+            gh_script = (
+                f"#!{sys.executable}\n"
+                "import subprocess, sys\n"
+                "args = sys.argv[1:]\n"
+                "if args[:2] == ['repo', 'view']: print('false'); sys.exit(0)\n"
+                "if args[:2] == ['repo', 'clone']:\n"
+                f"    subprocess.run(['git', 'clone', '-q', {str(tap_origin)!r}, args[3]], check=True); sys.exit(0)\n"
+                "sys.exit(f'unexpected gh: {args}')\n"
+            )
+            fake_bin = _make_fake_bin(root, gh_script=gh_script)
+            env = {**os.environ, "PATH": f"{fake_bin}:{os.environ['PATH']}"}
+            out = root / "release"
+            built = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--build", str(out)], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(built.returncode, 0, built.stderr + built.stdout)
+            r = subprocess.run(["sh", str(repo / "scripts/publish.sh"), "--publish", str(out), "--notes", "Test."], cwd=repo, env=env, capture_output=True, text=True)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn("older 0.2.0", r.stderr)
+            refs = _git(origin, "show-ref")
+            self.assertIn("refs/heads/main", refs)
+            self.assertNotIn("refs/tags/v0.2.0", refs)
 
     def test_publish_sh_rejects_conflicting_modes(self):
         for args in (["--dry-run", "--build", "x"], ["--build", "x", "--publish", "y"], ["--build", "x", "--upgrade"]):
