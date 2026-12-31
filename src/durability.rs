@@ -13,7 +13,7 @@ use std::ops::Deref;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, Once};
 
 /// How a directory was synchronized, for platforms that offer more than one method.
 #[allow(dead_code)]
@@ -133,11 +133,12 @@ fn conflicting_lock(
     }
 }
 
-/// Inodes (`(dev, ino) -> (owner_fd, briefly)`) currently locked with POSIX `fcntl(F_SETLK)` by
-/// this process. Serializes in-process lock acquisition, drop, and `holder()` checks via
-/// `symlink_metadata()` before opening any path so this process never drops its own POSIX lock.
-static HELD_POSIX_LOCKS: Mutex<BTreeMap<(u64, u64), (libc::c_int, bool)>> =
-    Mutex::new(BTreeMap::new());
+/// Inodes (`(dev, ino) -> (owner_fd, briefly, extra descriptors)`) currently locked with POSIX
+/// `fcntl(F_SETLK)` by this process. Serializes in-process lock acquisition, drop, and `holder()`
+/// checks via `symlink_metadata()` before opening any path so this process never drops its own
+/// POSIX lock.
+type HeldPosixLock = (libc::c_int, bool, Vec<File>);
+static HELD_POSIX_LOCKS: Mutex<BTreeMap<(u64, u64), HeldPosixLock>> = Mutex::new(BTreeMap::new());
 
 /// A file held under a process-scoped POSIX `fcntl(F_SETLK)` write lock.
 #[derive(Debug)]
@@ -167,10 +168,14 @@ impl Deref for PosixLock {
 impl Drop for PosixLock {
     fn drop(&mut self) {
         let mut held = HELD_POSIX_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
-        // Close the descriptor while holding `HELD_POSIX_LOCKS` so another thread cannot acquire
+        // Close the descriptors while holding `HELD_POSIX_LOCKS` so another thread cannot acquire
         // a lock on the same inode before `close()` runs (which would drop its POSIX record lock).
-        drop(self.file.take());
-        held.remove(&self.id);
+        if let Some((_, _, extras)) = held.remove(&self.id) {
+            drop(self.file.take());
+            drop(extras);
+        } else {
+            drop(self.file.take());
+        }
     }
 }
 
@@ -188,7 +193,7 @@ pub fn held_here(path: &Path) -> Option<bool> {
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .get(&id)
-        .map(|&(_, briefly)| briefly)
+        .map(|entry| entry.1)
 }
 
 /// Open `path` and acquire its POSIX `fcntl(F_SETLK)` lock, rejecting re-entrant acquisition.
@@ -200,18 +205,17 @@ pub fn hold_path(path: &Path, how: &mut OpenOptions, briefly: bool) -> io::Resul
     let file = own_file(path, how)?;
     let meta = file.metadata()?;
     let id = (meta.dev(), meta.ino());
-    if held.contains_key(&id) {
-        // Closing `file` would drop every POSIX record lock this process holds on `id`. This branch
-        // is unreachable while the registry mutex is held and the earlier check saw the same path,
-        // but keep the descriptor open rather than risk dropping the existing lock.
-        std::mem::forget(file);
+    if let Some(entry) = held.get_mut(&id) {
+        // Closing `file` would drop every POSIX record lock this process holds on `id`. Retain the
+        // probe descriptor until the existing lock is released instead.
+        entry.2.push(file);
         return Err(io::Error::from_raw_os_error(libc::EAGAIN));
     }
     let fd = file.as_raw_fd();
     if unsafe { libc::fcntl(fd, libc::F_SETLK, &whole()) } != 0 {
         return Err(io::Error::last_os_error());
     }
-    held.insert(id, (fd, briefly));
+    held.insert(id, (fd, briefly, Vec::new()));
     Ok(PosixLock {
         file: Some(file),
         id,
@@ -281,9 +285,45 @@ fn listed(locks: &str, major: u32, minor: u32, inode: u64) -> io::Result<bool> {
     }
 }
 
+/// Descriptors held under `flock` by this process. A forked child closes its copies so it cannot
+/// keep a lock after the parent releases it.
+static HELD_FLOCK_FDS: Mutex<Vec<libc::c_int>> = Mutex::new(Vec::new());
+static FLOCK_ATFORK: Once = Once::new();
+
+unsafe extern "C" fn close_flock_fds_in_child() {
+    if let Ok(fds) = HELD_FLOCK_FDS.try_lock() {
+        for &fd in fds.iter() {
+            libc::close(fd);
+        }
+    }
+}
+
+fn track_flock(fd: libc::c_int) {
+    FLOCK_ATFORK.call_once(|| unsafe {
+        libc::pthread_atfork(None, None, Some(close_flock_fds_in_child));
+    });
+    HELD_FLOCK_FDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(fd);
+}
+
+fn untrack_flock(fd: libc::c_int) {
+    HELD_FLOCK_FDS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .retain(|&held| held != fd);
+}
+
 /// An exclusive file lock (`flock`), held for the duration of an operation.
 pub struct ExclusiveLock {
     _file: File,
+}
+
+impl Drop for ExclusiveLock {
+    fn drop(&mut self) {
+        untrack_flock(self._file.as_raw_fd());
+    }
 }
 
 impl ExclusiveLock {
@@ -307,7 +347,11 @@ impl ExclusiveLock {
         let file = File::open(folder)?;
         let how = if alone { libc::LOCK_EX } else { libc::LOCK_SH };
         match unsafe { libc::flock(file.as_raw_fd(), how | libc::LOCK_NB) } {
-            0 => Ok(Some(Self { _file: file })),
+            0 => {
+                let held = Self { _file: file };
+                track_flock(held._file.as_raw_fd());
+                Ok(Some(held))
+            }
             _ => match io::Error::last_os_error() {
                 e if e.raw_os_error() == Some(libc::EWOULDBLOCK) => Ok(None),
                 e => Err(e),
@@ -336,7 +380,11 @@ impl ExclusiveLock {
                 .write(true),
         )?;
         match unsafe { libc::flock(file.as_raw_fd(), how) } {
-            0 => Ok(Self { _file: file }),
+            0 => {
+                let held = Self { _file: file };
+                track_flock(held._file.as_raw_fd());
+                Ok(held)
+            }
             _ => Err(io::Error::last_os_error()),
         }
     }
@@ -488,7 +536,18 @@ pub fn verify_blob_readonly(
 
 #[cfg(test)]
 mod tests {
-    use super::listed;
+    use super::{listed, random_hex, ExclusiveLock};
+
+    struct ChildGuard(libc::pid_t);
+
+    impl Drop for ChildGuard {
+        fn drop(&mut self) {
+            unsafe {
+                libc::kill(self.0, libc::SIGKILL);
+                libc::waitpid(self.0, std::ptr::null_mut(), 0);
+            }
+        }
+    }
 
     #[test]
     fn lock_listing_matches_device_and_inode() {
@@ -504,5 +563,43 @@ mod tests {
             listed(list, 0x08, 0x01, 5678).is_err(),
             "the state can't be determined"
         );
+    }
+
+    #[test]
+    fn exclusive_lock_is_closed_in_a_forked_child() {
+        let path = std::env::temp_dir().join(format!(
+            "skein-flock-{}-{}",
+            std::process::id(),
+            random_hex().unwrap()
+        ));
+        let held = ExclusiveLock::try_acquire(&path).unwrap().unwrap();
+        let child = unsafe { libc::fork() };
+        assert!(child >= 0, "fork failed");
+        if child == 0 {
+            loop {
+                unsafe { libc::pause() };
+            }
+        }
+        let guard = ChildGuard(child);
+        let c_path = std::ffi::CString::new(path.to_str().unwrap()).unwrap();
+        drop(held);
+        let probe = unsafe { libc::fork() };
+        assert!(probe >= 0, "fork failed");
+        if probe == 0 {
+            let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDWR) };
+            if fd < 0 {
+                unsafe { libc::_exit(2) };
+            }
+            let rc = unsafe { libc::flock(fd, libc::LOCK_EX | libc::LOCK_NB) };
+            unsafe { libc::_exit(if rc == 0 { 0 } else { 1 }) };
+        }
+        let mut status = 0;
+        assert_eq!(unsafe { libc::waitpid(probe, &mut status, 0) }, probe);
+        assert!(
+            libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0,
+            "another process could not acquire the released flock: status {status}"
+        );
+        drop(guard);
+        let _ = std::fs::remove_file(path);
     }
 }
