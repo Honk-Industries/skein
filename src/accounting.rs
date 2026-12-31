@@ -375,9 +375,13 @@ pub fn delete_retained_files(files: &[PathBuf]) -> Result<(), String> {
             _ => {}
         }
     }
-    durable_sync_dir(&spent()?)
-        .map(|_| ())
-        .map_err(|e| format!("usage records: {e}"))
+    // Synchronize the directory that held the files, which a test can place outside the user's home.
+    match files.first().and_then(|file| file.parent()) {
+        Some(dir) => durable_sync_dir(dir)
+            .map(|_| ())
+            .map_err(|e| format!("usage records: {e}")),
+        None => Ok(()),
+    }
 }
 
 /// Add the requests of deleted threads. Returns a description of anything that could not be read.
