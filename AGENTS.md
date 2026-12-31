@@ -569,24 +569,26 @@ Human-readable display text and the separate document version fields in
 1. Run `python3 scripts/release.py --bump X.Y.Z` and commit `Cargo.toml` and
    `Cargo.lock`. All three packages inherit `[workspace.package].version`. The
    tag is `vX.Y.Z`.
-2. On Apple silicon macOS, in a clean checkout whose local `main` branch points
-   to the committed result, record `git rev-parse HEAD`. For a task branch, use
-   a temporary clone with its local `main` at the committed task-branch HEAD.
-   Run `sh scripts/publish.sh --dry-run`. The script runs `sh scripts/check.sh`
-   (which includes `mandoc -T lint skein.1`) in a fresh local clone of that
-   commit, compares two builds (`scripts/release.py --twice`), and tests
-   installation, upgrade during active work, and removal in isolation
-   (`scripts/test_archive.py`). Inspect the formula and record the results.
-3. **Publication requires owner approval.** Verify clean `main` and the same
-   commit immediately before `sh scripts/publish.sh --notes TEXT`, where `TEXT`
-   is the release notes. The script repeats verification, pushes `main`, tags
-   the commit, publishes the archive, and updates the public tap. If the commit
-   changes, restart verification. Resume interrupted publication only if
-   existing tags point to the same commit and the published assets match the
-   rebuilt archive and its SHA-256 checksum.
-4. Add `--upgrade` only with approval to change the host installation. It
-   refreshes only the tap, then runs `brew upgrade` and `brew test` with
+2. Push the commit to `main` and start the workflow `release` with its full
+   hash and the release notes. The commit must be on `main`. Later commits on
+   `main` do not affect the release. The workflow verifies the commit, builds
+   it twice, tests the archive, and stores it.
+3. **Publication requires owner approval.** The owner inspects the commit, the
+   checksum, and the formula, and approves the environment `release`. The
+   workflow publishes the stored archive, updates the public tap, and tests an
+   installation.
+4. Run `sh scripts/check.sh` on the current macOS version before the approval
+   if the runner uses an older one.
+5. Upgrade the host installation only with the owner's approval. It refreshes
+   only the tap, then runs `brew upgrade` and `brew test` with
    `HOMEBREW_NO_AUTO_UPDATE=1`.
+
+Use `sh scripts/publish.sh --build DIR` to verify a commit and leave its
+archive in `DIR`, and `sh scripts/publish.sh --publish DIR --notes TEXT` only
+for an archive that `--build` verified for the same commit. The publish step
+does not verify or build again. If the commit changes, restart verification.
+Resume interrupted publication only if existing tags point to the same commit
+and the published assets match the rebuilt archive and its SHA-256 checksum.
 
 Keep `honk-industries/homebrew-tap` public. Only the owner, or a release
 workflow explicitly approved by the owner, may write to the tap. Retain

@@ -1,0 +1,103 @@
+# Verify and build one commit of main, and publish the result after the owner approves it.
+# scripts/publish.sh defines every step. The build job has no secrets and no write access.
+# The publish job does not run code from dependencies.
+name: release
+run-name: Release ${{ inputs.commit }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: Full hash of the commit on main
+        required: true
+        type: string
+      publish:
+        description: Publish after approval. Otherwise, only verify and build.
+        required: true
+        type: boolean
+        default: false
+      notes:
+        description: Release notes. Required to publish.
+        required: false
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  COMMIT: ${{ inputs.commit }}
+  PUBLISH: ${{ inputs.publish }}
+  NOTES: ${{ inputs.notes }}
+
+jobs:
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 150
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select the commit
+        run: |
+          if [ "$PUBLISH" = true ] && [ -z "$NOTES" ]; then echo "publication requires release notes" >&2; exit 1; fi
+          printf '%s\n' "$COMMIT" | grep -Eqx '[0-9a-f]{40}' || { echo "commit must be a full hash" >&2; exit 1; }
+          git merge-base --is-ancestor "$COMMIT" origin/main || { echo "$COMMIT is not on main" >&2; exit 1; }
+          # publish.sh requires a clean checkout of the branch main.
+          git checkout --quiet -B main "$COMMIT"
+      - run: brew install tmux
+      - run: cargo fetch --locked
+      - run: sh scripts/publish.sh --build "$RUNNER_TEMP/release"
+      - name: Show what will be published
+        run: |
+          {
+            echo "Commit: \`$COMMIT\`"
+            echo '```'
+            cat "$RUNNER_TEMP/release/SHA256SUMS"
+            rustc -V
+            python3 -V
+            xcrun --show-sdk-version
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+          if-no-files-found: error
+          retention-days: 35
+
+  publish:
+    needs: build
+    if: inputs.publish
+    # The environment requires the owner's approval and holds the token for the tap.
+    environment: release
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # The build job verified the commit. publish.sh requires a checkout of the branch main.
+      - run: git checkout --quiet -B main "$COMMIT"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Publish the stored archive, update the tap, and verify the installation
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SKEIN_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          gh auth setup-git --hostname github.com --force
+          git config --global user.name "github-actions[bot]"
+          git config --global user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          sh scripts/publish.sh --publish "$RUNNER_TEMP/release" --notes "$NOTES" --upgrade

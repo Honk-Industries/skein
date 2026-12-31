@@ -26,14 +26,35 @@ brew install honk-industries/tap/skein
 
 `Cargo.toml` defines the single authoritative version in `[workspace.package]`, inherited through `version.workspace = true` in `Cargo.toml`, `app/Cargo.toml`, and `shared/Cargo.toml`. `scripts/release.py --bump X.Y.Z` updates `[workspace.package]` and `Cargo.lock` together. Skein follows [Semantic Versioning 2.0.0](https://semver.org/); [AGENTS.md](../../AGENTS.md#releases) declares the public interface and the increment rules.
 
-Both `scripts/publish.sh --dry-run` and `scripts/publish.sh` require a clean `main` branch.
-The script records its commit, clones the branch locally, and runs
-`sh scripts/check.sh` (which includes `mandoc -T lint skein.1`) in that
-checkout. The script stops if verification fails or the branch changes during
-verification. Both archive builds, the push, and the release tag use the
-recorded commit. After a change to `main`, repeat verification.
+`scripts/publish.sh --build DIR` verifies the commit and leaves its archive and
+`SHA256SUMS` in `DIR` without changing GitHub. `scripts/publish.sh --publish
+DIR --notes TEXT` publishes only an archive that `--build` verified for the
+same commit; it does not verify or build again. Both require a clean `main`
+branch and record its commit. Verification runs `sh scripts/check.sh` (which
+includes `mandoc -T lint skein.1`) in a fresh local clone, builds the archive
+reproducibly with `scripts/release.py --twice`, and runs
+`scripts/test_archive.py`. The script stops if verification fails or the
+branch changes during verification. A release commit must be on `main`; later
+commits on `main` do not affect that release, and publishing an older commit
+does not move `main`.
 
-With `--dry-run`, `scripts/publish.sh` verifies the release, builds it reproducibly with `scripts/release.py --twice`, runs `scripts/test_archive.py`, and prints the generated formula without modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]` requires `--notes`, verifies that the tap is public, verifies or creates the `vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and `SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an interrupted release, it verifies existing assets and SHA-256 checksums before reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with `HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests `honk-industries/tap/skein`.
+With `--dry-run`, `scripts/publish.sh` performs verification and the two builds,
+runs `scripts/test_archive.py`, and prints the generated formula without
+modifying GitHub. Without `--dry-run`, `scripts/publish.sh [--upgrade]`
+requires `--notes`, verifies that the tap is public, verifies or creates the
+`vX.Y.Z` tag on `HEAD`, publishes the GitHub release archive and
+`SHA256SUMS`, updates `Formula/skein.rb`, and pushes the tap. When resuming an
+interrupted release, it verifies existing assets and SHA-256 checksums before
+reusing them. With `--upgrade`, it refreshes only `honk-industries/tap` with
+`HOMEBREW_NO_AUTO_UPDATE=1`, then upgrades and tests
+`honk-industries/tap/skein`. If `SKEIN_TAP_TOKEN` is set, it is used only for
+commands that contact the tap repository.
+
+The `release` workflow runs `--build` in a read-only job with no secrets, then
+waits for the owner to approve the `release` environment before a separate
+job runs `--publish` and verifies the installation. The workflow is a draft
+until the owner creates the environment, tap token, and immutable-release
+settings.
 
 `scripts/release.py --formula ARCHIVE --github` and `--write-tap DIR ARCHIVE --github` remain available for manual formula generation. The formula installs the prebuilt Apple Silicon binaries (`skein` and `skein-app`), the manual page (`skein.1`), zsh and Bash completions, and third-party license texts without requiring Rust or Python.
 
