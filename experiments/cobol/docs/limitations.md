@@ -52,11 +52,13 @@ job's own limits.
 - `src/recover.cob` implements torn-tail recovery (`JOURNAL-RECOVER`) matching
   Rust `journal::recover`: v1 refusal, exclusive writer lock, full journal read
   before truncation, durable truncate via narrow `sp_truncate_sync`, clean
-  no-op, corrupt-tail `refused_corruption:` refusal. It inherits `journal.cob`
-  limits (4 MiB log, 8192 records, partial nested validation); a symlinked
-  `journal.hlog` is refused as non-regular via `lstat`; truncate/flock error
-  wording uses numeric errno rather than OS display text. It does not implement
-  fork, export, anchors, or v1 migration.
+  no-op, corrupt-tail `refused_corruption:` refusal. Truncation and lock opens
+  enforce `O_NOFOLLOW`, regular-file, link-count <=1, and owner-uid checks like
+  Rust `own_file`; hard-linked/symlinked journals and locks are refused and
+  left unchanged. It inherits `journal.cob` limits (4 MiB log, 8192 records,
+  partial nested validation); truncate/flock error wording uses numeric errno
+  rather than OS display text. It does not implement fork, export, anchors, or
+  v1 migration.
 - `src/result.cob` does not populate `sources` for web answers. `searched`
   formatting implements the common query/error shape but not all Unicode
   whitespace and control-character handling of `page::plain`/Rust debug

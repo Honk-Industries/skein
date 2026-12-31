@@ -50,6 +50,7 @@
        01 JR-TOK-L PIC S9(9) COMP-5 OCCURS 8.
        01 JR-TOK-CNT PIC S9(9) COMP-5.
        01 JR-I PIC S9(9) COMP-5.
+       01 JR-VI PIC S9(9) COMP-5.
        01 JR-J PIC S9(9) COMP-5.
        01 JR-K PIC S9(9) COMP-5.
        01 JR-CH PIC X.
@@ -584,8 +585,8 @@
               MOVE 0 TO JR-HDR-VALID
               EXIT PARAGRAPH
            END-IF
-           PERFORM VARYING JR-I FROM 1 BY 1 UNTIL JR-I > JR-TOK-CNT
-              IF JR-I = JR-TOK-CNT
+           PERFORM VARYING JR-VI FROM 1 BY 1 UNTIL JR-VI > JR-TOK-CNT
+              IF JR-VI = JR-TOK-CNT
                  PERFORM JR-TORN-TOKEN
               ELSE
                  PERFORM JR-FULL-TOKEN
@@ -597,7 +598,7 @@
            EXIT.
 
        JR-FULL-TOKEN.
-           EVALUATE JR-I
+           EVALUATE JR-VI
               WHEN 1
                  IF JR-TOK-L(1) NOT = 5 OR
                     JR-HDR(JR-TOK-S(1):5) NOT = "HJNL2"
@@ -611,8 +612,8 @@
                     MOVE 0 TO JR-HDR-VALID
                  END-IF
               WHEN 3
-                 MOVE JR-TOK-S(3) TO JR-I2
-                 MOVE JR-TOK-L(3) TO JR-J2
+                 MOVE JR-TOK-S(3) TO JR-I
+                 MOVE JR-TOK-L(3) TO JR-J
                  PERFORM JR-PARSE-DIGITS
                  IF JR-DIGITS-OK NOT = 1
                     MOVE 0 TO JR-HDR-VALID
@@ -637,10 +638,10 @@
            EXIT.
 
        JR-TORN-TOKEN.
-           IF JR-TOK-L(JR-I) = 0
+           IF JR-TOK-L(JR-VI) = 0
               EXIT PARAGRAPH
            END-IF
-           EVALUATE JR-I
+           EVALUATE JR-VI
               WHEN 1
                  IF JR-TOK-L(1) > 5
                     MOVE 0 TO JR-HDR-VALID
@@ -662,8 +663,8 @@
                     MOVE 0 TO JR-HDR-VALID
                  END-IF
               WHEN 3
-                 MOVE JR-TOK-S(3) TO JR-I2
-                 MOVE JR-TOK-L(3) TO JR-J2
+                 MOVE JR-TOK-S(3) TO JR-I
+                 MOVE JR-TOK-L(3) TO JR-J
                  PERFORM JR-PARSE-DIGITS
                  IF JR-DIGITS-OK NOT = 1
                     MOVE 0 TO JR-HDR-VALID

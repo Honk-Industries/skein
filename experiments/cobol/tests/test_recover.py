@@ -165,6 +165,67 @@ class RecoverTests(unittest.TestCase):
         self.assert_clean_read(rdir, 5)
         self.assert_clean_read(cdir, 5)
 
+    def test_malformed_partial_header_after_sequence_refused(self):
+        d = self.make_basic()
+        data = (d / "journal.hlog").read_bytes()
+        bad = b"HJNL2 6 not-a-header"
+        (d / "journal.hlog").write_bytes(data + bad)
+        rdir = self.clone(d)
+        cdir = self.clone(d)
+        rr = self.rust_recover(rdir)
+        cc = self.cobol_recover(cdir)
+        self.assertFalse(rr["ok"], rr)
+        self.assertFalse(cc["ok"], cc)
+        self.assertTrue(rr["error"].startswith("refused_corruption:"), rr)
+        self.assertTrue(cc["error"].startswith("refused_corruption:"), cc)
+        self.assertEqual((rdir / "journal.hlog").read_bytes(), data + bad)
+        self.assertEqual((cdir / "journal.hlog").read_bytes(), data + bad)
+
+    def test_hard_linked_journal_refused(self):
+        d = self.make_basic()
+        data = (d / "journal.hlog").read_bytes()
+        torn = data[:-5]
+        (d / "journal.hlog").write_bytes(torn)
+        rdir = self.clone(d)
+        cdir = self.clone(d)
+        for base in (rdir, cdir):
+            os.link(base / "journal.hlog", base / "journal-other.hlog")
+        rr = self.rust_recover(rdir)
+        cc = self.cobol_recover(cdir)
+        self.assertFalse(rr["ok"], rr)
+        self.assertFalse(cc["ok"], cc)
+        self.assertIn("hard links", rr["error"])
+        self.assertEqual((rdir / "journal.hlog").read_bytes(), torn)
+        self.assertEqual((cdir / "journal.hlog").read_bytes(), torn)
+        self.assertEqual((rdir / "journal-other.hlog").read_bytes(), torn)
+        self.assertEqual((cdir / "journal-other.hlog").read_bytes(), torn)
+
+    def test_hard_linked_or_symlinked_writer_lock_refused(self):
+        for kind in ("hardlink", "symlink"):
+            with self.subTest(kind=kind):
+                d = self.make_basic()
+                before = (d / "journal.hlog").read_bytes()
+                rdir = self.clone(d)
+                cdir = self.clone(d)
+                for base in (rdir, cdir):
+                    target = base / "lock-target"
+                    target.write_text("lock")
+                    lock = base / "writer.lock"
+                    if lock.exists() or lock.is_symlink():
+                        lock.unlink()
+                    if kind == "hardlink":
+                        os.link(target, lock)
+                    else:
+                        os.symlink(target, lock)
+                rr = self.rust_recover(rdir)
+                cc = self.cobol_recover(cdir)
+                self.assertFalse(rr["ok"], rr)
+                self.assertFalse(cc["ok"], cc)
+                self.assertEqual((rdir / "journal.hlog").read_bytes(), before)
+                self.assertEqual((cdir / "journal.hlog").read_bytes(), before)
+                self.assertEqual((rdir / "lock-target").read_text(), "lock")
+                self.assertEqual((cdir / "lock-target").read_text(), "lock")
+
     def test_corrupt_tail_refused(self):
         d = self.make_basic()
         data = bytearray((d / "journal.hlog").read_bytes())

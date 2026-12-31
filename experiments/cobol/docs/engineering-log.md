@@ -406,10 +406,36 @@ State after `4fa6a0d`:
   initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
   recovery $4.380746 = **$6.992609**.
 - Residual recovery limitations: inherited 4 MiB log / 8192 record limits;
-  symlinked `journal.hlog` refused as non-regular via `lstat` (Rust follows
-  `is_file` then plain-file discipline); truncate/flock errors use numeric
-  errno wording rather than OS display text; corrupt detail wording matches for
-  tested SHA-256 mismatch but not all corruption classes.
+  truncate/flock errors use numeric errno wording rather than OS display text;
+  corrupt detail wording matches for tested SHA-256 mismatch but not all
+  corruption classes.
+
+### Recovery independent review and fixes (`4f36e43` + follow-up)
+
+Mistral 5 Flash reviewed the recovery delta and found two high issues, fixed in
+the follow-up commit:
+
+| Finding | Reproduction | Fix |
+| --- | --- | --- |
+| Malformed partial header misclassified as torn and deleted | `JR-VALIDATE-TORN-HEADER` used `JR-I` while `JR-SEQ-TO-STRING` overwrote it; `HJNL2 6 not-a-header` truncated as torn (`OK 20`) while Rust refused corrupt. Also `JR-PARSE-DIGITS` used `JR-I/JR-J` but torn/full tokens set `JR-I2/JR-J2`. | Separate `JR-VI` validation loop and consistent token digit registers; malformed header now `refused_corruption`, file unchanged; regression test added. |
+| Recovery/truncate/lock lacked Rust `own_file` identity checks | Hard-linked `journal.hlog` was truncated by COBOL while Rust refused; hard-linked/symlinked `writer.lock` accepted by COBOL. | Added `open_own_file` (`O_NOFOLLOW`, regular file, `nlink <= 1`, owner euid) used by `sp_truncate_sync`, `sp_flock_exclusive`, and `sp_flock_hold`; tests cover hard-linked journal and hard/symlinked lock refusal with files unchanged. |
+
+State after recovery review fixes:
+
+- **214 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 80.302 s), including 11 recovery tests.
+- Production source: 33,730 COBOL lines + 1,846 C lines = 35,576 lines
+  (C shims 5.2%).
+- Tests/harness: 1,632 COBOL probe lines + 83 C shim probe lines, 12,969
+  Python test lines, 991 benchmark lines, 1,274 Rust differential harness
+  lines; total 16,949 lines.
+- Cumulative development-session spend snapshot at 2026-12-31T12:22:15Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
+  recovery $4.655091 = **$7.266954**.
+- Residual limitations: recovery inherits 4 MiB log/8192 record limits and
+  partial nested validation; truncate/flock errors use numeric errno wording;
+  corrupt detail wording matches tested SHA-256 mismatch not every corruption
+  class; no fork/export/anchors/v1 migration.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP

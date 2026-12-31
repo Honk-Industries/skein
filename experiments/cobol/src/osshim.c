@@ -821,6 +821,30 @@ static char *g_held_path = NULL;
 static int g_held_path_len = 0;
 static int g_held_fd = -1;
 
+/* Open a path as a regular file owned by this user with no additional hard links. */
+static int open_own_file(const char *path, int flags, mode_t mode, int *err_out) {
+    int fd = open(path, flags | O_NOFOLLOW | O_CLOEXEC, mode);
+    if (fd < 0) { *err_out = errno; return -1; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        *err_out = errno;
+        close(fd);
+        return -1;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        *err_out = EINVAL;
+        close(fd);
+        return -1;
+    }
+    if (st.st_nlink > 1 || st.st_uid != geteuid()) {
+        *err_out = EPERM;
+        close(fd);
+        return -1;
+    }
+    *err_out = 0;
+    return fd;
+}
+
 int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out) {
     *fd_out = -1;
     *err_out = 0;
@@ -828,9 +852,9 @@ int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out) {
     char *p = malloc((size_t)*path_len + 1);
     if (!p) { *err_out = ENOMEM; return 0; }
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
-    int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+    int e = 0;
+    int fd = open_own_file(p, O_RDWR | O_CREAT, 0600, &e);
     if (fd < 0) {
-        int e = errno;
         free(p);
         *err_out = e;
         return 0;
@@ -892,9 +916,10 @@ int sp_flock_exclusive(const char *path, int *path_len, int *fd_out, int *err_ou
     char *p = malloc((size_t)*path_len + 1);
     if (!p) { *err_out = ENOMEM; return 0; }
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
-    int fd = open(p, O_RDWR | O_CREAT, 0600);
+    int e = 0;
+    int fd = open_own_file(p, O_RDWR | O_CREAT, 0600, &e);
     free(p);
-    if (fd < 0) { *err_out = errno; *fd_out = -1; return 0; }
+    if (fd < 0) { *err_out = e; *fd_out = -1; return 0; }
     if (flock(fd, LOCK_EX | LOCK_NB) != 0) {
         *err_out = errno;
         close(fd);
@@ -942,9 +967,10 @@ int sp_truncate_sync(const char *path, int *path_len, long long *len,
     char *p = malloc((size_t)*path_len + 1);
     if (!p) { *err_out = ENOMEM; return 0; }
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
-    int fd = open(p, O_WRONLY | O_CLOEXEC);
+    int e = 0;
+    int fd = open_own_file(p, O_WRONLY, 0, &e);
     free(p);
-    if (fd < 0) { *err_out = errno; return 0; }
+    if (fd < 0) { *err_out = e; return 0; }
     if (ftruncate(fd, (off_t)*len) != 0) {
         *err_out = errno;
         close(fd);
