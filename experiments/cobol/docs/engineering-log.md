@@ -371,6 +371,45 @@ State after `534a064`:
   compile, and verify a COBOL program (self-development workflow). This is a
   deterministic mock-provider demonstration, not a claim that the COBOL
   implementation has full Skein feature parity.
+- Self-hosting milestone with review assertion fixes was pushed to
+  `origin/experiment/cobol` at `e16660b`; `main` untouched, no release.
+
+## Journal recovery milestone (2026-12-31, `4fa6a0d`)
+
+- Added `src/recover.cob` (`JOURNAL-RECOVER`): v1 refusal, missing/non-regular
+  journal check, exclusive nonblocking `writer.lock` with run-lock sentinel
+  handling, `JOURNAL-READ`, torn-tail truncation via narrow
+  `sp_truncate_sync` OS shim (`ftruncate` + `F_FULLFSYNC`/`fsync`), corrupt-tail
+  `refused_corruption:` error, clean no-op.
+- Fixed a pre-existing `journal.cob` bug where blob hash verification
+  overwrote the frame SHA (`JR-SHA`), breaking reads after a blob record.
+- Added Rust `journal-recover` differential command, `recover_probe`, and
+  `tests/test_recover.py` (8 tests: clean, torn tail, partial header, corrupt
+  tail, missing/dir journal, v1 file, writer lock contention, torn after blob).
+- Recovery tests compare removed byte counts and resulting file bytes
+  byte-for-byte with Rust `journal::recover`.
+
+State after `4fa6a0d`:
+
+- **211 automated tests passing** (`python3 -B -m unittest discover -s tests -p
+  'test_*.py' -q`, 83.283 s).
+- Production source: 33,729 COBOL lines + 1,820 C lines = 35,549 lines
+  (C shims 5.1%).
+- Tests/harness: 1,632 COBOL probe lines + 83 C shim probe lines, 12,908
+  Python test lines, 991 benchmark lines, 1,274 Rust differential harness
+  lines; total 16,888 lines.
+- Worker benchmark (five repetitions, median): direct one-request 0.050 s /
+  174.7 MiB; direct two-request tool loop 0.093 s / 174.9 MiB; lead + one
+  worker 0.092 s / 174.9 MiB; lead + two read-only workers 0.110 s / 174.9
+  MiB. Mock cost `$0.000001` per request; real paid cost `$0`.
+- Cumulative development-session spend snapshot at 2026-12-31T12:11:31Z:
+  initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
+  recovery $4.380746 = **$6.992609**.
+- Residual recovery limitations: inherited 4 MiB log / 8192 record limits;
+  symlinked `journal.hlog` refused as non-regular via `lstat` (Rust follows
+  `is_file` then plain-file discipline); truncate/flock errors use numeric
+  errno wording rather than OS display text; corrupt detail wording matches for
+  tested SHA-256 mismatch but not all corruption classes.
 - Historical residual list as of `394f49f`, before the worker lifecycle
   milestone above (superseded for `answer_now`, busy retry, and `SUB-09`; the
   other items remain documented gaps): synchronous DNS outside the HTTP

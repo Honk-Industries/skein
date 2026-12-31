@@ -15,7 +15,7 @@ delegation policy, history rendering, sandboxed tool execution, a multi-turn
 COBOL worker engine, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
-shims in C. It passes 203 automated tests, including differential tests against
+shims in C. It passes 211 automated tests, including differential tests against
 the real Rust `skein` crate for journal reading/writing, ending derivation,
 subagent results, orchestration concurrency/cancellation/escalation, command
 sandbox confinement/validation/termination, configuration validation, role
@@ -50,8 +50,9 @@ artifacts):
 | --- | ---: | --- |
 | `src/json.cob` | 1,351 | Reusable JSON DOM parser/accessors |
 | `src/sha256.cob` | 509 | Native SHA-256 research implementation |
-| `src/journal.cob` | 2,846 | Framing, integrity, blobs, record validation, state reader |
+| `src/journal.cob` | 2,863 | Framing, integrity, blobs, record validation, state reader |
 | `src/journal_write.cob` | 376 | Hash-chained append, blobs, run-level writer lock |
+| `src/recover.cob` | 210 | Torn-tail recovery with lock, verification and durable truncate |
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,299 | Subprocess orchestration, cancellation, dispatch rules |
 | `src/worker.cob` | 4,896 | Multi-turn worker: policy, history, tool loop, lifecycle, locks, journal records |
@@ -63,24 +64,24 @@ artifacts):
 | `src/role.cob` | 4,236 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,581 | Seatbelt profiles, view validation, confined command runner, lead-loss watch |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **33,502** | |
-| `src/osshim.c` | 1,210 | POSIX syscall/spawn/poll/signal/file/role/sandbox/lock/lead-watch/CommonCrypto shim |
+| **COBOL production total** | **33,729** | |
+| `src/osshim.c` | 1,246 | POSIX syscall/spawn/poll/signal/file/role/sandbox/lock/lead-watch/truncate/CommonCrypto shim |
 | `src/netshim.c` | 303 | TCP and SecureTransport TLS shim with deadline/cancellation/lead-loss polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
-| **C shim total** | **1,784** | 5.1% of production source lines |
-| **Production total** | **35,286** | COBOL + C shim |
+| **C shim total** | **1,820** | 5.1% of production source lines |
+| **Production total** | **35,549** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
 | Area | Lines |
 | --- | ---: |
-| `tests/*.cob` probes | 1,595 |
+| `tests/*.cob` probes | 1,632 |
 | `tests/osshim_probe.c` | 83 |
-| `tests/test_*.py` | 12,580 |
+| `tests/test_*.py` | 12,908 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 991 |
-| `diff/src/main.rs` differential harness | 1,266 |
-| **Test/harness total** | **16,515** |
+| `diff/src/main.rs` differential harness | 1,274 |
+| **Test/harness total** | **16,888** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
@@ -232,9 +233,9 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   `docs/orchestrator-benchmark.md`.
 - Multi-turn worker against a deterministic loopback mock (five repetitions,
   median, macOS `/usr/bin/time -l` max RSS across the process and waited-for
-  children): direct COBOL worker one request 0.049 s and 174.7 MiB; direct
-  two-request tool loop 0.091 s and 174.9 MiB; COBOL lead plus one COBOL
-  worker 0.091 s and 174.9 MiB; COBOL lead plus two concurrent read-only COBOL
+  children): direct COBOL worker one request 0.050 s and 174.7 MiB; direct
+  two-request tool loop 0.093 s and 174.9 MiB; COBOL lead plus one COBOL
+  worker 0.092 s and 174.9 MiB; COBOL lead plus two concurrent read-only COBOL
   workers (four requests) 0.110 s and 174.9 MiB. The fixed
   multi-megabyte buffers in the worker (JSON, provider, history, tool, sandbox,
   role policy, journal) dominate memory. Mock accounting was `$0.000001` per

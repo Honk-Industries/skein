@@ -18,6 +18,9 @@ Implemented and tested:
   classification, blobs, record decoding and `Thread::check` semantics.
 - Journal writer (`src/journal_write.cob`): timestamped hash-chained appends,
   large-record blobs, exclusive writer lock and durable append.
+- Journal recovery (`src/recover.cob`): torn-tail recovery with exclusive
+  writer lock, full verification before truncation, durable truncate, corrupt
+  tail refusal, and differential tests against Rust `journal::recover`.
 - Ending and subagent-result derivation (`src/result.cob`): `events::ending`
   and `subagents::result` equivalents.
 - Subagent process orchestrator (`src/orchestrator.cob`): concurrent

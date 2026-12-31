@@ -48,8 +48,15 @@ job's own limits.
   valid records. The worker holds a run-level `writer.lock` for its whole turn
   (journal appends in the same process use the `-2` sentinel and skip
   re-locking), preventing concurrent worker interleaving. Continuation write
-  access must match the recorded thread (`SUB-02` bypass closed). It does not
-  implement recovery, fork, export, anchors, or v1 migration.
+  access must match the recorded thread (`SUB-02` bypass closed).
+- `src/recover.cob` implements torn-tail recovery (`JOURNAL-RECOVER`) matching
+  Rust `journal::recover`: v1 refusal, exclusive writer lock, full journal read
+  before truncation, durable truncate via narrow `sp_truncate_sync`, clean
+  no-op, corrupt-tail `refused_corruption:` refusal. It inherits `journal.cob`
+  limits (4 MiB log, 8192 records, partial nested validation); a symlinked
+  `journal.hlog` is refused as non-regular via `lstat`; truncate/flock error
+  wording uses numeric errno rather than OS display text. It does not implement
+  fork, export, anchors, or v1 migration.
 - `src/result.cob` does not populate `sources` for web answers. `searched`
   formatting implements the common query/error shape but not all Unicode
   whitespace and control-character handling of `page::plain`/Rust debug
