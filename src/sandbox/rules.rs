@@ -41,10 +41,7 @@ pub(super) fn protected_files_rule() -> String {
     rules.push_str(&format!("  (regex #\"\\.{}(/|$)\")\n", any_case(&["git"])));
     rules.push_str(&format!("  (regex #\"/{}$\")\n", any_case(&["head"])));
     rules.push_str(&format!("  (regex #\"/\\.{}$\")\n", any_case(&["cargo"])));
-    rules.push_str(&format!(
-        "  (regex #\"/{}$\")\n",
-        any_case(&["AGENTS.md"])
-    ));
+    rules.push_str(&format!("  (regex #\"/{}$\")\n", any_case(&["AGENTS.md"])));
     let mut directories = Vec::new();
     for name in PROTECTED_NAMES {
         let Some(directory) = name.strip_prefix('.') else {

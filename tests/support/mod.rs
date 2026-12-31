@@ -31,18 +31,21 @@ pub fn preset_role(value: &Value) -> Value {
     ]
     .iter()
     .any(|k| object.contains_key(*k))
-        || object.get("limits").and_then(Value::as_object).is_some_and(|l| {
-            [
-                "max_requests",
-                "max_tool_calls",
-                "max_wall_seconds",
-                "max_subagent_requests",
-                "max_searches",
-                "max_subagent_concurrency",
-            ]
-            .iter()
-            .any(|k| l.contains_key(*k))
-        });
+        || object
+            .get("limits")
+            .and_then(Value::as_object)
+            .is_some_and(|l| {
+                [
+                    "max_requests",
+                    "max_tool_calls",
+                    "max_wall_seconds",
+                    "max_subagent_requests",
+                    "max_searches",
+                    "max_subagent_concurrency",
+                ]
+                .iter()
+                .any(|k| l.contains_key(*k))
+            });
     if !legacy {
         return value.clone();
     }

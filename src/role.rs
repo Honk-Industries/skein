@@ -317,8 +317,9 @@ pub fn format_unknown_route(query: &str, candidates: &[String], context: &str) -
     }
 }
 
-/// The names of the readable route configuration files in a Skein configuration directory.
-pub fn configured_routes(config: &Path) -> Vec<String> {
+/// The names of the route configuration files in a Skein configuration directory, whether or not
+/// their files can be read.
+pub fn route_names(config: &Path) -> Vec<String> {
     let folder = config.join("routes");
     let entries = match fs::read_dir(&folder) {
         Ok(entries) => entries,
@@ -329,7 +330,7 @@ pub fn configured_routes(config: &Path) -> Vec<String> {
         let path = entry.path();
         if path.extension().is_some_and(|e| e == "json") {
             if let Some(name) = path.file_stem().and_then(|s| s.to_str()) {
-                if route_file(config, name).is_some() {
+                if check_name("route", name).is_ok() {
                     names.push(name.to_string());
                 }
             }
@@ -337,6 +338,22 @@ pub fn configured_routes(config: &Path) -> Vec<String> {
     }
     names.sort();
     names
+}
+
+/// The names of the readable route configuration files in a Skein configuration directory.
+pub fn configured_routes(config: &Path) -> Vec<String> {
+    route_names(config)
+        .into_iter()
+        .filter(|name| route_file(config, name).is_some())
+        .collect()
+}
+
+/// The route a new thread in this role uses by default: the role's chosen default, or the first
+/// readable configured route. This is the one rule used for display, previews, and execution.
+pub fn effective_route(config: &Path, role: &Role) -> Option<String> {
+    role.default_route()
+        .map(str::to_string)
+        .or_else(|| configured_routes(config).into_iter().next())
 }
 
 /// Why a view's directories may not be exposed, if any.
@@ -598,7 +615,11 @@ fn user_files(folder: &Path, name: &str) -> Result<Option<Files>, String> {
 }
 
 /// The prompt of a project file, if it exists.
-fn project_prompt(_config: &Path, name: &str, here: &Path) -> Result<Option<(String, PathBuf)>, String> {
+fn project_prompt(
+    _config: &Path,
+    name: &str,
+    here: &Path,
+) -> Result<Option<(String, PathBuf)>, String> {
     check_name("prompt", name)?;
     let Some(folder) = project(here) else {
         return Ok(None);
@@ -632,11 +653,7 @@ fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String>
     if let Some(files) = user_files(&own, name).map_err(failed)? {
         return Ok((From::User, files));
     }
-    if let Some((settings, words)) = BUILT_IN
-        .iter()
-        .find(|s| s.0 == name)
-        .map(|s| (s.1, s.2))
-    {
+    if let Some((settings, words)) = BUILT_IN.iter().find(|s| s.0 == name).map(|s| (s.1, s.2)) {
         if own.join(format!("{PLAIN}.json")).exists() {
             return Ok((
                 From::Skein,
@@ -647,8 +664,9 @@ fn find(config: &Path, name: &str, here: &Path) -> Result<(From, Files), String>
                 ),
             ));
         }
-    }
-    if !DEFAULT_ROLES.contains(&name) {
+        // A built-in name never falls through to a project prompt, even when the built-in role is
+        // not currently available because the user's look role is missing.
+    } else if !DEFAULT_ROLES.contains(&name) {
         if let Some((words, file)) = project_prompt(config, name, here).map_err(failed)? {
             return Ok((From::Project, (None, Some(words), vec![file])));
         }
@@ -712,9 +730,24 @@ pub fn try_out(
 }
 
 fn parse_role(settings: &str, from: From, files: &[PathBuf]) -> Result<RoleFile, String> {
+    crate::config::validate_no_duplicate_json_keys(settings).map_err(invalid)?;
     let value: Value = serde_json::from_str(settings)
         .map_err(|e| plain(&e))
         .map_err(invalid)?;
+    for (was, is_used, now) in [
+        ("helpers", value.get("helpers").is_some(), "subagents"),
+        (
+            "max_helper_requests",
+            value["limits"].get("max_helper_requests").is_some(),
+            "subagent_requests",
+        ),
+    ] {
+        if is_used {
+            return Err(invalid(format!(
+                "{was:?} is now called {now:?}; rename it in this file"
+            )));
+        }
+    }
     let removed = [
         "like",
         "routes",
@@ -828,7 +861,11 @@ fn build(
         .and_then(RoleLimits::output_bytes)
         .unwrap_or(DEFAULT_OUTPUT_BYTES);
     let stop = own.stop.clone().unwrap_or_default();
-    let default_files = if name == TALK { "none" } else { "read" };
+    let default_files = if !SANDBOX_AVAILABLE || name == TALK {
+        "none"
+    } else {
+        "read"
+    };
     let files_mode = own.files.as_deref().unwrap_or(default_files);
     let view = match files_mode {
         "none" => None,
@@ -852,10 +889,17 @@ fn build(
             Some(v)
         }
     };
-    // A user role without a prompt uses the built-in look prompt. A project or built-in prompt is
-    // the role's prompt.
+    // A user role without a prompt uses the built-in prompt of its own name when there is one,
+    // and otherwise the built-in look prompt. A project or built-in prompt is the role's prompt.
+    let built_in = built_in_prompt(name)
+        .filter(|_| name != TALK || files_mode == "none")
+        .map(|raw| heading(raw).1)
+        .filter(|text| !text.is_empty());
     let system_prompt = if from == From::User {
-        told.clone().or_else(look_prompt).filter(|p| !p.is_empty())
+        told.clone()
+            .or(built_in)
+            .or_else(look_prompt)
+            .filter(|p| !p.is_empty())
     } else {
         told.clone().filter(|p| !p.is_empty())
     };
@@ -945,9 +989,13 @@ pub fn prompt_of(config: &Path, name: &str, here: &Path) -> Option<String> {
     find(config, name, here).ok()?.1 .1
 }
 
-/// The role used when the user names none.
-pub fn default_role(_config: &Path, _here: &Path) -> &'static str {
-    PLAIN
+/// The role used when the user names none. Starting in the home directory still uses `look` and
+/// shows files none; starting in Skein's own storage uses the conversation role.
+pub fn default_role(_config: &Path, here: &Path) -> &'static str {
+    match crate::sandbox::exclusion_reason_for(here) {
+        Some(why) if !why.contains("home") => TALK,
+        _ => PLAIN,
+    }
 }
 
 /// The names of the user's own roles.
@@ -1053,7 +1101,8 @@ pub fn precedence_layers(config: &Path, name: &str, here: &Path) -> Vec<RoleSour
             note: None,
         });
     }
-    let built_in = BUILT_IN.iter().any(|s| s.0 == name) && own.join(format!("{PLAIN}.json")).exists();
+    let built_in =
+        BUILT_IN.iter().any(|s| s.0 == name) && own.join(format!("{PLAIN}.json")).exists();
     if built_in {
         let active = layers.is_empty();
         layers.push(RoleSourceLayer {
@@ -1140,7 +1189,7 @@ impl Role {
             .unwrap_or_else(|| DelegationStyle::default_for_role(name))
     }
 
-    /// The default route for a new thread in this role.
+    /// The default route explicitly named by this role, if any.
     pub fn default_route(&self) -> Option<&str> {
         self.model.as_deref()
     }
@@ -1223,34 +1272,17 @@ impl Role {
         SANDBOX_AVAILABLE && (self.web || self.search.is_some())
     }
 
-    pub fn is_web_only_here(&self, here: &Path) -> bool {
-        let Ok(Some(view)) = self.view(here) else {
-            return false;
-        };
-        if !view.write.is_empty() {
-            return false;
-        }
-        excluded_view_reason(&ViewSettings::from(view)).is_some() && self.subagents_can_go_online()
-    }
-
-    pub fn web_only_here_description(&self, here: &Path) -> Option<&'static str> {
-        if !self.is_web_only_here(here) {
-            return None;
-        }
-        let why = self
-            .view(here)
-            .ok()
-            .flatten()
-            .and_then(|view| excluded_view_reason(&ViewSettings::from(view)));
-        Some(if why.is_some_and(|why| why.contains("home")) {
-            "no local files here (home directory excluded; web subagents only)"
-        } else {
-            "no local files here (Skein directory excluded; web subagents only)"
-        })
+    /// How this role starts in `here` when `here` itself is the home directory: files none,
+    /// because the home directory cannot be exposed to commands.
+    pub fn no_local_files_here(&self, here: &Path) -> Option<String> {
+        let view = self.view(here).ok().flatten()?;
+        let why = excluded_view_reason(&ViewSettings::from(view))?;
+        why.contains("home")
+            .then(|| format!("no local files here ({why})"))
     }
 
     pub fn blocked_reason(&self, config: &Path, here: &Path) -> Option<String> {
-        if self.is_web_only_here(here) {
+        if self.no_local_files_here(here).is_some() {
             return None;
         }
         let open = |v: ViewConfig| {
@@ -1327,11 +1359,7 @@ impl Role {
             .as_ref()
             .map(|name| search_file(config, name).map(Box::new))
             .transpose()?;
-        let own = self
-            .model
-            .clone()
-            .or_else(|| configured_routes(config).into_iter().next())
-            .unwrap_or_default();
+        let own = effective_route(config, self).unwrap_or_default();
         let subagent_models = if own.is_empty() {
             self.subagents.clone().unwrap_or_default()
         } else {
@@ -1387,8 +1415,8 @@ impl Role {
                 .or(told)
                 .map(|t| format!("“{}”", t.replace(['“', '”'], "'")));
         }
-        let reach = match self.web_only_here_description(here) {
-            Some(what) => what.to_string(),
+        let reach = match self.no_local_files_here(here) {
+            Some(what) => what,
             None => match self.blocked_reason(config, here) {
                 Some(why) => format!("{}, but not here: {why}", self.reach()),
                 None => self.reach(),
@@ -1454,8 +1482,13 @@ pub struct Prompt {
 pub fn prompt(config: &Path, name: &str, here: &Path) -> Result<Prompt, String> {
     check_prompt_name(name)?;
     if let Some(rest) = name.strip_prefix("project:") {
-        if let Some(found) = find_user_prompt(config, rest, here)? {
-            return Ok(found);
+        if config.join(format!("roles/{rest}.json")).exists()
+            || config.join(format!("roles/{rest}.md")).exists()
+            || BUILT_IN.iter().any(|s| s.0 == rest)
+        {
+            return Err(format!(
+                "project prompt {rest:?} cannot replace a user or built-in role or prompt"
+            ));
         }
         if let Some((text, _)) = project_prompt(config, rest, here)? {
             return Ok(Prompt {
@@ -1468,8 +1501,13 @@ pub fn prompt(config: &Path, name: &str, here: &Path) -> Result<Prompt, String> 
         }
         return Err(format!("there is no project prompt {rest:?}"));
     }
-    if let Some(found) = find_user_prompt(config, name, here)? {
-        return Ok(found);
+    if config.join(format!("roles/{name}.json")).exists()
+        || config.join(format!("roles/{name}.md")).exists()
+    {
+        if let Some(found) = find_user_prompt(config, name, here)? {
+            return Ok(found);
+        }
+        return Err(format!("role {name:?} has no prompt"));
     }
     if let Some((settings, text)) = BUILT_IN.iter().find(|s| s.0 == name).map(|s| (s.1, s.2)) {
         let effort = settings
@@ -1483,14 +1521,10 @@ pub fn prompt(config: &Path, name: &str, here: &Path) -> Result<Prompt, String> 
             about: None,
         });
     }
-    if let Some((text, _)) = project_prompt(config, name, here)? {
-        return Ok(Prompt {
-            name: format!("project:{name}"),
-            text,
-            effort: None,
-            from: From::Project,
-            about: None,
-        });
+    if project_prompt(config, name, here)?.is_some() {
+        return Err(format!(
+            "there is no prompt {name:?}; name the project prompt as \"project:{name}\""
+        ));
     }
     Err(format!("there is no prompt {name:?}"))
 }
@@ -1580,7 +1614,7 @@ pub fn search_file(folder: &Path, name: &str) -> Result<SearchService, String> {
     let bad = |e: String| format!("search {name:?}: {e}");
     if !found.name.is_empty() {
         return Err(bad(
-            "remove \"name\"; the name is taken from the file name".into(),
+            "remove \"name\"; the name is taken from the file name".into()
         ));
     }
     found.check().map_err(bad)?;
@@ -1591,6 +1625,15 @@ pub fn search_file(folder: &Path, name: &str) -> Result<SearchService, String> {
 /// Load a route from its file, or return `None` if it cannot be read.
 pub fn route_file(folder: &Path, route: &str) -> Option<RouteConfig> {
     load_route(folder, route).ok()
+}
+
+/// Why a route file cannot be used, if it exists.
+pub fn route_error(folder: &Path, route: &str) -> Option<String> {
+    let file = folder.join("routes").join(format!("{route}.json"));
+    if !file.is_file() {
+        return None;
+    }
+    load_route(folder, route).err()
 }
 
 /// Apply the preferred effort of a role if the model supports it. Otherwise it is ignored.
@@ -1728,9 +1771,7 @@ pub fn check_route_readiness(config: &Path, cfg: &RouteConfig) -> RouteReadiness
                 return RouteReadiness::NotReady(e);
             }
         }
-        RouteReadiness::UnverifiableOffline(
-            "API key and balance not verified offline".to_string(),
-        )
+        RouteReadiness::UnverifiableOffline("API key and balance not verified offline".to_string())
     } else {
         if let Some(path) = cfg.credential_file.as_deref() {
             if let Err(e) = crate::credential::read_key(path) {
@@ -1810,6 +1851,11 @@ fn settings_of(
     let route_name = match route {
         Some(name) => {
             if route_file(folder, name).is_none() {
+                if let Some(error) = route_error(folder, name) {
+                    if route_names(folder).contains(&name.to_string()) {
+                        return Err(error);
+                    }
+                }
                 let all = configured_routes(folder);
                 return Err(format_unknown_route(
                     name,
@@ -1819,15 +1865,32 @@ fn settings_of(
             }
             name.to_string()
         }
-        None => file
-            .model
-            .clone()
-            .or_else(|| configured_routes(folder).into_iter().next())
-            .ok_or_else(|| format!("role {role:?} names no model and no route is configured"))?,
+        None => {
+            let name = effective_route(folder, &file).ok_or_else(|| {
+                format!("role {role:?} names no model and no route is configured")
+            })?;
+            if route_file(folder, &name).is_none() {
+                if let Some(error) = route_error(folder, &name) {
+                    return Err(error);
+                }
+                let all = configured_routes(folder);
+                return Err(format_unknown_route(&name, &all, "configured routes"));
+            }
+            name
+        }
     };
     let mut route = load_route(folder, &route_name)?;
     apply_preferred_effort(&mut route, file.effort.as_deref());
     let models = file.subagent_models(&route_name);
+    for name in &models {
+        if route_file(folder, name).is_none() && !route_names(folder).contains(&name.to_string()) {
+            let all = configured_routes(folder);
+            return Err(format!(
+                "subagent route {name:?} is not one of its routes (configured routes: {})",
+                all.join(", ")
+            ));
+        }
+    }
     let (subagents, excluded_subagent_routes) = if models.is_empty() {
         (Vec::new(), Vec::new())
     } else {

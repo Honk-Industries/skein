@@ -87,3 +87,55 @@ fn old_granted_permission_answer_stays_readable_and_new_answers_are_typed() {
     let back: Record = serde_json::from_str(&text).unwrap();
     assert_eq!(back, new);
 }
+
+// DESIGN.md PERM-13 JRN-01
+#[cfg(target_os = "macos")]
+#[test]
+fn legacy_thread_can_be_changed_with_set_after_migration() {
+    use std::process::Command;
+    let folder = std::path::Path::new("/private/tmp/honk-v050-fixture/ws");
+    let created_folder = !folder.exists();
+    fs::create_dir_all(folder).unwrap();
+    let home = std::env::temp_dir().join(format!(
+        "skein-v050-set-{}-{}",
+        std::process::id(),
+        skein::durability::random_hex().unwrap()
+    ));
+    let dir = home.join(".local/state/skein/threads/look/legacy");
+    fs::create_dir_all(&dir).unwrap();
+    let source =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0.5.0/thread");
+    fs::copy(source.join("journal.hlog"), dir.join("journal.hlog")).unwrap();
+    fs::copy(source.join("writer.lock"), dir.join("writer.lock")).unwrap();
+    fs::create_dir_all(home.join(".config/skein/roles")).unwrap();
+    fs::create_dir_all(home.join(".config/skein/routes")).unwrap();
+    fs::write(
+        home.join(".config/skein/roles/look.json"),
+        "{\"model\":\"mock\",\"files\":\"read\"}",
+    )
+    .unwrap();
+    fs::write(
+        home.join(".config/skein/routes/mock.json"),
+        "{\"base_url\":\"http://127.0.0.1:64296/v1\",\"model\":\"mock\",\"billing\":\"local\"}",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_skein"))
+        .args(["set", "legacy", "model=mock", "files=none"])
+        .env("HOME", &home)
+        .current_dir(&home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let (thread, _) = journal::read(&dir).unwrap();
+    let terms = thread.terms().unwrap();
+    assert!(!terms.legacy, "the change must record migrated access");
+    assert!(terms.access.reads.is_empty());
+    fs::remove_dir_all(&home).unwrap();
+    if created_folder {
+        let _ = fs::remove_dir(folder);
+    }
+}

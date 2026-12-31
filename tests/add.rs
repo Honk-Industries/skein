@@ -1,5 +1,6 @@
 //! `skein add` and `skein refresh` with a mock of OpenRouter's model list on this computer.
 
+mod support;
 use serde_json::{json, Value};
 use std::fs;
 use std::io::{Read, Write};
@@ -86,6 +87,13 @@ impl Home {
     fn write(&self, file: &str, text: &str) {
         let f = self.dir.join(".config/skein").join(file);
         fs::create_dir_all(f.parent().unwrap()).unwrap();
+        let text = if file.starts_with("roles/") && file.ends_with(".json") {
+            serde_json::from_str::<Value>(text)
+                .map(|v| support::preset_role(&v).to_string())
+                .unwrap_or_else(|_| text.to_string())
+        } else {
+            text.to_string()
+        };
         fs::write(f, text).unwrap();
     }
     fn read(&self, file: &str) -> String {
@@ -164,7 +172,7 @@ fn add_requires_a_provider_and_changes_no_role() {
     let (code, said) = home.skein(&["add", "acme/swift-2.5@acme/flex:high"]);
     assert!(
         code == 0
-            && said.contains("No role allows it yet")
+            && said.contains("use it with: skein ask -m swift-2-5")
             && said.contains("created route \"swift-2-5\" -- use -n to choose a shorter name"),
         "{said}"
     );
@@ -183,48 +191,23 @@ fn add_requires_a_provider_and_changes_no_role() {
     );
     assert_eq!(r["request"]["provider"]["data_collection"], "deny");
     assert_eq!(home.read("roles/look.json"), role);
+    // The route is independent of the role: naming it later uses the existing route.
+    let (code, said) = home.skein(&["add", "swift-2-5"]);
     assert!(
-        home.skein(&["ask", "-m", "swift-2-5", "hi"])
-            .1
-            .contains("swift-2-5"),
-        "adding a route the role may use must be refused"
-    );
-
-    // Only `-r` changes a role, and it appends the route at the end of the list. The rest of the
-    // file is unchanged.
-    let (code, said) = home.skein(&["add", "-r", "look", "swift-2-5"]);
-    assert!(
-        code == 0 && said.contains("look can now use it") && !said.contains("created route"),
+        code == 0 && said.contains("use it with: skein ask -m swift-2-5"),
         "{said}"
     );
-    let now = home.read("roles/look.json");
-    assert!(
-        now.starts_with("{\n  \"view\": {\"read\": [\".\"]},\n")
-            && now.ends_with(", \"system_prompt\": \"Mine.\"\n}\n")
-    );
-    assert_eq!(
-        serde_json::from_str::<Value>(&now).unwrap()["routes"],
-        json!(["own", "swift-2-5"])
-    );
-    home.skein(&["add", "-r", "look", "acme/swift-2.5@acme/flex:high"]);
     assert_eq!(
         (home.read("roles/look.json"), home.routes()),
-        (now.clone(), 2),
-        "adding it again must change nothing"
+        (role.clone(), 2),
+        "adding an existing route must change no role"
     );
-
-    // A role that inherits from another keeps the inherited routes, and Skein writes no invalid
-    // setting.
-    home.write(
-        "roles/patient.json",
-        "{\n  \"like\": \"look\", \"subagents\": [\"own\"]\n}\n",
+    let (code, said) = home.skein(&["add", "acme/swift-2.5@acme/flex:high"]);
+    assert!(
+        code == 0 && said.contains("use it with: skein ask -m swift-2-5"),
+        "{said}"
     );
-    home.write("roles/look.json", &role);
-    let (code, said) = home.skein(&["add", "-r", "patient", "swift-2-5"]);
-    assert!(code == 0, "{said}");
-    let patient: Value = serde_json::from_str(&home.read("roles/patient.json")).unwrap();
-    assert_eq!(patient["routes"], json!(["own", "swift-2-5"]));
-    home.write("roles/look.json", &now);
+    assert_eq!(home.routes(), 2, "adding it again must change nothing");
 
     // A different provider for the same model gets a separate route and never replaces an existing
     // one.
@@ -416,7 +399,7 @@ fn refresh_updates_facts_and_keeps_user_settings() {
         code == 1 && said.contains("a price for tier priority; nothing was changed"),
         "{said}"
     );
-    let (code, said) = home.skein(&["add", "-r", "look", "acme/swift-2.5@acme/flex:high"]);
+    let (code, said) = home.skein(&["add", "acme/swift-2.5@acme/flex:high"]);
     assert!(
         code == 0 && said.contains("-m swift-2-5") && !said.contains("tier"),
         "a different provider must be a different route: {said}"
@@ -480,7 +463,7 @@ fn new_subscription_model_reuses_the_existing_route_settings() {
         (&json!("high"), &json!(500_000))
     );
     // The existing route is found by its model, regardless of its name.
-    let (code, said) = home.skein(&["add", "-r", "look", "luna"]);
+    let (code, said) = home.skein(&["add", "luna"]);
     assert!(
         code == 0 && said.contains("-m small") && home.routes() == 3,
         "{said}"

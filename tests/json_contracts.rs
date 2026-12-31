@@ -96,6 +96,7 @@ fn local_terms() -> Terms {
         access: skein::access::Access::default(),
         prompts: None,
         confirmed_providers: Vec::new(),
+        confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
         legacy: false,
         delegation: Some(DelegationStyle::Selective),
         delegation_pinned: true,
@@ -460,7 +461,7 @@ fn thread_documents_keep_their_versions_and_field_types() {
         &[("skein_list", "integer"), ("threads", "array")],
         "skein_list",
     );
-    assert_eq!(list["skein_list"], 2);
+    assert_eq!(list["skein_list"], 3);
     let threads = list["threads"].as_array().unwrap();
     assert_eq!(threads.len(), 1);
     thread_record(&threads[0], "threads[0]");
@@ -519,7 +520,7 @@ fn thread_documents_keep_their_versions_and_field_types() {
             &[("v", "integer"), ("thread", "string"), ("event", "string")],
             what,
         );
-        assert_eq!(event["v"], 2);
+        assert_eq!(event["v"], 3);
         let map = object(event, what);
         if let Some(seq) = map.get("seq") {
             check_type(seq, "integer", &format!("{what}.seq"));
@@ -732,7 +733,7 @@ fn thread_documents_keep_their_versions_and_field_types() {
         "skein_export",
     );
     assert_eq!(export["skein_export"], 1);
-    assert_eq!(export["format"], 2);
+    assert_eq!(export["format"], 3);
     assert!(export["records"][0].is_object());
 
     // Validate the `lost` event contract on an interrupted intent.
@@ -901,7 +902,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
         &[("skein_role", "integer"), ("roles", "array")],
         "skein_role list",
     );
-    assert_eq!(roles["skein_role"], 1);
+    assert_eq!(roles["skein_role"], 2);
     for (index, role) in roles["roles"].as_array().unwrap().iter().enumerate() {
         let what = format!("skein_role.roles[{index}]");
         check_fields(
@@ -955,7 +956,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
         ],
         "skein_role page",
     );
-    assert_eq!(role["skein_role"], 3);
+    assert_eq!(role["skein_role"], 4);
     check_enum(
         &role["prompt_source"],
         &["project", "user", "built-in"],
@@ -991,9 +992,9 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
             assert_eq!(setting["choices"], json!([]));
             assert!(setting["reset"].is_null(), "{setting}");
         }
-        if setting["key"] == "default" {
+        if setting["key"] == "model" {
             assert_eq!(setting["group"], "Model");
-            assert_eq!(setting["label"], "Lead model");
+            assert_eq!(setting["label"], "Default model");
         }
         for (choice_index, choice) in setting["choices"].as_array().unwrap().iter().enumerate() {
             check_fields(
@@ -1059,7 +1060,7 @@ fn usage_role_and_model_documents_keep_their_versions_and_field_types() {
         ],
         "skein_model",
     );
-    assert_eq!(model["skein_model"], 1);
+    assert_eq!(model["skein_model"], 2);
     for (index, route) in model["routes"].as_array().unwrap().iter().enumerate() {
         route_choice(route, &format!("skein_model.routes[{index}]"));
     }
@@ -1262,7 +1263,7 @@ fn model_and_role_choices_distinguish_route_readiness_without_live_checks() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["key"] == "default")
+        .find(|row| row["key"] == "model")
         .unwrap();
     for (name, expected) in [
         ("local", "ready"),
@@ -1278,17 +1279,6 @@ fn model_and_role_choices_distinguish_route_readiness_without_live_checks() {
         assert_eq!(choice["readiness"], expected, "{choice}");
         assert!(choice.get("readiness_note").is_some(), "{choice}");
     }
-    let allowed = role["settings"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|row| row["key"] == "routes")
-        .unwrap();
-    assert!(allowed["choices"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .all(|choice| choice["readiness"].is_string()));
 }
 
 #[test]

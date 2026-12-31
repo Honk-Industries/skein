@@ -147,7 +147,12 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
     });
     let job_lead_terms = job
         .and_then(|e| journal::read(&e.lead).ok())
-        .and_then(|(lead_t, _)| lead_t.terms().cloned());
+        .and_then(|(lead_t, _)| {
+            let mut terms = lead_t.terms().cloned()?;
+            terms.confirmed_providers = trusted_providers(&lead_t);
+            terms.confirmed_providers_version = skein::terms::CONFIRMED_PROVIDERS_VERSION;
+            Some(terms)
+        });
     let requested = TermChanges {
         route: order.route.as_deref(),
         effort: order.effort.as_deref(),
@@ -157,6 +162,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         lead: job_lead_terms.as_ref(),
         prompt: job.and_then(|e| e.prompt.as_deref()),
         lead_bounds: None,
+        confirmed_providers: None,
     };
     let config = home()?.join(".config/skein");
     let say = order
@@ -180,24 +186,24 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         }
         let mut settled =
             Terms::first(&config, settings_role, requested, &order.folder).map_err(|e| {
-            // Another route may be usable. It could also cost money, so only suggest where to look.
-            let all = if order.route.is_none() {
-                choices(None, Some(role), None, false)
-            } else {
-                Ok(Vec::new())
-            };
-            let other = all.is_ok_and(|a| a.iter().any(|r| r["trouble"].is_null()));
-            let list = if role == "look" {
-                "skein model".to_string()
-            } else {
-                format!("skein model -r {role}")
-            };
-            if other {
-                Fail::from(e).hint(list)
-            } else {
-                e.into()
-            }
-        })?;
+                // Another route may be usable. It could also cost money, so only suggest where to look.
+                let all = if order.route.is_none() {
+                    choices(None, Some(role), None, false)
+                } else {
+                    Ok(Vec::new())
+                };
+                let other = all.is_ok_and(|a| a.iter().any(|r| r["trouble"].is_null()));
+                let list = if role == "look" {
+                    "skein model".to_string()
+                } else {
+                    format!("skein model -r {role}")
+                };
+                if other {
+                    Fail::from(e).hint(list)
+                } else {
+                    e.into()
+                }
+            })?;
         settled.cfg.clarify |= order.clarify;
         may_send(&config, settings_role, order, &mut settled)?;
         let location = match (&order.name, order.after) {
@@ -282,26 +288,20 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
         .and_then(|(lead_t, _)| lead_t.terms().cloned());
     let stays = |t: &&Terms| t.outside() || lead_dir.is_some();
     let subagent = t.terms().filter(stays).map(Subagent::of);
+    let confirmed_providers = trusted_providers(&t);
     let requested = TermChanges {
         subagent,
         lead: lead_terms.as_ref(),
         prompt: None,
         lead_bounds: None,
+        confirmed_providers: Some(&confirmed_providers),
         ..requested
     };
     let settings_role = job
         .filter(|job| !job.lead_role.is_empty())
         .map_or(location.role.as_str(), |job| job.lead_role.as_str());
-    let mut settled =
-        Terms::next(t.terms(), &config, settings_role, requested, &order.folder)
-            .map_err(refused)?;
-    // Providers that already received a request from this thread are confirmed for it. This lets
-    // old threads continue without asking again about providers already in their history.
-    for provider in history_providers(&t) {
-        if !settled.terms.confirmed_providers.iter().any(|p| p == &provider) {
-            settled.terms.confirmed_providers.push(provider);
-        }
-    }
+    let mut settled = Terms::next(t.terms(), &config, settings_role, requested, &order.folder)
+        .map_err(refused)?;
     settled.cfg.clarify |= order.clarify;
     may_send(&config, settings_role, order, &mut settled)?;
     let old_folder = t.terms().map(|terms| terms.folder.clone());
@@ -376,6 +376,7 @@ fn plan(order: &Order) -> Result<Plan, Fail> {
             );
         }
     }
+    skein::terms::reconcile_offers(&config, &settled.terms, &mut settled.cfg);
     let context = skein::context_usage::of_thread(&t);
     Ok(Plan {
         settled,
@@ -428,23 +429,16 @@ fn may_send(
                 .into(),
         );
     }
+    let lead_metered = settled.terms.route.billing == skein::config::Billing::Metered
+        && !skein::config::is_loopback_base_url(&settled.terms.route.base_url);
+    let mut extra_providers: Vec<String> = Vec::new();
+    let mut chosen_providers: Vec<String> = Vec::new();
+    let mut metered_needed = false;
     for spec in specs {
         if let Some(spec_role) = spec.role {
             role::check_prompt_name(spec_role)?;
             role::prompt(config, spec_role, here).map_err(Fail::from)?;
         }
-        let provider_confirmed = |name: &str, settled: &RunSettings| -> Option<String> {
-            let cfg = role::route_file(config, name)?;
-            let provider = Route::of(name.to_string(), &cfg).provider();
-            let confirmed = settled
-                .terms
-                .confirmed_providers
-                .iter()
-                .any(|p| p == &provider)
-                || settled.terms.route.provider() == provider
-                || order.providers.iter().any(|p| p == &provider);
-            confirmed.then_some(provider)
-        };
         let chosen_route = match spec.route {
             Some(route_name) => {
                 if role::route_file(config, route_name).is_none() {
@@ -459,36 +453,32 @@ fn may_send(
             }
             None => {
                 let allowed = &settled.terms.access.subagent_models;
-                let confirmed: Vec<String> = allowed
-                    .iter()
-                    .filter(|r| provider_confirmed(r, settled).is_some())
-                    .cloned()
-                    .collect();
-                if let Some(route) = confirmed
-                    .iter()
-                    .find(|r| **r == settled.terms.route.name)
-                    .or_else(|| confirmed.first())
-                {
-                    route.clone()
-                } else if allowed.is_empty() {
+                if allowed.is_empty() {
                     return Err(format!(
                         "role {role:?} does not allow any subagent model; set subagents in the role"
                     )
                     .into());
-                } else {
-                    return Err(Fail::from(format!(
-                        "no confirmed provider is available for the allowed subagent models {}",
-                        allowed.join(", ")
-                    ))
-                    .hint(format!(
-                        "add --provider PROVIDER, or confirm one with skein set THREAD provider=PROVIDER"
-                    )));
                 }
+                allowed
+                    .iter()
+                    .find(|r| **r == settled.terms.route.name)
+                    .cloned()
+                    .ok_or_else(|| {
+                        let prompt = spec
+                            .role
+                            .map(|p| format!(" for prompt {p:?}"))
+                            .unwrap_or_default();
+                        format!(
+                            "subagent omitted \"model\"{prompt} and the lead's route {:?} is not allowed for subagents; specify one of: {}",
+                            settled.terms.route.name,
+                            allowed.join(", ")
+                        )
+                    })?
             }
         };
+        let route_cfg = role::route_file(config, &chosen_route)
+            .ok_or_else(|| format!("route {chosen_route:?} doesn't exist or can't be read"))?;
         if let Some(effort) = spec.effort {
-            let route_cfg = role::route_file(config, &chosen_route)
-                .ok_or_else(|| format!("route {chosen_route:?} doesn't exist or can't be read"))?;
             let levels = route_cfg.levels();
             if !levels.iter().any(|l| l == effort) {
                 return Err(match levels.as_slice() {
@@ -503,63 +493,111 @@ fn may_send(
                 .into());
             }
         }
-        if let Some(provider) = provider_confirmed(&chosen_route, settled) {
-            if !settled.terms.confirmed_providers.iter().any(|p| p == &provider)
-                && settled.terms.route.provider() != provider
-            {
-                settled.terms.confirmed_providers.push(provider);
+        let provider = Route::of(chosen_route.clone(), &route_cfg).provider();
+        if !chosen_providers.contains(&provider) {
+            chosen_providers.push(provider.clone());
+        }
+        let confirmed = settled
+            .terms
+            .confirmed_providers
+            .iter()
+            .any(|p| p == &provider)
+            || order.providers.iter().any(|p| p == &provider);
+        if !confirmed && !extra_providers.contains(&provider) {
+            extra_providers.push(provider);
+        }
+        if route_cfg.spends_money() && !lead_metered && !order.accept_metered {
+            metered_needed = true;
+        }
+    }
+    if !extra_providers.is_empty() || metered_needed {
+        let mut lines = Vec::new();
+        for provider in &extra_providers {
+            lines.push(format!(
+                "{provider} hasn't received a subagent thread before."
+            ));
+        }
+        if metered_needed {
+            lines.push("This change adds metered spending.".to_string());
+        }
+        if super::threads::is_interactive() {
+            if !super::prompt::ask_to_confirm(&format!("\n{}\nAllow this?", lines.join("\n")))? {
+                return Err(Fail::from(
+                    "nothing was sent: you did not allow the new provider or spending",
+                ));
             }
         } else {
-            let provider = role::route_file(config, &chosen_route)
-                .map(|cfg| Route::of(chosen_route.clone(), &cfg).provider())
-                .unwrap_or_default();
-            if super::threads::is_interactive() {
-                if !super::prompt::ask_to_confirm(&format!(
-                    "\n{provider} hasn't received a subagent thread before.\nAllow this provider?"
-                ))? {
-                    return Err(Fail::from(
-                        "nothing was sent: you did not allow the new provider",
-                    ));
-                }
-            } else {
-                let hint = match &order.thread {
-                    Some(thread) => format!(
-                        "skein set {} provider={}",
-                        thread,
-                        super::threads::quote_argument(&provider)
-                    ),
-                    None => format!(
-                        "add --provider {}",
-                        super::threads::quote_argument(&provider)
-                    ),
-                };
-                return Err(Fail::from(format!(
-                    "provider {provider} is not confirmed for this thread"
-                ))
-                .hint(hint));
+            let mut args = Vec::new();
+            for provider in &extra_providers {
+                args.push(format!(
+                    "--provider {}",
+                    super::threads::quote_argument(provider)
+                ));
             }
+            if metered_needed {
+                args.push("--accept-metered".to_string());
+            }
+            let mut problems = Vec::new();
+            for provider in &extra_providers {
+                problems.push(format!(
+                    "provider {provider} is not confirmed for this thread"
+                ));
+            }
+            if metered_needed {
+                problems.push("the change adds metered spending".to_string());
+            }
+            return Err(
+                Fail::from(format!("nothing was sent: {}", problems.join("; ")))
+                    .hint(format!("add {}", args.join(" "))),
+            );
+        }
+    }
+    for provider in chosen_providers {
+        if !settled
+            .terms
+            .confirmed_providers
+            .iter()
+            .any(|p| p == &provider)
+        {
             settled.terms.confirmed_providers.push(provider);
         }
     }
     Ok(())
 }
 
-/// The providers that already received a model request from this thread, in order.
+/// The providers that already received a model request from this thread, in order. An intent
+/// alone is not proof: a request that was never sent or failed before connecting does not confirm
+/// its provider.
 fn history_providers(thread: &Thread) -> Vec<String> {
+    use std::collections::HashMap;
     let mut route: Option<&Route> = None;
+    let mut pending: HashMap<&str, &Route> = HashMap::new();
     let mut out = Vec::new();
     for record in &thread.records {
         match record {
             Record::Terms(terms) => route = Some(&terms.route),
             Record::Intent {
+                id,
                 effect: Effect::Model(_),
-                ..
             } => {
                 if let Some(route) = route {
-                    let provider = route.provider();
-                    if !out.contains(&provider) {
-                        out.push(provider);
-                    }
+                    pending.insert(id.as_str(), route);
+                }
+            }
+            Record::Receipt {
+                id,
+                outcome: Outcome::Model(reply),
+                ..
+            } => {
+                let Some(route) = pending.remove(id.as_str()) else {
+                    continue;
+                };
+                if reply.status == skein::provider::ReplyStatus::NotSent {
+                    continue;
+                }
+                let provider = route.provider();
+                if !out.contains(&provider) {
+                    out.push(provider);
                 }
             }
             _ => {}
@@ -568,13 +606,34 @@ fn history_providers(thread: &Thread) -> Vec<String> {
     out
 }
 
+/// Providers this thread may trust: confirmations written by the current protocol, plus
+/// providers proven by a model receipt that was not `not_sent`. Entries from older journals are
+/// ignored unless history proves them, because earlier code recorded intent alone.
+pub(crate) fn trusted_providers(thread: &Thread) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Some(terms) = thread.terms() {
+        if terms.confirmed_providers_version >= skein::terms::CONFIRMED_PROVIDERS_VERSION {
+            for provider in &terms.confirmed_providers {
+                if !out.contains(provider) {
+                    out.push(provider.clone());
+                }
+            }
+        }
+    }
+    for provider in history_providers(thread) {
+        if !out.contains(&provider) {
+            out.push(provider);
+        }
+    }
+    out
+}
+
 /// The new provider, if the thread was sent to other providers but never to this one.
 pub fn new_provider(thread: &Thread, new_route: &Route) -> Option<String> {
-    if thread.terms().is_some_and(|t| {
-        t.confirmed_providers
-            .iter()
-            .any(|p| p == &new_route.provider())
-    }) {
+    if trusted_providers(thread)
+        .iter()
+        .any(|p| p == &new_route.provider())
+    {
         return None;
     }
     let (mut route, mut sent, mut knows) = (None, false, Vec::new());
@@ -1753,7 +1812,13 @@ pub fn run_subagent() -> Result<i32, Fail> {
         })?;
     follow::end_with(job.pid)?;
     let (lead, _) = journal::read(&job.lead)?;
-    let sender = lead.terms().ok_or("the lead has no recorded permissions")?;
+    let mut sender_terms = lead
+        .terms()
+        .cloned()
+        .ok_or("the lead has no recorded permissions")?;
+    sender_terms.confirmed_providers = trusted_providers(&lead);
+    sender_terms.confirmed_providers_version = skein::terms::CONFIRMED_PROVIDERS_VERSION;
+    let sender = &sender_terms;
     let lead_role = if !job.lead_role.is_empty() {
         job.lead_role.clone()
     } else {
@@ -1797,15 +1862,16 @@ pub fn run_subagent() -> Result<i32, Fail> {
     let mut turn_plan = plan(&order)?;
     // Apply this subagent's share of the lead's turn limits. Its access, stop threshold and command
     // bounds came from the lead's recorded terms.
-    let mut limits = sender.access.limits.clone();
-    limits.max_requests = job.requests;
+    let current = sender.access.limits.clone();
+    let mut limits = current.clone();
+    limits.max_requests = job.requests.min(current.max_requests);
     if let Some(tool_calls) = job.tool_calls {
-        limits.max_tool_calls = tool_calls;
+        limits.max_tool_calls = tool_calls.min(current.max_tool_calls);
     }
-    limits.max_wall_seconds = job.seconds;
-    limits.max_searches = job.searches;
+    limits.max_wall_seconds = job.seconds.min(current.max_wall_seconds);
+    limits.max_searches = job.searches.min(current.max_searches);
     if let Some(concurrency) = job.max_concurrency {
-        limits.max_subagent_concurrency = concurrency;
+        limits.max_subagent_concurrency = concurrency.min(current.max_subagent_concurrency);
     }
     turn_plan.settled.terms.access.limits = limits.clone();
     turn_plan.settled.terms.access.stop = sender.access.stop.clone();
@@ -1814,39 +1880,35 @@ pub fn run_subagent() -> Result<i32, Fail> {
     // Final invariant check: a subagent never gets more access than its lead, even if the lead's
     // access changed after the subagent started.
     let own = &turn_plan.settled.terms;
-    let covered = |allowed: &[String], path: &str| {
-        allowed
-            .iter()
-            .any(|dir| Path::new(path).starts_with(Path::new(dir)))
-    };
     if own
         .access
         .reads
         .iter()
-        .any(|r| !covered(&sender.access.reads, r))
+        .any(|r| !skein::access::path_covered(&sender.access.reads, r))
         || own
             .access
             .writes
             .iter()
-            .any(|w| !covered(&sender.access.writes, w))
+            .any(|w| !skein::access::path_covered(&sender.access.writes, w))
     {
         return Err("the subagent would have more access than its lead".into());
     }
     let route_name = &turn_plan.settled.terms.route.name;
-    if !job.route_explicit && !sender.access.subagent_models.iter().any(|m| m == route_name) {
-        return Err(format!(
-            "route {route_name:?} is not authorized for subagents by this thread"
-        )
-        .into());
+    if !job.route_explicit
+        && !sender
+            .access
+            .subagent_models
+            .iter()
+            .any(|m| m == route_name)
+    {
+        return Err(
+            format!("route {route_name:?} is not authorized for subagents by this thread").into(),
+        );
     }
     let route_cfg = role::route_file(&config, route_name)
         .ok_or_else(|| format!("route {route_name:?} doesn't exist or can't be read"))?;
     let provider = Route::of(route_name.clone(), &route_cfg).provider();
-    let confirmed = sender
-        .confirmed_providers
-        .iter()
-        .any(|p| p == &provider)
-        || sender.route.provider() == provider;
+    let confirmed = sender.confirmed_providers.iter().any(|p| p == &provider);
     if !confirmed {
         return Err(format!(
             "provider {provider} is not confirmed for this thread; nothing was sent"
@@ -2516,10 +2578,10 @@ fn choices(
         .or(role)
         .unwrap_or_else(|| role::default_role(&config, &here));
     missing_role_error(&config, role, &here)?;
-    let names = role::configured_routes(&config);
+    let names = role::route_names(&config);
     let role_default = role::open(&config, role, &here)
         .ok()
-        .and_then(|role| role.default_route().map(str::to_string));
+        .and_then(|role| role::effective_route(&config, &role));
     let saved = super::add::saved_lists();
     let one = |(_index, name): (usize, String)| {
         let parsed = role::settings(&config, role, Some(&name), &here);
@@ -2790,14 +2852,7 @@ pub fn effort(g: &Arguments) -> Result<i32, Fail> {
         .map(|name| threads::find_thread(name))
         .transpose()?;
     if let (Some(location), Some(level)) = (&location, g.operands.get(1)) {
-        return record_terms(
-            location,
-            None,
-            Some(level.clone()),
-            None,
-            Vec::new(),
-            false,
-        );
+        return record_terms(location, None, Some(level.clone()), None, Vec::new(), false);
     }
     let all = choices(location.as_ref(), g.value("-r"), None, false)?;
     let selected = all
@@ -2832,6 +2887,9 @@ pub fn model(g: &Arguments) -> Result<i32, Fail> {
         .first()
         .map(|name| threads::find_thread(name))
         .transpose()?;
+    if location.is_some() && g.value("-r").is_some() {
+        return Err("a thread keeps its role; -r can't be combined with a thread".into());
+    }
     let (Some(location), Some(route)) = (&location, g.operands.get(1)) else {
         let all = choices(
             location.as_ref(),
@@ -2856,7 +2914,7 @@ pub fn model(g: &Arguments) -> Result<i32, Fail> {
             let role_name = named.unwrap_or_else(|| role::default_role(&config, &here));
             write_stdout(&format!(
                 "{}\n",
-                json!({"skein_model": 1, "routes": all, "in": role_name})
+                json!({"skein_model": 2, "routes": all, "in": role_name})
             ))?;
             return Ok(0);
         }

@@ -351,9 +351,9 @@ fn inventory_changes_preserve_existing_prompts_replay_hashes_and_claude_reasonin
     fs::write(
         config.join("roles/quiet.json"),
         json!({
-            "routes": ["claude"],
+            "model": "claude",
             "system_prompt": "Quiet.",
-            "view": {"read": ["."]},
+            "files": "read",
             "tool_guidance": false
         })
         .to_string(),

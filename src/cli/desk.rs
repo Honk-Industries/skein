@@ -102,6 +102,24 @@ fn look(
     }
 }
 
+/// The configured route as a thread in `role` would use it now, including a role's preferred
+/// effort. If the role cannot be loaded, the route file alone is used.
+fn configured_route(
+    config: &Path,
+    role: &str,
+    terms: &skein::terms::Terms,
+) -> Option<skein::config::RouteConfig> {
+    skein::role::settings(
+        config,
+        role,
+        Some(&terms.route.name),
+        Path::new(&terms.folder),
+    )
+    .ok()
+    .map(|(cfg, _)| cfg.route)
+    .or_else(|| route_file(config, &terms.route.name))
+}
+
 /// The state of a thread, as provided to user interfaces. Recorded values come from the journal;
 /// files and settings supply only the comparisons.
 #[allow(clippy::too_many_arguments)]
@@ -220,7 +238,7 @@ fn row(
                     return hit.clone();
                 }
             }
-            let loaded = route_file(cfg_dir, &terms.route.name);
+            let loaded = configured_route(cfg_dir, &location.role, terms);
             if let Ok(mut guard) = cache.lock() {
                 guard.insert(key, loaded.clone());
             }
@@ -229,7 +247,7 @@ fn row(
             let cfg_dir = config_dir
                 .map(Path::to_path_buf)
                 .or_else(|| Some(home().ok()?.join(".config/skein")))?;
-            route_file(&cfg_dir, &terms.route.name)
+            configured_route(&cfg_dir, &location.role, terms)
         }
     });
     let resume = if idle

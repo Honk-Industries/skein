@@ -5,7 +5,7 @@
 //!
 //! Historical request reconstruction (`PromptVersion::V1`) is isolated in `historical` so that
 //! previously recorded `ModelRequest.request_sha256` digests remain verifiable while live
-//! requests always render with `PromptVersion::CURRENT` (`V3`).
+//! requests always render with `PromptVersion::CURRENT` (`V5`).
 
 pub(crate) mod errors;
 pub(crate) mod historical;
@@ -87,10 +87,10 @@ mod tests {
     fn live_version_is_stamped_explicitly_and_is_not_v1() {
         let mut params = json!({"model": "test"});
         PromptVersion::stamp_live(&mut params);
-        assert_eq!(params[PROMPT_VERSION_PARAM], json!(4));
+        assert_eq!(params[PROMPT_VERSION_PARAM], json!(5));
         assert_eq!(
             PromptVersion::from_recorded_params(&params),
-            Ok(PromptVersion::V4)
+            Ok(PromptVersion::V5)
         );
         assert_ne!(PromptVersion::CURRENT, PromptVersion::V1);
     }
@@ -121,9 +121,13 @@ mod tests {
             PromptVersion::from_recorded_params(&json!({"prompt_version": 4})),
             Ok(PromptVersion::V4)
         );
+        assert_eq!(
+            PromptVersion::from_recorded_params(&json!({"prompt_version": 5})),
+            Ok(PromptVersion::V5)
+        );
         for invalid in [
             json!(0),
-            json!(5),
+            json!(6),
             json!(99),
             json!(-1),
             json!("2"),

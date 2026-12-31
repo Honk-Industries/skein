@@ -1,6 +1,7 @@
 //! Commands that change files: the restrictions of the sandbox, the recorded changes, and undo.
 #![cfg(target_os = "macos")]
 
+mod support;
 use serde_json::{json, Value};
 use skein::config::ViewConfig;
 use skein::journal::{self, Effect, Outcome, Record};
@@ -27,7 +28,10 @@ impl Home {
         for folder in ["routes", "roles"] {
             fs::create_dir_all(home.0.join(".config/skein").join(folder)).unwrap();
         }
-        let role = json!({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}).to_string();
+        let role = support::preset_role(
+            &json!({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}}),
+        )
+        .to_string();
         fs::write(home.0.join(".config/skein/roles/edit.json"), role).unwrap();
         home.route(url);
         home
@@ -1300,7 +1304,9 @@ fn thread_in_a_subdirectory_also_waits_its_turn() {
 fn waiting_for_another_thread_respects_the_turn_timeout() {
     let (url, _) = serve(vec![runs("echo 1 > a.txt"), says("done")]);
     let home = Home::new(&url);
-    let role = json!({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}, "limits": {"max_wall_seconds": 2}});
+    let role = support::preset_role(
+        &json!({"routes": ["mock"], "view": {"read": ["."], "write": ["."]}, "limits": {"max_wall_seconds": 2}}),
+    );
     fs::write(
         home.0.join(".config/skein/roles/edit.json"),
         role.to_string(),
@@ -1406,8 +1412,9 @@ fn project_builds_with_the_directories_readable_by_the_role() {
         read.push(rustup_home.to_string_lossy().into_owned());
     }
     let read = json!(read);
-    let role =
-        json!({"routes": ["mock"], "view": {"read": read, "write": ["."], "timeout_seconds": 300}});
+    let role = support::preset_role(
+        &json!({"routes": ["mock"], "view": {"read": read, "write": ["."], "timeout_seconds": 300}}),
+    );
     fs::write(
         home.0.join(".config/skein/roles/edit.json"),
         role.to_string(),
@@ -1543,7 +1550,8 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
     ]);
     let home = Home::new(&url);
     home.put("a.txt", "90\n");
-    let role = json!({"routes": ["mock"], "view": {"read": ["."]}}).to_string();
+    let role =
+        support::preset_role(&json!({"routes": ["mock"], "view": {"read": ["."]}})).to_string();
     fs::write(home.0.join(".config/skein/roles/look.json"), role).unwrap();
     assert_eq!(home.skein(&["ask", "-n", "x", "Is 90 enough?"]).0, 0);
     assert_eq!(home.skein(&["set", "x", "role=none"]).0, 2);
@@ -1559,7 +1567,8 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
     assert_eq!(home.skein(&["undo", "x"]).0, 0);
     assert_eq!(home.read("a.txt"), "90\n");
     // Reducing access in place stops changing files.
-    assert_eq!(home.skein(&["set", "x", "files=read"]).0, 0);
+    let (code, _, err) = home.skein(&["set", "x", "files=read"]);
+    assert_eq!(code, 0, "{err}");
     let (code, _, err) = home.skein(&["reply", "x", "And you?"]);
     assert!(code == 0 && !err.contains("can change"), "{err}");
     assert!(seen.lock().unwrap().last().unwrap().contains("Files: read"));
@@ -1576,7 +1585,7 @@ fn set_preview_lists_increases_without_recording_them() {
     let (code, out, err) = home.skein(&["set", "--preview", "-j", "x", "files=edit"]);
     assert_eq!(code, 0, "{err}");
     let preview: Value = serde_json::from_str(&out).unwrap();
-    assert_eq!(preview["skein_set_preview"], 1);
+    assert_eq!(preview["skein_set_preview"], 2);
     assert_eq!(preview["changed"], true);
     assert!(
         preview["adds_permissions"]
@@ -1606,7 +1615,10 @@ fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {
         "routes/near.json",
         json!({"base_url": one, "model": "mock", "billing": "local"}),
     );
-    file("roles/look.json", json!({"routes": ["near"]}));
+    file(
+        "roles/look.json",
+        support::preset_role(&json!({"routes": ["near"]})),
+    );
     assert_eq!(home.skein(&["ask", "-n", "x", "Between us"]).0, 0);
     // A new provider is refused without naming it, and the refusal names the command.
     let (code, out, err) = home.skein(&["model", "x", "mock"]);
@@ -1624,7 +1636,8 @@ fn fork_cannot_send_content_to_a_route_the_original_role_disallows() {
 
 /// A role that can read the directory, in addition to the role that can change it.
 fn only_reads(home: &Home, routes: &[&str]) {
-    let role = json!({"routes": routes, "view": {"read": ["."]}}).to_string();
+    let role =
+        support::preset_role(&json!({"routes": routes, "view": {"read": ["."]}})).to_string();
     fs::write(home.0.join(".config/skein/roles/look.json"), role).unwrap();
 }
 
@@ -1658,7 +1671,7 @@ fn fork_is_rejected_where_the_thread_could_not_continue() {
 fn fork_is_rejected_if_no_command_could_run() {
     let (url, _) = serve(vec![says("one")]);
     let home = Home::new(&url);
-    let talk = json!({"routes": ["mock"]}).to_string();
+    let talk = support::preset_role(&json!({"routes": ["mock"]})).to_string();
     fs::write(home.0.join(".config/skein/roles/talk.json"), talk).unwrap();
     let ask = home
         .command(&["ask", "-r", "talk", "-n", "x", "q"])
@@ -1691,7 +1704,8 @@ fn changes_can_be_undone_from_a_read_only_fork() {
         home.skein(&["ask", "-r", "edit", "-n", "x", "make it"]).0,
         0
     );
-    assert_eq!(home.skein(&["set", "x", "role=look"]).0, 0);
+    let (code, _, err) = home.skein(&["set", "x", "role=look"]);
+    assert_eq!(code, 0, "{err}");
     let (_, _, err) = home.skein(&["diff", "x"]);
     assert!(err.contains("in place: undo can revert all of it"), "{err}");
     let (code, out, err) = home.skein(&["undo", "x"]);
@@ -1758,7 +1772,9 @@ fn fork_with_another_model_keeps_the_pinned_effort() {
     route("near", &["low", "high"]);
     route("far", &["low"]);
     only_reads(&home, &["mock", "near", "far"]);
-    let edit = json!({"routes": ["far"], "view": {"read": ["."], "write": ["."]}}).to_string();
+    let edit =
+        support::preset_role(&json!({"routes": ["far"], "view": {"read": ["."], "write": ["."]}}))
+            .to_string();
     fs::write(home.0.join(".config/skein/roles/edit.json"), edit).unwrap();
     assert_eq!(home.skein(&["ask", "-n", "x", "q"]).0, 0);
     let (code, _, err) = home.skein(&[

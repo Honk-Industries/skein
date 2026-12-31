@@ -99,13 +99,13 @@ pub(crate) fn delegate_model_description(models_list: &str) -> String {
     )
 }
 
-/// The `role` argument description. The permissions of a subagent are always the intersection of
-/// the lead and the specialist.
+/// The `role` argument description. A specialist supplies only a prompt and effort; its access
+/// and limits come from the lead's thread.
 pub(crate) fn delegate_role_description(specialists_list: &str) -> String {
     format!(
-        "Optional specialist role explicitly allowed by the user. Omit to inherit the lead's role. \
-         Permissions, routes, and limits are bounded by the intersection of the lead and specialist. \
-         A continued subagent keeps its role. Eligible specialists: {specialists_list}"
+        "Optional specialist prompt explicitly allowed by the user. Omit to use the lead's prompt. \
+         It supplies only a prompt and effort; access and limits come from the lead. A continued \
+         subagent keeps its prompt. Eligible specialists: {specialists_list}"
     )
 }
 
@@ -215,8 +215,7 @@ pub(crate) fn delegate_tool_description(
     format!(
         "Run up to {max_subagents} subagents in parallel and wait for all of their answers. Each \
          subagent is {subagent_summary} Subagents can make mistakes: verify important claims, and count \
-         answers derived from the same source as one. All subagents in this turn share the turn's \
-         model request limit equally, so scope tasks accordingly."
+         answers derived from the same source as one."
     )
 }
 

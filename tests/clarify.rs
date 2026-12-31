@@ -79,8 +79,8 @@ impl Home {
         fs::write(
             config.join("roles/talk.json"),
             json!({
-                "routes": ["local"],
-                "view": null,
+                "model": "local",
+                "files": "none",
                 "clarify": clarify
             })
             .to_string(),

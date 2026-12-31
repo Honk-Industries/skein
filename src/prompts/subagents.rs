@@ -133,9 +133,17 @@ pub(crate) fn wrapper_for_request(
 pub(crate) fn tag_escape_prefixes(tag: &str, version: PromptVersion) -> &'static [&'static str] {
     match version {
         PromptVersion::V1 => historical::tag_escape_prefixes(tag),
-        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 | PromptVersion::V5 => {
-            &["</", "<user", "<stdin", "<subagent", "<helper", "<skein-instructions"]
+        PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 => {
+            &["</", "<user", "<stdin", "<subagent", "<helper"]
         }
+        PromptVersion::V5 => &[
+            "</",
+            "<user",
+            "<stdin",
+            "<subagent",
+            "<helper",
+            "<skein-instructions",
+        ],
     }
 }
 
@@ -189,6 +197,18 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn tag_escape_prefixes_add_instruction_tags_only_in_v5() {
+        for version in [PromptVersion::V2, PromptVersion::V3, PromptVersion::V4] {
+            let prefixes = tag_escape_prefixes("user", version);
+            assert!(
+                !prefixes.contains(&"<skein-instructions"),
+                "frozen version {version:?} must not change escaping"
+            );
+        }
+        assert!(tag_escape_prefixes("user", PromptVersion::V5).contains(&"<skein-instructions"));
     }
 
     #[test]

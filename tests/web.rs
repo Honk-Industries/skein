@@ -1249,7 +1249,7 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
     let home = Home::new(&url, &at, json!({}));
     // `look` has file access but no web access, and `talk` the opposite.
     home.role(json!({}));
-    let said = home.skein(&["role", "-s", "web=on", "talk"]);
+    let said = home.skein(&["role", "--accept-permissions", "-s", "web=on", "talk"]);
     assert!(said.status.success(), "{said:?}");
     let dir = |name: &str| {
         home.0
@@ -1277,7 +1277,7 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
         let args = if begun {
             ["reply", "t", words].to_vec()
         } else {
-            ["ask", "-n", "t", words].to_vec()
+            ["ask", "-r", "talk", "-n", "t", words].to_vec()
         };
         let o = home.command(&args).current_dir(&home.0).output().unwrap();
         assert!(o.status.success(), "{o:?}");
@@ -1335,12 +1335,12 @@ fn talk_can_use_web_subagents_without_files_or_commands() {
     home.role(json!({"web": true}));
     // Without the user's permission, it has no tools and answers directly.
     assert!(home
-        .skein(&["role", "-s", "web=off", "talk"])
+        .skein(&["role", "--accept-permissions", "-s", "web=off", "talk"])
         .status
         .success());
     seen.lock().unwrap().clear();
     let o = home
-        .command(&["ask", "-n", "fresh", "say hello"])
+        .command(&["ask", "-r", "talk", "-n", "fresh", "say hello"])
         .current_dir(&home.0)
         .output()
         .unwrap();
@@ -1359,7 +1359,7 @@ fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
         "web": false,
         "system_prompt": "PARENT_FILE_PROMPT_READS_LOCAL_FILES"
     }));
-    let out = home.skein(&["role", "-s", "web=on", "research"]);
+    let out = home.skein(&["role", "--accept-permissions", "-s", "web=on", "research"]);
     assert!(out.status.success(), "{out:?}");
 
     // The role page reports web-only access from the home directory, never false file access.
@@ -1370,7 +1370,7 @@ fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
         .unwrap();
     let human = String::from_utf8_lossy(&shown.stdout);
     assert!(
-        human.contains("no local files here (home directory excluded; web subagents only)"),
+        human.contains("no local files here (would expose the entire home directory)"),
         "{human}"
     );
     assert!(!human.contains("can read this directory"), "{human}");
@@ -1390,7 +1390,7 @@ fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
         .unwrap();
     assert_eq!(
         files,
-        "no local files here (home directory excluded; web subagents only)"
+        "no local files here (would expose the entire home directory)"
     );
 
     let dir = home.0.join(".local/state/skein/threads/research/t");
@@ -1414,7 +1414,7 @@ fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
     assert!(terms.access.reads.is_empty() && terms.access.writes.is_empty());
     assert_eq!(
         terms.view_notice.as_deref(),
-        Some("home directory excluded; running without local file access (web subagents only)")
+        Some("would expose the entire home directory; files: none")
     );
     let shown = home
         .command(&["show", "-j", "t"])
@@ -1485,7 +1485,7 @@ fn research_from_home_runs_web_only_and_strips_the_parent_prompt() {
 }
 
 #[test]
-fn research_from_home_without_web_fails_before_creating_a_thread() {
+fn research_from_home_starts_without_local_files_and_displays_it() {
     let (url, _) = models();
     let (at, _) = sites(|_, _| page("<p>unused</p>"));
     let home = Home::new(&url, &at, json!({}));
@@ -1495,19 +1495,14 @@ fn research_from_home_without_web_fails_before_creating_a_thread() {
         .current_dir(&home.0)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        said.contains("cannot expose home directory")
-            && said.contains("web")
-            && said.contains("search")
-            && said.contains("-r talk")
-            && said.contains("project directory"),
-        "{said}"
-    );
-    assert!(
-        !home.0.join(".local/state/skein/threads").exists(),
-        "no thread directory may be created"
+    assert!(out.status.success(), "{out:?}");
+    let dir = home.0.join(".local/state/skein/threads/research/home");
+    let (thread, _) = journal::read(&dir).unwrap();
+    let terms = thread.terms().unwrap();
+    assert!(terms.access.reads.is_empty() && terms.access.writes.is_empty());
+    assert_eq!(
+        terms.view_notice.as_deref(),
+        Some("would expose the entire home directory; files: none")
     );
     let shown = home
         .command(&["role", "research"])
@@ -1515,11 +1510,13 @@ fn research_from_home_without_web_fails_before_creating_a_thread() {
         .output()
         .unwrap();
     let human = String::from_utf8_lossy(&shown.stdout);
-    assert!(human.contains("blocked here"), "{human}");
+    assert!(
+        human.contains("no local files here (would expose the entire home directory)"),
+        "{human}"
+    );
     assert!(!human.contains("can read this directory"), "{human}");
 
-    // A writable role with web=on must still fail closed in the home directory before creating a
-    // thread.
+    // A writable role with web=on also starts with files none and displays it.
     home.role(json!({
         "view": {"read": ["."], "write": ["."]},
         "web": true
@@ -1529,12 +1526,14 @@ fn research_from_home_without_web_fails_before_creating_a_thread() {
         .current_dir(&home.0)
         .output()
         .unwrap();
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert!(said.contains("home directory"), "{said}");
-    assert!(
-        !home.0.join(".local/state/skein/threads").exists(),
-        "no thread directory may be created for a writable role in $HOME"
+    assert!(out.status.success(), "{out:?}");
+    let dir = home.0.join(".local/state/skein/threads/look/home-write");
+    let (thread, _) = journal::read(&dir).unwrap();
+    let terms = thread.terms().unwrap();
+    assert!(terms.access.reads.is_empty() && terms.access.writes.is_empty());
+    assert_eq!(
+        terms.view_notice.as_deref(),
+        Some("would expose the entire home directory; files: none")
     );
 }
 
@@ -1549,13 +1548,13 @@ fn page_conversion_ends_with_the_time_of_the_turn() {
     });
     let home = Home::new(&url, &at, json!({}));
     home.send("https://a.example/", "say ready");
-    // One second is reserved for the answer. The user continues the subagent directly, because a
-    // lead does not start one if so little time is left.
-    let dir = home.dir("t/w");
-    let (thread, _) = journal::read(&dir).unwrap();
+    // One second is reserved for the answer. A continued subagent stays within its lead's current
+    // access, so the lower limit is recorded on the lead.
+    let lead = home.dir("t");
+    let (thread, _) = journal::read(&lead).unwrap();
     let mut terms = thread.terms().unwrap().clone();
     terms.access.limits.max_wall_seconds = 3;
-    let mut journal = journal::Journal::open_existing(&dir, Some("look")).unwrap();
+    let mut journal = journal::Journal::open_existing(&lead, Some("look")).unwrap();
     journal.append(Record::Terms(Box::new(terms))).unwrap();
     drop(journal);
     home.skein(&["reply", "t/w", "open 1; say done"]);

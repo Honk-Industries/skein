@@ -10,10 +10,12 @@ use crate::durability::sha256_hex;
 use crate::sandbox::plain_path;
 use crate::terms::Terms;
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::{ErrorKind, Read};
-use std::os::unix::fs::OpenOptionsExt;
-use std::path::{Path, PathBuf};
+use std::ffi::CString;
+use std::fs::{self, File};
+use std::io::{self, ErrorKind, Read};
+use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
 
 /// The name of an instruction file in the user configuration directory and in project directories.
 pub const FILE: &str = "AGENTS.md";
@@ -59,25 +61,39 @@ pub fn load(config: &Path, terms: &Terms) -> Result<Vec<Instruction>, String> {
     }
     let mut all = Vec::new();
     let mut total = 0u64;
-    let config = config
-        .canonicalize()
-        .map_err(|e| format!("configuration directory {}: {e}", config.display()))?;
-    let user = config.join(FILE);
-    if let Some(instruction) = read_source(&user, InstructionSource::User, &[config])? {
-        total = total.saturating_add(instruction.bytes);
-        check_total(total, &instruction.path)?;
-        all.push(instruction);
+    let config_root = match config.canonicalize() {
+        Ok(root) => Some(root),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err(format!(
+                "configuration directory {} cannot be resolved: {e}",
+                config.display()
+            ))
+        }
+    };
+    if let Some(root) = &config_root {
+        let user = root.join(FILE);
+        if let Some(instruction) =
+            read_source(&user, InstructionSource::User, std::slice::from_ref(root))?
+        {
+            total = total.saturating_add(instruction.bytes);
+            check_total(total, &instruction.path)?;
+            all.push(instruction);
+        }
     }
     if !terms.access.reads.is_empty() {
         let folder = Path::new(&terms.folder)
             .canonicalize()
             .map_err(|e| format!("directory {}: {e}", terms.folder))?;
-        let reads: Vec<PathBuf> = terms
-            .access
-            .reads
-            .iter()
-            .map(PathBuf::from)
-            .collect();
+        let mut reads: Vec<PathBuf> = Vec::new();
+        for recorded in &terms.access.reads {
+            let root = Path::new(recorded)
+                .canonicalize()
+                .map_err(|e| format!("authorized directory {recorded} cannot be resolved: {e}"))?;
+            if !reads.contains(&root) {
+                reads.push(root);
+            }
+        }
         let covered = |dir: &Path| reads.iter().any(|root| dir.starts_with(root));
         if covered(&folder) {
             let mut dirs = Vec::new();
@@ -87,8 +103,12 @@ pub fn load(config: &Path, terms: &Terms) -> Result<Vec<Instruction>, String> {
                     break;
                 }
                 dirs.push(at.to_path_buf());
-                if at.join(".git").exists() {
-                    break;
+                match fs::symlink_metadata(at.join(".git")) {
+                    Ok(_) => break,
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    Err(e) => {
+                        return Err(format!("directory {}: {e}", at.display()));
+                    }
                 }
                 match at.parent() {
                     Some(parent) if parent != at && covered(parent) => at = parent,
@@ -98,9 +118,7 @@ pub fn load(config: &Path, terms: &Terms) -> Result<Vec<Instruction>, String> {
             dirs.reverse();
             for dir in dirs {
                 let file = dir.join(FILE);
-                if let Some(instruction) =
-                    read_source(&file, InstructionSource::Project, &reads)?
-                {
+                if let Some(instruction) = read_source(&file, InstructionSource::Project, &reads)? {
                     total = total.saturating_add(instruction.bytes);
                     check_total(total, &instruction.path)?;
                     all.push(instruction);
@@ -120,6 +138,83 @@ fn check_total(total: u64, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Open one file below `root`, rejecting a symbolic link in any component. Each step uses
+/// `openat` with `O_NOFOLLOW`, so an ancestor directory cannot be replaced with a symbolic link
+/// between the authorization check and the read.
+fn open_under(root: &Path, file: &Path) -> io::Result<File> {
+    let relative = file.strip_prefix(root).map_err(|_| {
+        io::Error::new(
+            ErrorKind::InvalidInput,
+            "instruction file is outside the authorized directory",
+        )
+    })?;
+    // Open the canonical root component by component from `/`, with O_NOFOLLOW at every
+    // component, so replacing an ancestor with a symbolic link cannot redirect the read.
+    let slash = CString::new("/")?;
+    let root_fd = unsafe {
+        libc::open(
+            slash.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    if root_fd == -1 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut at = unsafe { File::from_raw_fd(root_fd) };
+    for component in root.components() {
+        let Component::Normal(name) = component else {
+            continue;
+        };
+        let name = CString::new(name.as_bytes())?;
+        let fd = unsafe {
+            libc::openat(
+                at.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        at = unsafe { File::from_raw_fd(fd) };
+    }
+    let mut steps = Vec::new();
+    for component in relative.components() {
+        match component {
+            Component::Normal(name) => steps.push(name),
+            Component::CurDir => {}
+            _ => {
+                return Err(io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "instruction path is not below its authorized directory",
+                ))
+            }
+        }
+    }
+    if steps.is_empty() {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            "instruction path names no file",
+        ));
+    }
+    for (index, step) in steps.iter().enumerate() {
+        let name = CString::new(step.as_bytes())?;
+        let last = index + 1 == steps.len();
+        let mut how = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        if last {
+            how |= libc::O_NONBLOCK;
+        } else {
+            how |= libc::O_DIRECTORY;
+        }
+        let fd = unsafe { libc::openat(at.as_raw_fd(), name.as_ptr(), how) };
+        if fd == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        at = unsafe { File::from_raw_fd(fd) };
+    }
+    Ok(at)
+}
+
 /// Read one instruction file completely. A symlink, a non-regular file, a path outside the
 /// authorized directories, invalid UTF-8, or a file over the limit is refused.
 fn read_source(
@@ -127,38 +222,48 @@ fn read_source(
     source: InstructionSource,
     allowed: &[PathBuf],
 ) -> Result<Option<Instruction>, String> {
-    let metadata = match fs::symlink_metadata(file) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(format!("instruction file {}: {e}", file.display())),
-    };
-    if metadata.file_type().is_symlink() {
-        return Err(format!(
-            "instruction file {} is a symbolic link, which is not allowed",
-            file.display()
-        ));
-    }
-    if !metadata.is_file() {
-        return Err(format!(
-            "instruction file {} is not a regular file",
-            file.display()
-        ));
-    }
-    let canonical = file
-        .canonicalize()
-        .map_err(|e| format!("instruction file {}: {e}", file.display()))?;
-    if !allowed.iter().any(|root| canonical.starts_with(root)) {
+    let Some(root) = allowed
+        .iter()
+        .filter(|root| file.starts_with(root))
+        .max_by_key(|root| root.components().count())
+    else {
         return Err(format!(
             "instruction file {} is outside the authorized directories",
             file.display()
         ));
+    };
+    match fs::symlink_metadata(file) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            return Err(format!(
+                "instruction file {} is a symbolic link, which is not allowed",
+                file.display()
+            ))
+        }
+        Ok(metadata) if !metadata.is_file() => {
+            return Err(format!(
+                "instruction file {} is not a regular file",
+                file.display()
+            ))
+        }
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("instruction file {}: {e}", file.display())),
     }
-    let plain = plain_path(&canonical)?;
-    let mut opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&canonical)
-        .map_err(|e| format!("instruction file {plain}: {e}"))?;
+    let plain = plain_path(file)?;
+    let mut opened = match open_under(root, file) {
+        Ok(opened) => opened,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e)
+            if [libc::ELOOP, libc::ENOTDIR, libc::EMLINK]
+                .map(Some)
+                .contains(&e.raw_os_error()) =>
+        {
+            return Err(format!(
+                "instruction file {plain} is a symbolic link, which is not allowed"
+            ))
+        }
+        Err(e) => return Err(format!("instruction file {plain}: {e}")),
+    };
     let metadata = opened
         .metadata()
         .map_err(|e| format!("instruction file {plain}: {e}"))?;
@@ -202,4 +307,168 @@ pub fn latest(records: &[crate::journal::Record]) -> Option<&[Instruction]> {
         crate::journal::Record::Instructions { instructions } => Some(instructions.as_slice()),
         _ => None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn temp(prefix: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "skein-{prefix}-{}-{}",
+            std::process::id(),
+            crate::durability::random_hex().unwrap()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn open_under_rejects_a_symlinked_ancestor() {
+        let dir = temp("instructions-ancestor");
+        let root = dir.join("root");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("AGENTS.md"), "SECRET").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+        let err = open_under(&root, &root.join("link/AGENTS.md")).unwrap_err();
+        assert!(
+            [libc::ELOOP, libc::ENOTDIR]
+                .map(Some)
+                .contains(&err.raw_os_error()),
+            "{err:?}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn open_under_rejects_a_replaced_ancestor() {
+        let dir = temp("instructions-root-ancestor");
+        let parent = dir.join("parent");
+        let root = parent.join("root");
+        let outside = dir.join("outside");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        fs::write(outside.join("AGENTS.md"), "SECRET").unwrap();
+        // The root was canonicalized while `parent` was a real directory.
+        let canonical = root.canonicalize().unwrap();
+        fs::rename(&parent, dir.join("moved")).unwrap();
+        std::os::unix::fs::symlink(&outside, &parent).unwrap();
+        let err = open_under(&canonical, &canonical.join("AGENTS.md")).unwrap_err();
+        assert!(
+            [libc::ELOOP, libc::ENOTDIR]
+                .map(Some)
+                .contains(&err.raw_os_error()),
+            "{err:?}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_rejects_an_unresolvable_authorized_root_and_configuration() {
+        let dir = temp("instructions-unresolvable");
+        let config = dir.join("config");
+        let work = dir.join("work");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        let mut terms: Terms = serde_json::from_value(json!({
+            "folder": work.to_str().unwrap(),
+            "access": {
+                "reads": [work.join("missing").to_str().unwrap()],
+                "writes": [],
+                "web": false,
+                "search": null,
+                "subagent_web": false,
+                "subagent_search": null,
+                "mcp": [],
+                "tools": [],
+                "subagent_models": [],
+                "limits": {
+                    "max_requests": 20,
+                    "max_tool_calls": 40,
+                    "max_wall_seconds": 600,
+                    "max_subagent_requests": 100,
+                    "max_searches": 40,
+                    "max_subagent_concurrency": 8
+                },
+                "stop": {"warn_usd": "1.00", "stop_usd": "5.00"},
+                "command_seconds": 60,
+                "max_output_bytes": 16384
+            },
+            "route": {
+                "name": "mock",
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "mock",
+                "billing": "local"
+            }
+        }))
+        .unwrap();
+        let err = load(&config, &terms).unwrap_err();
+        assert!(
+            err.contains("authorized directory") && err.contains("cannot be resolved"),
+            "{err}"
+        );
+        terms.access.reads = vec![work.to_str().unwrap().to_string()];
+        let loop_a = dir.join("loop-a");
+        let loop_b = dir.join("loop-b");
+        std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
+        std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
+        terms.access.reads = vec![loop_a.to_str().unwrap().to_string()];
+        let err = load(&config, &terms).unwrap_err();
+        assert!(
+            err.contains("authorized directory") && err.contains("cannot be resolved"),
+            "{err}"
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn load_canonicalizes_authorized_read_roots() {
+        let dir = temp("instructions-root");
+        let config = dir.join("config");
+        let work = dir.join("work");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&work).unwrap();
+        fs::write(work.join("AGENTS.md"), "PROJECT RULE").unwrap();
+        let link = dir.join("linked-work");
+        std::os::unix::fs::symlink(&work, &link).unwrap();
+        let terms: Terms = serde_json::from_value(json!({
+            "folder": work.to_str().unwrap(),
+            "access": {
+                "reads": [link.to_str().unwrap()],
+                "writes": [],
+                "web": false,
+                "search": null,
+                "subagent_web": false,
+                "subagent_search": null,
+                "mcp": [],
+                "tools": [],
+                "subagent_models": [],
+                "limits": {
+                    "max_requests": 20,
+                    "max_tool_calls": 40,
+                    "max_wall_seconds": 600,
+                    "max_subagent_requests": 100,
+                    "max_searches": 40,
+                    "max_subagent_concurrency": 8
+                },
+                "stop": {"warn_usd": "1.00", "stop_usd": "5.00"},
+                "command_seconds": 60,
+                "max_output_bytes": 16384
+            },
+            "route": {
+                "name": "mock",
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "mock",
+                "billing": "local"
+            }
+        }))
+        .unwrap();
+        let loaded = load(&config, &terms).unwrap();
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].text, "PROJECT RULE");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

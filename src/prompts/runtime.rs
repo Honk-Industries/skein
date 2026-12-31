@@ -113,7 +113,7 @@ pub(crate) fn instructions_note(
 
 /// The complete current access, appended to the history when access changes. V4 and later only.
 pub(crate) fn access_note(terms: &crate::terms::Terms, version: PromptVersion) -> Option<String> {
-    if version != PromptVersion::V4 {
+    if !matches!(version, PromptVersion::V4 | PromptVersion::V5) {
         return None;
     }
     let access = &terms.access;
@@ -142,13 +142,14 @@ pub(crate) fn access_note(terms: &crate::terms::Terms, version: PromptVersion) -
         }
     };
     let l = &access.limits;
-    // A thread without file access does not expose its recorded directory. This keeps web
-    // subagents from receiving the lead's directory through the note.
-    let directory = if access.reads.is_empty() && access.writes.is_empty() {
-        "none".to_string()
-    } else {
-        terms.folder.clone()
-    };
+    // In V5, a thread without file access does not expose its recorded directory. This keeps web
+    // subagents from receiving the lead's directory through the note. V4 is frozen.
+    let directory =
+        if version == PromptVersion::V5 && access.reads.is_empty() && access.writes.is_empty() {
+            "none".to_string()
+        } else {
+            terms.folder.clone()
+        };
     Some(format!(
         "[from Skein, not from the user: current access for this thread. Directory: {}. Files: read {}; change {}. Web: {}; search: {}. Subagents: web {}; search {}; models {}. MCP servers: {}; custom tools: {}. Limits: {} requests, {} commands, {} seconds per turn, {} seconds per command, {} output bytes, {} subagent requests, {} searches, concurrency {}. Spending thresholds: warn ${}, stop ${}.]",
         directory,
@@ -193,5 +194,37 @@ pub(crate) fn claude_code_interrupted(version: PromptVersion) -> &'static str {
         PromptVersion::V2 | PromptVersion::V3 | PromptVersion::V4 | PromptVersion::V5 => {
             "The previous turn was interrupted here. Continue from this point."
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn terms_without_files() -> crate::terms::Terms {
+        serde_json::from_value(json!({
+            "folder": "/work",
+            "reads": [],
+            "writes": [],
+            "route": {
+                "name": "mock",
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "mock",
+                "billing": "local"
+            }
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn access_note_keeps_v4_frozen_and_hides_directory_only_in_v5() {
+        let terms = terms_without_files();
+        let v4 = access_note(&terms, PromptVersion::V4).unwrap();
+        let v5 = access_note(&terms, PromptVersion::V5).unwrap();
+        assert!(v4.contains("Directory: /work"), "{v4}");
+        assert!(v5.contains("Directory: none"), "{v5}");
+        assert!(v4.contains("Files: read none; change none"), "{v4}");
+        assert!(v5.contains("Files: read none; change none"), "{v5}");
     }
 }

@@ -283,7 +283,7 @@ fn mcp_lifecycle_approval_discovery_role_auth_sandbox_journal_and_revocation() {
     assert!(!echo_desc.contains('\x1b'));
 
     // Authorize `demo` in user role `look`.
-    let role_set = home.run(&["role", "-s", "mcp=demo", "look"]);
+    let role_set = home.run(&["role", "--accept-permissions", "-s", "mcp=demo", "look"]);
     assert!(
         role_set.status.success(),
         "role set failed: {}",
@@ -529,7 +529,7 @@ fn custom_executable_tool_registration_discovery_and_execution() {
         String::from_utf8_lossy(&reg.stderr)
     );
     assert!(home
-        .run(&["role", "-s", "tools=upper", "look"])
+        .run(&["role", "--accept-permissions", "-s", "tools=upper", "look"])
         .status
         .success());
 
@@ -906,7 +906,7 @@ fn mcp_cancellation_reaps_server_and_sigkill_leaves_unknown_tool_intent() {
         .success());
     assert!(home.run(&["mcp", "discover", "slow"]).status.success());
     assert!(home
-        .run(&["role", "-s", "mcp=slow", "look"])
+        .run(&["role", "--accept-permissions", "-s", "mcp=slow", "look"])
         .status
         .success());
 

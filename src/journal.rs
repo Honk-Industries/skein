@@ -1345,6 +1345,16 @@ pub fn newest(records: &[Record], room: u64) -> Option<Newest> {
     None
 }
 
+/// Whether a V2–V4 terms record was written for a subagent. Those versions predate explicit
+/// subagent metadata and classified the recorded system prompt; keeping the same rule preserves
+/// the exact historical request. V5 never uses this fallback.
+fn historical_subagent_terms(terms: &Terms) -> bool {
+    terms
+        .system
+        .as_deref()
+        .is_some_and(|s| s.contains("You are a subagent:"))
+}
+
 /// The conversation as the model sees it, with the configured omissions applied.
 pub(crate) fn turns_for(
     records: &[Record],
@@ -1412,7 +1422,13 @@ pub(crate) fn turns_for(
             Record::Terms(terms) => {
                 let changed = previous_terms
                     .is_none_or(|prev| prev.folder != terms.folder || prev.access != terms.access);
-                if changed {
+                let skip_subagent = matches!(
+                    version,
+                    crate::prompts::PromptVersion::V2
+                        | crate::prompts::PromptVersion::V3
+                        | crate::prompts::PromptVersion::V4
+                ) && historical_subagent_terms(terms);
+                if changed && !skip_subagent {
                     if let Some(note) = crate::prompts::runtime::access_note(terms, version) {
                         out.push(Turn::User(Cow::Owned(note), &[]));
                     }
@@ -1420,8 +1436,7 @@ pub(crate) fn turns_for(
                 previous_terms = Some(terms);
             }
             Record::Instructions { instructions } => {
-                if latest_instructions == Some(i) && version == crate::prompts::PromptVersion::V5
-                {
+                if latest_instructions == Some(i) && version == crate::prompts::PromptVersion::V5 {
                     if let Some(note) =
                         crate::prompts::runtime::instructions_note(instructions, version)
                     {
@@ -2067,7 +2082,7 @@ pub fn export(dir: &Path) -> Result<Value, String> {
             }
             records.push(val);
         }
-        (2, Value::Array(records), tail)
+        (3, Value::Array(records), tail)
     };
     let tail = match tail {
         Tail::Clean => "clean".to_string(),

@@ -66,14 +66,14 @@ impl Home {
             .collect();
         assert!(lines
             .iter()
-            .all(|l| l["v"] == 2 && l["thread"].as_str().unwrap().len() == 32));
+            .all(|l| l["v"] == 3 && l["thread"].as_str().unwrap().len() == 32));
         let state = lines.pop().unwrap();
         assert_eq!(state["event"], "state");
         (lines, state)
     }
     fn list(&self) -> BTreeMap<String, Value> {
         let v = self.data(&["list", "-j"]);
-        assert_eq!(v["skein_list"], 2);
+        assert_eq!(v["skein_list"], 3);
         v["threads"]
             .as_array()
             .unwrap()
@@ -126,6 +126,7 @@ fn terms() -> Terms {
         access: skein::access::Access::default(),
         prompts: None,
         confirmed_providers: Vec::new(),
+        confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
         legacy: false,
         delegation: None,
         delegation_pinned: false,
@@ -1926,7 +1927,10 @@ fn fork_counts_the_cost_of_a_subagent_that_the_new_role_disallows() {
         "routes/mock.json",
         json!({"base_url": "http://127.0.0.1:1", "model": "mock", "billing": "local"}),
     );
-    put("roles/look.json", support::preset_role(&json!({"routes": ["mock"]})));
+    put(
+        "roles/look.json",
+        support::preset_role(&json!({"routes": ["mock"]})),
+    );
     let turn = |text: &str, id: &str| vec![say(text), request(id), paid(id)];
     drop(h.thread("look", "t", turn("One", "a")));
     let mut web = turn("Find it", "w1");

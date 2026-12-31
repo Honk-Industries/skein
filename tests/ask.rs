@@ -787,7 +787,7 @@ fn invalid_arguments_are_rejected_before_sending() {
         (vec!["ask", "-r", "../look", "x"], "lowercase"),
         (vec!["ask", "-r", "none", "x"], "none.json"),
         (vec!["ask", "-n", "A b", "x"], "lowercase"),
-        (vec!["ask", "-m", "else", "x"], "doesn't allow route"),
+        (vec!["ask", "-m", "else", "x"], "no route named \"else\""),
         (
             vec!["reply", "nope", "x"],
             "thread \"nope\" not found; try: skein list",
@@ -811,7 +811,7 @@ fn invalid_arguments_are_rejected_before_sending() {
 
 // DESIGN.md PERM-06
 #[test]
-fn role_allows_only_its_routes_and_resolves_its_directory() {
+fn role_defaults_resolve_directories_and_validate_settings() {
     let home = Home::new("http://127.0.0.1:9/v1");
     let here = home.0.join("work");
     let route = |billing: &str, url: &str| {
@@ -831,37 +831,30 @@ fn role_allows_only_its_routes_and_resolves_its_directory() {
     );
     home.write(
         "roles/look.json",
-        &json!({"routes": ["plan", "paid", "near"], "view": {"read": [".", "/usr/share"]},
-        "limits": {"max_requests": 30, "max_tool_calls": 60, "max_wall_seconds": 900}, "stop": {"stop_usd": "2.00"}}),
+        &json!({"model": "plan", "files": "read", "also_read": ["/usr/share"],
+        "limits": {"requests": 30, "commands": 60, "seconds": 900}, "stop": {"stop_usd": "2.00"}}),
     );
     let load = |route| settings(&home.config(), "look", route, &here).map(|s| s.0);
     let first = load(None).unwrap();
+    assert_eq!(first.route.model, "m");
     assert_eq!(
         first.view.unwrap().read,
         [here.to_str().unwrap(), "/usr/share"]
     );
-    assert!(
-        first.stop.is_none(),
-        "spending thresholds must not apply to a subscription"
-    );
+    assert_eq!(first.stop.unwrap().stop_usd, "2.00");
+    // Any configured route can be chosen independently of the role.
     assert_eq!(load(Some("paid")).unwrap().stop.unwrap().stop_usd, "2.00");
-    assert!(load(Some("mock"))
+    assert_eq!(load(Some("near")).unwrap().route.model, "m");
+    assert!(load(Some("absent"))
         .unwrap_err()
-        .contains("allowed routes: plan, paid, near"));
-    assert!(
-        load(Some("near")).unwrap().stop.is_none(),
-        "spending thresholds must not apply to a local model"
-    );
-    home.write(
-        "roles/look.json",
-        &json!({"routes": ["plan"], "wibble": {}}),
-    );
+        .contains("no route named \"absent\""));
+    home.write("roles/look.json", &json!({"model": "plan", "wibble": {}}));
     assert!(load(None)
         .unwrap_err()
-        .contains("line 1: unknown setting \"wibble\"; see skein(1) for the valid names"));
+        .contains("unknown setting \"wibble\""));
     // A single typing error: the message suggests the intended setting instead of listing all of
     // them.
-    home.write("roles/look.json", &json!({"routes": ["near"]}));
+    home.write("roles/look.json", &json!({"model": "near"}));
     for (text, why) in [
         (
             r#""billing": "local", "effort": ["low"]"#,
@@ -896,9 +889,8 @@ fn role_allows_only_its_routes_and_resolves_its_directory() {
         );
     }
     fs::remove_file(home.config().join("routes/near.json")).unwrap();
-    assert!(load(None)
-        .unwrap_err()
-        .starts_with("there is no route \"near\""));
+    let err = load(None).unwrap_err();
+    assert!(err.contains("no route named \"near\""), "{err}");
 }
 
 // DESIGN.md JRN-05
@@ -999,15 +991,21 @@ fn selected_route_persists_in_the_thread() {
         "dear  mock · acme at {host} · effort high · metered · \
          $3.00 in, $0.30 cached, $15.00 out per million tokens, checked 2020-01-31, may be out of date\n"
     );
-    assert_eq!(all, format!("* mock  mock · {host} · local\n  {dear}"));
+    assert_eq!(all, format!("  {dear}* mock  mock · {host} · local\n"));
     assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
     // The output now also contains the context usage for that model.
-    let fills = |all: &str| {
-        all.trim_end()
-            .rsplit_once(" · this thread uses ")
-            .map(|(rest, _)| format!("{rest}\n"))
+    let fills = |all: &str| -> String {
+        let mut out = String::new();
+        for line in all.lines() {
+            let line = line
+                .rsplit_once(" · this thread uses ")
+                .map_or(line, |(rest, _)| rest);
+            out.push_str(line);
+            out.push('\n');
+        }
+        out
     };
-    assert_eq!(fills(&text(&model(&["x"]).stdout)), Some(all.clone()));
+    assert_eq!(fills(&text(&model(&["x"]).stdout)), all);
 
     // Selecting a route with a new provider requires naming the provider; nothing is sent.
     let o = model(&["x", "dear"]);
@@ -1018,9 +1016,11 @@ fn selected_route_persists_in_the_thread() {
     let host_route = format!("acme at {host}");
     let o = home.skein(&["set", "x", "model=dear", &format!("provider={host_route}")]);
     assert!(o.status.success(), "{o:?}");
-    assert!(fills(&text(&model(&["x"]).stdout))
-        .unwrap()
-        .ends_with(&format!("* {dear}")));
+    let selected = text(&model(&["x"]).stdout);
+    assert!(
+        fills(&selected).starts_with(&format!("* {dear}")),
+        "{selected:?} expected prefix * {dear:?}"
+    );
     assert_eq!(sent(), 1);
     let state = |name: &str| -> Value {
         let list: Value = serde_json::from_slice(&home.skein(&["list", "-aj"]).stdout).unwrap();
@@ -1078,8 +1078,39 @@ fn selected_route_persists_in_the_thread() {
     );
     let all = text(&model(&["y"]).stdout);
     assert!(
-        all.starts_with("* mock  mock") && all.contains("  dear  not usable: ~/.config"),
+        all.contains("* mock  mock") && all.contains("  dear  not usable: ~/.config"),
         "{all}"
+    );
+}
+
+// DESIGN.md PERM-07
+#[test]
+fn old_intent_only_provider_confirmation_is_not_trusted() {
+    let (url, _seen) = serve(vec![says("ok")]);
+    let home = Home::new(&url);
+    two_routes(&home, &url, "2020-01-31");
+    let host = url.split('/').nth(2).unwrap();
+    let who = format!("acme at {host}");
+    assert!(home.skein(&["ask", "-n", "x", "one"]).status.success());
+    let dir = home.thread("x");
+    let (t, _) = journal::read(&dir).unwrap();
+    let mut terms = t.terms().unwrap().clone();
+    // Simulate an old journal that recorded the provider when an intent was made, before the
+    // request was rejected as not sent. It must not authorize sending the history.
+    terms.confirmed_providers = vec![who.clone()];
+    terms.confirmed_providers_version = 0;
+    let mut j = unlocked(|| Journal::open_existing(&dir, Some("look"))).unwrap();
+    j.append(Record::Terms(Box::new(terms))).unwrap();
+    drop(j);
+    let o = home.skein(&["model", "x", "dear"]);
+    assert!(
+        !o.status.success() && text(&o.stderr).contains("provider="),
+        "an old intent-derived confirmation must require a new confirmation: {o:?}"
+    );
+    let o = home.skein(&["set", "x", "model=dear"]);
+    assert!(
+        !o.status.success() && text(&o.stderr).contains("provider="),
+        "set must not trust an old intent-derived confirmation: {o:?}"
     );
 }
 
@@ -2106,10 +2137,8 @@ fn unknown_cost_error_names_the_option_to_continue() {
     };
     limit("worded differently");
     assert_eq!(home.way(), Vec::<String>::new());
-    let role = home.config().join("roles/look.json");
-    let mut raised: Value = serde_json::from_slice(&fs::read(&role).unwrap()).unwrap();
-    raised["stop"] = json!({"warn_usd": "50", "stop_usd": "100"});
-    fs::write(&role, raised.to_string()).unwrap();
+    let set = home.skein(&["set", &name, "stop=100"]);
+    assert!(set.status.success(), "{set:?}");
     limit("this mentions a stop line");
     assert_eq!(home.way(), ["retry", "hello"]);
 }
@@ -2566,17 +2595,16 @@ fn first_run_suggests_config_which_creates_the_settings() {
     assert!(!home.config().join("routes/sol.json").exists());
     let look: Value =
         serde_json::from_slice(&fs::read(home.config().join("roles/look.json")).unwrap()).unwrap();
-    assert_eq!(look["routes"], json!([]), "{look}");
+    assert!(look["model"].is_null(), "{look}");
     if cfg!(target_os = "macos") {
+        assert_eq!(look["files"], "read", "{look}");
         let edit: Value =
             serde_json::from_slice(&fs::read(home.config().join("roles/edit.json")).unwrap())
                 .unwrap();
-        assert_eq!(edit["routes"], json!([]), "{edit}");
+        assert!(edit["model"].is_null(), "{edit}");
+        assert_eq!(edit["files"], "edit", "{edit}");
     } else {
-        assert!(
-            look["view"].is_null(),
-            "without sandboxing the look role has no file access: {look}"
-        );
+        assert_eq!(look["files"], "none", "{look}");
         assert!(!home.config().join("roles/edit.json").exists());
     }
     // Without a terminal, Skein does not request confirmation, and it does not accept piped input
@@ -2603,10 +2631,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
         &json!({"access_token": "eyJ.plan-token.sig", "expires_at": 99_999_999_999u64}),
     );
     let said = text(&home.skein(&["config"]).stdout);
-    assert!(
-        said.contains("no role allows") && said.contains("astra"),
-        "{said}"
-    );
+    assert!(said.contains("astra:"), "{said}");
     for name in ["sol", "astra", "terra", "luna"] {
         assert!(
             home.config().join(format!("routes/{name}.json")).is_file(),
@@ -2615,7 +2640,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     }
     let look: Value =
         serde_json::from_slice(&fs::read(home.config().join("roles/look.json")).unwrap()).unwrap();
-    assert_eq!(look["routes"], json!([]), "{look}");
+    assert!(look["model"].is_null(), "{look}");
 
     // A confirmed Claude route is used for the first role, and an unconfirmed route is not ready.
     fs::remove_dir_all(home.config()).unwrap();
@@ -2625,7 +2650,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
         skein::provider::claude_code::route_template("claude-sonnet-5-6", &program, "2026-12-24");
     home.write("routes/sonnet.json", &route);
     let said = text(&home.skein(&["config"]).stdout);
-    assert!(said.contains("look with sonnet: ready"), "{said}");
+    assert!(said.contains("sonnet: ready"), "{said}");
     let file = home.config().join("routes/sonnet.json");
     let mut route: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
     route["credits_blocked_on"] =
@@ -2650,17 +2675,10 @@ fn first_run_suggests_config_which_creates_the_settings() {
         let o = home.skein(&["config"]);
         assert!(text(&o.stdout).contains(said), "{o:?}");
     }
-    let roles = if cfg!(target_os = "macos") {
-        "edit, look"
-    } else {
-        "look"
-    };
     let o = home.skein(&["config"]);
     let said = text(&o.stdout);
     assert!(
-        o.status.success()
-            && said.contains(&format!("{roles} with sonnet: ready"))
-            && !said.contains("new:"),
+        o.status.success() && said.contains("sonnet: ready") && !said.contains("new:"),
         "{said}"
     );
     assert_eq!(fs::read_to_string(&file).unwrap(), route.to_string());
@@ -2677,7 +2695,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     home.write("roles/look.json", &json!({"routes": ["mine"]}));
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
-        said.contains(&format!("{roles} with mine: ready")) && !said.contains("no role allows"),
+        said.contains("mine: ready") && !said.contains("not usable"),
         "{said}"
     );
     // A Claude route with a different name is used for the first role.
@@ -2687,7 +2705,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     home.write("routes/opus.json", &route);
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
-        said.contains("look with opus: ready") && !said.contains("sonnet.json"),
+        said.contains("opus: ready") && !said.contains("sonnet.json"),
         "{said}"
     );
     let o = home.skein(&["login", "gemini"]);
@@ -2722,7 +2740,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     // The seeded route specifies one provider and is metered. A subscription would come first, but
     // none exists.
     assert!(
-        said.contains("look with openrouter: ready (offline unchecked), metered"),
+        said.contains("openrouter: ready (offline unchecked), metered"),
         "{said}"
     );
     let route: Value =
@@ -2754,7 +2772,7 @@ fn first_run_suggests_config_which_creates_the_settings() {
     .unwrap();
     let said = text(&home.skein(&["config"]).stdout);
     assert!(
-        said.contains("look with opus: ready (offline unchecked), metered")
+        said.contains("opus: ready (offline unchecked), metered")
             && !said.contains("openrouter.json"),
         "{said}"
     );
@@ -2788,15 +2806,13 @@ fn role_without_file_access_gets_no_exec_tool() {
     };
     assert!(
         all.starts_with(&format!(
-            "look      {look_reach} · mock · Look.\ntalk      no file access · other (+1 more) · Talk.\ntorn      not usable: "
+            "look      {look_reach} · mock · Look.\ntalk      no file access · other · Talk.\ntorn      not usable: "
         )),
         "{all}"
     );
-    // The routes are those of the role.
+    // Model choice is independent of the role.
     assert!(run(&["model"]).1.starts_with("* mock"));
-    assert!(run(&["model", "-r", "talk"])
-        .1
-        .starts_with("  other  not usable: "));
+    assert!(run(&["model", "-r", "talk"]).1.starts_with("  mock  mock"));
     let (code, _, err) = run(&["ask", "-r", "talk", "-m", "mock", "-n", "x", "hi"]);
     assert!(
         code == 0 && err.contains("talk · ") && err.contains("no file access"),
@@ -2840,7 +2856,8 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
         let err = text(&out.stderr);
         assert!(
             out.status.code() == Some(2)
-                && err.contains("doesn't allow route \"plian\"")
+                && (err.contains("no route named \"plian\"")
+                    || err.contains("route \"plian\" doesn't exist"))
                 && err.contains("did you mean \"plain\"?"),
             "{args:?}: {err}"
         );
@@ -2863,7 +2880,8 @@ fn route_shorthand_suggestions_and_preferred_default_selection() {
         let err = text(&out.stderr);
         assert!(
             out.status.code() == Some(2)
-                && err.contains("doesn't allow route \"mistral\"")
+                && (err.contains("no route named \"mistral\"")
+                    || err.contains("route \"mistral\" doesn't exist"))
                 && !err.contains("did you mean"),
             "{args:?}: {err}"
         );

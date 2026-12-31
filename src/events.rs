@@ -29,7 +29,7 @@ use serde_json::Value;
 use std::borrow::Cow;
 
 /// The version of the event protocol.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// How the requests of a route are billed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

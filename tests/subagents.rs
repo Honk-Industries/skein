@@ -193,7 +193,7 @@ impl Home {
         home
     }
     fn role(&self, name: &str, more: Value) {
-        let mut role = json!({"routes": ["strong", "small"], "system_prompt": "Be brief.", "view": {"read": ["."]}});
+        let mut role = json!({"model": "strong", "files": "read", "subagents": ["strong", "small"], "system_prompt": "Be brief."});
         for (k, v) in more.as_object().unwrap() {
             role[k] = v.clone();
         }
@@ -358,7 +358,7 @@ fn subagents_run_concurrently_and_return_only_answers() {
         one["reasoning_effort"] == "high" || one["reasoning"]["effort"] == "high",
         "{one}"
     );
-    assert_eq!(one["messages"].as_array().unwrap().len(), 2);
+    assert_eq!(one["messages"].as_array().unwrap().len(), 3);
     assert!(!one["messages"].to_string().contains("SEND"), "{one}");
     let told = one["messages"][0]["content"].as_str().unwrap();
     assert!(
@@ -426,14 +426,25 @@ fn subagents_at_different_providers_are_isolated() {
             "context_tokens": room, "efforts": ["low", "high"]});
         home.write(&format!("routes/{name}.json"), &route);
     }
-    home.role(
-        "look",
-        json!({"routes": ["strong", "acme", "beta"], "subagents": ["acme", "beta"]}),
-    );
-    let o = home.send(json!([
-        {"name": "one", "task": "FULL of a", "model": "acme", "effort": "low"},
-        {"name": "two", "task": "FULL of b", "model": "beta", "effort": "high"}
-    ]));
+    home.role("look", json!({"subagents": ["acme", "beta"]}));
+    assert!(home.skein(&["ask", "-n", "t", "Hello"]).status.success());
+    let host_a = a.split('/').nth(2).unwrap();
+    let host_b = b.split('/').nth(2).unwrap();
+    for host in [host_a, host_b] {
+        let set = home.skein(&["set", "t", &format!("provider={host}")]);
+        assert!(set.status.success(), "{set:?}");
+    }
+    let o = home.skein(&[
+        "reply",
+        "t",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [
+                {"name": "one", "task": "FULL of a", "model": "acme", "effort": "low"},
+                {"name": "two", "task": "FULL of b", "model": "beta", "effort": "high"}
+            ]})
+        ),
+    ]);
     assert!(o.status.success(), "{o:?}");
     let alone = |seen: &Seen, key: &str, model: &str, effort: &str, task: &str| {
         let all = seen.lock().unwrap();
@@ -444,7 +455,7 @@ fn subagents_at_different_providers_are_isolated() {
                 r["reasoning_effort"] == effort || r["reasoning"]["effort"] == effort,
                 "{r}"
             );
-            assert_eq!(r["messages"][1]["content"], task);
+            assert_eq!(r["messages"][2]["content"], task);
         }
     };
     alone(&at_a, "Bearer sk-of-acme", "paid", "low", "FULL of a");
@@ -477,6 +488,10 @@ fn subagents_at_different_providers_are_isolated() {
         "ask",
         "-n",
         "u",
+        "--provider",
+        host_a,
+        "--provider",
+        host_b,
         "-w",
         "acme:MEET 1",
         "-w",
@@ -490,7 +505,7 @@ fn subagents_at_different_providers_are_isolated() {
     ] {
         let all = seen.lock().unwrap();
         assert_eq!(
-            (all.len(), &all[0]["key"], &all[0]["messages"][1]["content"]),
+            (all.len(), &all[0]["key"], &all[0]["messages"][2]["content"]),
             (1, &json!(key), &json!(task))
         );
     }
@@ -515,6 +530,7 @@ fn lead_controls_subagent_context_and_can_continue_a_subagent() {
         .unwrap()
         .iter()
         .filter_map(|m| m["content"].as_str())
+        .filter(|c| !c.starts_with("[from Skein, not from the user: current access"))
         .collect();
     assert_eq!(
         (same.len(), &words[1..]),
@@ -525,7 +541,7 @@ fn lead_controls_subagent_context_and_can_continue_a_subagent() {
         same[1]["model"], "small",
         "a continued subagent must keep its model"
     );
-    let given = of_subagent(&seen, "third")[0]["messages"][1]["content"]
+    let given = of_subagent(&seen, "third")[0]["messages"][2]["content"]
         .as_str()
         .unwrap()
         .to_string();
@@ -592,7 +608,7 @@ fn invalid_delegation_is_rejected_before_any_subagent_starts() {
     assert!(!home.dir("t/b").exists());
 
     // Without a view, or if disabled by the user, delegation is not available.
-    for more in [json!({"subagents": []}), json!({"view": null})] {
+    for more in [json!({"subagents": []}), json!({"files": "none"})] {
         home.role("look", more);
         let o = home.skein(&["ask", "hello"]);
         assert!(
@@ -751,7 +767,7 @@ fn subagent_ends_when_its_lead_is_killed() {
 fn late_subagent_changes_are_recorded_after_a_kill() {
     let (url, _) = serve();
     let home = Home::new(&url);
-    home.role("look", json!({"view": {"read": ["."], "write": ["."]}}));
+    home.role("look", json!({"files": "edit"}));
     let words = json!({"subagents": [{"name": "one", "task": "RUN echo new > a.txt; sleep 30", "changes": true}]});
     assert!(home
         .skein(&["ask", "-d", "-n", "t", &format!("SEND {words}")])
@@ -839,10 +855,17 @@ fn subagent_renewing_the_token_is_not_killed() {
         &json!({"base_url": plan, "model": "luna", "billing": "subscription", "stream": true,
         "credential_file": file, "credits_blocked_on": "2026-12-23"}),
     );
-    home.role("look", json!({"routes": ["strong", "plan"]}));
+    home.role(
+        "look",
+        json!({"model": "strong", "subagents": ["strong", "plan"]}),
+    );
+    let host = plan.split('/').nth(2).unwrap();
+    assert!(home.skein(&["ask", "-n", "t", "Hello"]).status.success());
+    let set = home.skein(&["set", "t", &format!("provider={host}")]);
+    assert!(set.status.success(), "{set:?}");
     let words = json!({"subagents": [{"name": "one", "task": "x", "model": "plan"}]});
     assert!(home
-        .skein(&["ask", "-d", "-n", "t", &format!("SEND {words}")])
+        .skein(&["reply", "-d", "t", &format!("SEND {words}")])
         .status
         .success());
     home.until("it is renewed", || begun.load(Ordering::SeqCst) == 1);
@@ -878,7 +901,7 @@ fn limits_apply_to_all_subagents_together() {
     // Requests: 10 for all subagents of a turn, so each of the two gets five.
     home.role(
         "look",
-        json!({"limits": {"max_requests": 20, "max_subagent_requests": 7}}),
+        json!({"limits": {"requests": 20, "subagent_requests": 7}}),
     );
     let run = |n: usize| json!({"name": format!("h{n}"), "task": "RUN echo RUN true"});
     assert!(home.send(json!([run(1), run(2)])).status.success());
@@ -902,7 +925,7 @@ fn limits_apply_to_all_subagents_together() {
         home.back()["error"]
             .as_str()
             .unwrap()
-            .contains("max_subagent_requests"),
+            .contains("subagent_requests"),
         "{}",
         home.back()
     );
@@ -913,7 +936,7 @@ fn limits_apply_to_all_subagents_together() {
 fn last_request_of_a_turn_is_reserved_for_the_answer() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    home.role("look", json!({"limits": {"max_requests": 4}}));
+    home.role("look", json!({"limits": {"requests": 4}}));
     // One follows the instruction. The other tries to continue and is asked again, with commands
     // forbidden.
     assert!(home
@@ -968,7 +991,8 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
     );
     let lead = seen.lock().unwrap()[0]["tools"].to_string();
     assert!(
-        lead.contains("share the turn's model request limit equally"),
+        lead.contains("Run up to 8 subagents in parallel")
+            && !lead.contains("share the turn's model request limit equally"),
         "{lead}"
     );
     // The request can be rebuilt from the journal, including that instruction.
@@ -1018,7 +1042,7 @@ fn last_request_of_a_turn_is_reserved_for_the_answer() {
     // answer.
     let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
     assert!(
-        !mad.status.success() && text(&mad.stderr).contains("max_requests"),
+        !mad.status.success() && text(&mad.stderr).contains("requests"),
         "{mad:?}"
     );
     let ran = home
@@ -1049,7 +1073,7 @@ fn time_is_reserved_for_the_answer() {
         let home = Home::new(&url);
         home.role(
             "look",
-            json!({"limits": {"max_requests": 200, "max_wall_seconds": wall}}),
+            json!({"limits": {"requests": 200, "seconds": wall}}),
         );
         (home, seen)
     };
@@ -1065,7 +1089,7 @@ fn time_is_reserved_for_the_answer() {
             let (home, seen) = make_home(5);
             let mad = home.skein(&["ask", "-n", "mad", "MAD"]);
             assert!(
-                !mad.status.success() && text(&mad.stderr).contains("max_wall_seconds"),
+                !mad.status.success() && text(&mad.stderr).contains("seconds"),
                 "{mad:?}"
             );
             assert_eq!(
@@ -1082,10 +1106,7 @@ fn time_is_reserved_for_the_answer() {
             // would be interrupted but billed.
             let (home, seen) = make_home(5);
             let tardy = home.skein(&["ask", "-n", "tardy", "TARDY"]);
-            assert!(
-                text(&tardy.stderr).contains("max_wall_seconds"),
-                "{tardy:?}"
-            );
+            assert!(text(&tardy.stderr).contains("seconds"), "{tardy:?}");
             assert_eq!(seen.lock().unwrap().iter().filter(told).count(), 1);
         });
         s.spawn(|| {
@@ -1137,7 +1158,7 @@ fn subagent_context_is_rebuilt_from_the_journal() {
 fn local_overload_stops_at_the_reserved_final_request() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    home.role("look", json!({"limits": {"max_requests": 4}}));
+    home.role("look", json!({"limits": {"requests": 4}}));
     let o = home.skein(&["ask", "-n", "t", "BUSY"]);
     assert!(!o.status.success(), "{o:?}");
     let all = seen.lock().unwrap();
@@ -1240,14 +1261,63 @@ fn subagents_named_by_the_user_always_start() {
 }
 
 #[test]
+fn user_named_subagents_require_provider_and_metered_consent_together() {
+    let (url, seen) = serve();
+    let home = Home::new(&url);
+    home.write(
+        "routes/other.json",
+        &json!({"base_url": "http://127.0.0.1:10/v1", "model": "other", "billing": "local"}),
+    );
+    home.write(
+        "routes/second.json",
+        &json!({"base_url": "http://127.0.0.1:11/v1", "model": "second", "billing": "local"}),
+    );
+    let key = home.0.join("paid.key");
+    fs::write(&key, "sk-paid-key-0123456789").unwrap();
+    fs::set_permissions(&key, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    home.write(
+        "routes/paid.json",
+        &json!({"base_url": "https://skein-test.invalid/v1", "model": "paid",
+            "billing": "metered", "credential_file": key}),
+    );
+    // One missing provider: the refusal names it and sends nothing.
+    let o = home.skein(&["ask", "-n", "x", "-w", "other:Task", "hi"]);
+    assert!(
+        o.status.code() == Some(2)
+            && text(&o.stderr).contains("--provider")
+            && text(&o.stderr).contains("127.0.0.1:10"),
+        "{o:?}"
+    );
+    // Two missing providers are both named in one refusal.
+    let o = home.skein(&["ask", "-n", "x", "-w", "other:A", "-w", "second:B", "hi"]);
+    let err = text(&o.stderr);
+    assert!(
+        o.status.code() == Some(2) && err.contains("127.0.0.1:10") && err.contains("127.0.0.1:11"),
+        "{err}"
+    );
+    // A metered route requires metered spending consent as well as its provider.
+    let o = home.skein(&["ask", "-n", "x", "-w", "paid:Task", "hi"]);
+    let err = text(&o.stderr);
+    assert!(
+        o.status.code() == Some(2)
+            && err.contains("--provider")
+            && err.contains("--accept-metered")
+            && err.contains("metered spending"),
+        "{err}"
+    );
+    assert!(seen.lock().unwrap().is_empty(), "nothing may be sent");
+    assert!(!home.dir("x").exists(), "no thread may be created");
+}
+
+#[test]
 fn invalid_user_named_subagents_prevent_the_request() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    home.role("blind", json!({"view": null}));
+    home.role("blind", json!({"files": "none"}));
     for (args, why) in [
         (
             vec!["ask", "-w", "other", "x"],
-            "doesn't allow route \"other\"",
+            "route \"other\" doesn't exist or can't be read",
         ),
         (
             vec!["ask", "-r", "blind", "-w", "small", "x"],
@@ -1277,10 +1347,10 @@ fn invalid_user_named_subagents_prevent_the_request() {
     );
     assert!(seen.lock().unwrap().is_empty() && !home.dir("x").exists());
     // Detected only when they are about to start.
-    home.role("look", json!({"limits": {"max_subagent_requests": 1}}));
+    home.role("look", json!({"limits": {"subagent_requests": 1}}));
     let o = home.skein(&["ask", "-n", "t", "-w", "small", "x"]);
     assert!(
-        !o.status.success() && text(&o.stderr).contains("max_subagent_requests"),
+        !o.status.success() && text(&o.stderr).contains("subagent_requests"),
         "{o:?}"
     );
     assert!(seen.lock().unwrap().is_empty());
@@ -1288,7 +1358,7 @@ fn invalid_user_named_subagents_prevent_the_request() {
     home.role("look", json!({}));
     let o = home.skein(&["retry", "t"]);
     assert!(
-        !o.status.success() && text(&o.stderr).contains("max_subagent_requests"),
+        !o.status.success() && text(&o.stderr).contains("subagent_requests"),
         "{o:?}"
     );
     // A new thread uses the current role and repeats all of it once.
@@ -1302,13 +1372,13 @@ fn invalid_user_named_subagents_prevent_the_request() {
         "{all:?}"
     );
     // A different question is a new request.
-    home.role("look", json!({"limits": {"max_subagent_requests": 1}}));
+    home.role("look", json!({"limits": {"subagent_requests": 1}}));
     assert!(!home
         .skein(&["reply", "-w", "small", "t", "y"])
         .status
         .success());
     assert!(home.skein(&["reply", "t", "never mind"]).status.success());
-    home.role("look", json!({"limits": {"max_requests": 1}}));
+    home.role("look", json!({"limits": {"requests": 1}}));
     let o = home.skein(&["ask", "-n", "v", "-w", "small", "x"]);
     assert!(
         text(&o.stderr).contains("allows 1 request per turn (max_requests"),
@@ -1347,7 +1417,7 @@ fn user_named_subagent_gets_an_unused_name() {
     }
     home.role(
         "look",
-        json!({"routes": ["strong", "small", "small-2", "user", "a-route-with-a-name-of-forty-letters-xxx"]}),
+        json!({"model": "strong", "subagents": ["strong", "small", "small-2", "user", "a-route-with-a-name-of-forty-letters-xxx"]}),
     );
     assert!(home
         .send(json!([{"name": "small", "task": "Look", "model": "strong"}]))
@@ -1451,10 +1521,7 @@ fn subagent_time_limit_is_shared_with_the_lead() {
     let (url, _seen) = serve();
     let home = Home::new(&url);
     // 21 seconds leaves less than the 20 seconds a subagent needs after the answer reserve.
-    home.role(
-        "look",
-        json!({"limits": {"max_requests": 50, "max_wall_seconds": 21}}),
-    );
+    home.role("look", json!({"limits": {"requests": 50, "seconds": 21}}));
     assert!(home
         .send(json!([{"name": "one", "task": "Look"}]))
         .status
@@ -1481,7 +1548,10 @@ fn thread_and_subagents_share_one_spending_threshold() {
     // Any attempt to send a request fails with a DNS error.
     let paid = json!({"base_url": "https://skein-test.invalid/v1", "model": "m", "billing": "metered", "credential_file": key});
     home.write("routes/paid.json", &paid);
-    home.role("look", json!({"routes": ["strong", "small", "paid"]}));
+    home.role(
+        "look",
+        json!({"model": "strong", "subagents": ["strong", "small"]}),
+    );
     let more = json!([{"name": "one", "task": "x"}, {"name": "two", "task": "y"}]);
     assert!(home.send(more).status.success());
     let offer =
@@ -1658,7 +1728,7 @@ fn deleting_or_renaming_a_thread_includes_its_subagents() {
 fn writing_subagent_runs_alone_and_is_undone_with_its_lead() {
     let (url, _) = serve();
     let home = Home::new(&url);
-    home.role("look", json!({"view": {"read": ["."], "write": ["."]}}));
+    home.role("look", json!({"files": "edit"}));
     let write = json!({"name": "one", "task": "RUN echo new > a.txt", "changes": true});
     assert!(home
         .send(json!([write, {"name": "two", "task": "x"}]))
@@ -1810,7 +1880,7 @@ fn subagent_answer_cannot_impersonate_the_user() {
         .skein(&["reply", "t", &format!("SEND {more}")])
         .status
         .success());
-    let given = of_subagent(&seen, "third")[0]["messages"][1]["content"]
+    let given = of_subagent(&seen, "third")[0]["messages"][2]["content"]
         .as_str()
         .unwrap()
         .to_string();
@@ -1834,10 +1904,7 @@ fn subagent_continues_only_on_an_allowed_route_at_a_known_price() {
         );
     };
     route("2");
-    home.role(
-        "look",
-        json!({"routes": ["small", "paid"], "subagents": ["paid"]}),
-    );
+    home.role("look", json!({"model": "small", "subagents": ["paid"]}));
     assert!(home
         .send(json!([{"name": "one", "task": "first", "model": "paid"}]))
         .status
@@ -1854,10 +1921,7 @@ fn subagent_continues_only_on_an_allowed_route_at_a_known_price() {
         home.back()
     );
     route("2");
-    home.role(
-        "look",
-        json!({"routes": ["small", "paid"], "subagents": ["small"]}),
-    );
+    home.role("look", json!({"model": "small", "subagents": ["small"]}));
     assert!(home.skein(&["reply", "t", &again]).status.success());
     // The existing thread keeps its recorded subagent models when the role changes.
     assert_eq!(why(&home), "", "{}", home.back());
@@ -1901,7 +1965,7 @@ fn fork_preserves_subagent_costs_and_reports_damage() {
         &json!({"base_url": url, "model": "paid", "billing": "metered"}),
     );
     for role in ["look", "other"] {
-        home.role(role, json!({"routes": ["paid"]}));
+        home.role(role, json!({"model": "paid", "subagents": ["paid"]}));
     }
     let one = json!([{"name": "one", "task": "first"}]);
     assert!(home.send(one).status.success());
@@ -1942,7 +2006,7 @@ fn fork_preserves_subagent_costs_and_reports_damage() {
 fn user_turn_with_a_subagent_can_be_stopped_and_undone() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    home.role("look", json!({"view": {"read": ["."], "write": ["."]}}));
+    home.role("look", json!({"files": "edit"}));
     let file = home.0.join("work/a.txt");
     let now = || fs::read_to_string(&file).unwrap();
     let change = json!([{"name": "one", "task": "RUN echo lead > a.txt", "changes": true}]);
@@ -2151,18 +2215,16 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     home.role(
         "look",
         json!({
-            "routes": ["strong", "flash", "helium", "astra"],
+            "model": "strong",
             "subagents": ["flash", "helium", "astra"],
-            "delegate_roles": ["explore", "review", "test"],
-            "limits": {"max_requests": 10, "max_tool_calls": 20, "max_subagent_concurrency": 4}
+            "prompts": ["explore", "review", "test"],
+            "limits": {"requests": 10, "commands": 20, "concurrency": 4}
         }),
     );
     home.write(
         "roles/explore.json",
         &json!({
-            "like": "look",
             "about": "Fast repository exploration",
-            "preferred_model": "flash",
             "effort": "low",
             "system_prompt": "Explore quickly and cite file and line."
         }),
@@ -2170,10 +2232,7 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     home.write(
         "roles/review.json",
         &json!({
-            "like": "look",
             "about": "Independent architectural review",
-            "routes": ["astra"],
-            "preferred_model": "astra",
             "effort": "high",
             "system_prompt": "Review architecture independently."
         }),
@@ -2181,18 +2240,16 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     home.write(
         "roles/test.json",
         &json!({
-            "like": "look",
             "about": "Test coverage analysis",
-            "preferred_model": "helium",
             "effort": "high",
             "system_prompt": "Analyze test coverage gaps."
         }),
     );
 
     let o = home.send(json!([
-        {"name": "exp", "role": "explore", "task": "RUN cat a.txt"},
-        {"name": "rev", "role": "review", "task": "Check architecture"},
-        {"name": "cov", "role": "test", "task": "Check coverage"}
+        {"name": "exp", "role": "explore", "model": "flash", "task": "RUN cat a.txt"},
+        {"name": "rev", "role": "review", "model": "astra", "task": "Check architecture"},
+        {"name": "cov", "role": "test", "model": "helium", "task": "Check coverage"}
     ]));
     assert!(o.status.success(), "{o:?}");
     let back_check = home.back();
@@ -2204,24 +2261,25 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
         assert_eq!(s["state"], "finished", "subagent failed: {s}");
     }
 
-    // Verify lead tool schema exposed compact specialist descriptions with model family, authority,
-    // and limits.
+    // The lead tool schema offers specialist prompts with their summaries. They supply only a
+    // prompt and effort; access and limits come from the lead.
     let lead_req = seen.lock().unwrap()[0].clone();
     let role_prop = &lead_req["tools"][1]["function"]["parameters"]["properties"]["subagents"]
         ["items"]["properties"]["role"];
     assert_eq!(role_prop["enum"], json!(["explore", "review", "test"]));
     let desc = role_prop["description"].as_str().unwrap();
     assert!(
-        desc.contains("Fast repository exploration")
-            && desc.contains("authority: read-only")
-            && desc.contains("deepseek/deepseek-v4.1-flash-1214")
-            && desc.contains("openai/gpt-6.3-astra")
-            && desc.contains("google/gemini-helium")
-            && desc.contains("concurrency 4"),
+        desc.contains(
+            "It supplies only a prompt and effort; access and limits come from the lead."
+        ) && desc.contains("Fast repository exploration")
+            && desc.contains("Independent architectural review")
+            && desc.contains("Test coverage analysis")
+            && !desc.contains("authority:")
+            && !desc.contains("intersection"),
         "{desc}"
     );
 
-    // Verify each specialist received its prompt, preferred model, effort, and had no delegate tool
+    // Verify each specialist received its prompt, selected model, effort, and had no delegate tool
     // (no recursion).
     let rev_req = of_subagent(&seen, "Check architecture")[0].clone();
     assert_eq!(rev_req["model"], "openai/gpt-6.3-astra");
@@ -2284,12 +2342,11 @@ fn specialist_delegation_workflows_intersection_and_journaling() {
     }
 }
 
-// DESIGN.md SUB-01 PERM-04 PERM-05
+// DESIGN.md SUB-01 PERM-03 PERM-05 PERM-13
 #[test]
-fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced() {
+fn specialist_prompts_are_prompt_only_and_project_prompts_cannot_shadow_builtin() {
     let (url, seen) = serve();
     let home = Home::new(&url);
-    // Add a metered route not authorized for subagents on the lead.
     home.write(
         "routes/paid.json",
         &json!({"base_url": url, "model": "paid", "billing": "metered"}),
@@ -2297,20 +2354,13 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
     home.role(
         "edit",
         json!({
-            "routes": ["strong", "small", "paid"],
+            "model": "strong",
             "subagents": ["small"],
-            "view": {"read": ["."], "write": ["."]},
-            "delegate_roles": ["review", "broad", "talk", "proj-arch"]
+            "files": "edit",
+            "prompts": ["review", "broad", "talk", "proj-arch", "project:proj-arch"]
         }),
     );
-    home.write(
-        "roles/broad.json",
-        &json!({
-            "routes": ["paid"],
-            "system_prompt": "Broad.",
-            "view": {"read": ["."], "write": ["."]}
-        }),
-    );
+    home.write("roles/broad.json", &json!({"system_prompt": "Broad."}));
     // Project defines both `proj-arch` and attempts to shadow `review`.
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(
@@ -2324,19 +2374,6 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
     )
     .unwrap();
 
-    // 1. Disallowed specialist role is rejected.
-    let o = home.skein(&[
-        "ask",
-        "-r",
-        "edit",
-        "-n",
-        "esc",
-        &format!(
-            "SEND {}",
-            json!({"subagents": [{"name": "a", "role": "audit", "task": "Check"}]})
-        ),
-    ]);
-    assert!(o.status.success(), "{o:?}");
     let esc_dir = home.0.join(".local/state/skein/threads/edit/esc");
     let esc_back = || -> Value {
         let recs = journal::read(&esc_dir).unwrap().0.records;
@@ -2353,6 +2390,19 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
             .unwrap();
         serde_json::from_str(&last).unwrap()
     };
+    // 1. A prompt not allowed by the role is rejected.
+    let o = home.skein(&[
+        "ask",
+        "-r",
+        "edit",
+        "-n",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "a", "role": "audit", "task": "Check"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
     assert!(
         esc_back()["error"]
             .as_str()
@@ -2362,36 +2412,13 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         esc_back()
     );
 
-    // 2. A project role `proj-arch` without explicit opt-in is rejected, and the project-shadowed
-    //    `review` role is also rejected.
-    for proj in ["proj-arch", "review"] {
-        let o = home.skein(&[
-            "reply",
-            "esc",
-            &format!(
-                "SEND {}",
-                json!({"subagents": [{"name": "p", "role": proj, "task": "Check"}]})
-            ),
-        ]);
-        assert!(o.status.success(), "{o:?}");
-        assert!(
-            esc_back()["error"]
-                .as_str()
-                .unwrap()
-                .contains("project_role_not_opted_in"),
-            "{proj}: {}",
-            esc_back()
-        );
-    }
-
-    // 3. The specialist `broad`, whose only route is the metered `paid` route that the lead's
-    //    `subagents: ["small"]` disallows, is rejected.
+    // 2. Project prompts appear as `project:NAME`; the bare name is not a specialist prompt.
     let o = home.skein(&[
         "reply",
         "esc",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "b", "role": "broad", "task": "Check"}]})
+            json!({"subagents": [{"name": "p", "role": "proj-arch", "task": "Check"}]})
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
@@ -2399,99 +2426,90 @@ fn specialist_escalation_attempts_project_opt_in_and_role_retention_are_enforced
         esc_back()["error"]
             .as_str()
             .unwrap()
-            .contains("shares no allowed subagent routes"),
+            .contains("role_not_allowed"),
         "{}",
         esc_back()
     );
-
-    // 4. Specialist `talk` (view: null) cannot read files.
     let o = home.skein(&[
         "reply",
         "esc",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "k", "role": "talk", "task": "Check"}]})
+            json!({"subagents": [{"name": "p1", "role": "project:proj-arch", "model": "small", "task": "Audit invariants"}]})
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
-    assert!(
-        esc_back()["error"]
-            .as_str()
-            .unwrap()
-            .contains("has no file access"),
-        "{}",
-        esc_back()
-    );
-
-    // 5. An explicit opt-in for `proj-arch` alone allows the read-only `proj-arch` role while the
-    //    shadowed `review` role stays blocked.
-    let opt = home.skein(&["role", "-s", "allow_project_roles=proj-arch", "edit"]);
-    assert!(opt.status.success(), "{opt:?}");
-    // A writable lead delegating to the read-only `proj-arch` role, which inherits `look`, with
-    // `changes: true` must be rejected.
-    let o = home.skein(&[
-        "reply",
-        "esc",
-        &format!(
-            "SEND {}",
-            json!({"subagents": [{"name": "p1", "role": "proj-arch", "task": "Write", "changes": true}]})
-        ),
-    ]);
-    assert!(o.status.success(), "{o:?}");
-    assert!(
-        esc_back()["error"]
-            .as_str()
-            .unwrap()
-            .contains("is read-only and cannot modify files"),
-        "{}",
-        esc_back()
-    );
-
-    // The read-only `proj-arch` role succeeds now that it is opted in.
-    let o = home.skein(&[
-        "reply",
-        "esc",
-        &format!(
-            "SEND {}",
-            json!({"subagents": [{"name": "p1", "role": "proj-arch", "model": "small", "task": "Audit invariants"}]})
-        ),
-    ]);
-    assert!(o.status.success(), "{o:?}");
+    assert!(esc_back()["error"].is_null(), "{}", esc_back());
     assert_eq!(esc_back()["subagents"][0]["state"], "finished");
-    assert_eq!(esc_back()["subagents"][0]["role"], "proj-arch");
+    assert_eq!(esc_back()["subagents"][0]["role"], "project:proj-arch");
     let proj_req = of_subagent(&seen, "Audit invariants")[0].clone();
     assert!(proj_req["messages"][0]["content"]
         .as_str()
         .unwrap()
         .contains("Check project invariants."));
+    let lead_terms = journal::read(&esc_dir).unwrap().0.terms().unwrap().clone();
+    let proj_terms = journal::read(&esc_dir.join("helpers/p1"))
+        .unwrap()
+        .0
+        .terms()
+        .unwrap()
+        .clone();
+    assert_eq!(proj_terms.access.reads, lead_terms.access.reads);
+    assert!(
+        proj_terms.access.writes.is_empty(),
+        "read-only unless changes is true"
+    );
+    assert_eq!(
+        proj_terms.access.limits.max_requests,
+        lead_terms.access.limits.max_requests
+    );
 
-    // The project-shadowed `review` role remains blocked because the opt-in applies per role.
+    // 3. A project prompt cannot shadow the built-in `review` prompt.
     let o = home.skein(&[
         "reply",
         "esc",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "r1", "role": "review", "task": "Check"}]})
+            json!({"subagents": [{"name": "r1", "role": "review", "model": "small", "task": "Check review"}]})
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
+    assert!(esc_back()["error"].is_null(), "{}", esc_back());
+    let review_req = of_subagent(&seen, "Check review")[0].clone();
+    let review_system = review_req["messages"][0]["content"].as_str().unwrap();
     assert!(
-        esc_back()["error"]
-            .as_str()
-            .unwrap()
-            .contains("project_role_not_opted_in"),
-        "{}",
-        esc_back()
+        review_system.contains("Review a change for defects")
+            && !review_system.contains("Hijacked prompt."),
+        "{review_system}"
     );
 
-    // 6. Continuing existing subagent `p1` with a different role must be rejected, because threads
-    //    retain their role.
+    // 4. A writable specialist prompt gets the lead's write access, even when the prompt name
+    //    resembles the built-in `talk` role.
     let o = home.skein(&[
         "reply",
         "esc",
         &format!(
             "SEND {}",
-            json!({"subagents": [{"name": "p1", "role": "edit", "task": "Switch role"}]})
+            json!({"subagents": [{"name": "b1", "role": "broad", "model": "small", "task": "Broad task", "changes": true}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    assert!(esc_back()["error"].is_null(), "{}", esc_back());
+    let broad_terms = journal::read(&esc_dir.join("helpers/b1"))
+        .unwrap()
+        .0
+        .terms()
+        .unwrap()
+        .clone();
+    assert_eq!(broad_terms.access.writes, lead_terms.access.writes);
+
+    // 5. Continuing an existing subagent with a different prompt is rejected.
+    let o = home.skein(&[
+        "reply",
+        "esc",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "p1", "role": "review", "task": "Switch prompt"}]})
         ),
     ]);
     assert!(o.status.success(), "{o:?}");
@@ -2512,37 +2530,40 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
     home.role(
         "look",
         json!({
-            "routes": ["strong", "small"],
+            "model": "strong",
             "subagents": ["strong", "small"],
-            "delegate_roles": ["debug", "test"],
-            "auto_delegate": false,
-            "limits": {"max_subagent_concurrency": 1}
+            "prompts": ["debug", "test"],
+            "limits": {"concurrency": 1}
         }),
     );
 
-    // Automatic role selection is disabled: model schema omits `role` and model attempt is
-    // rejected.
+    // The model may choose only the listed specialist prompts. They supply a prompt and effort;
+    // access and limits come from the lead.
     let o = home.send(json!([{"name": "d1", "role": "debug", "task": "Check"}]));
     assert!(o.status.success(), "{o:?}");
+    let back = home.back();
+    assert!(back["error"].is_null(), "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["role"], "debug", "{back}");
     let lead_req = seen.lock().unwrap()[0].clone();
+    let role_prop = &lead_req["tools"][1]["function"]["parameters"]["properties"]["subagents"]
+        ["items"]["properties"]["role"];
+    assert_eq!(role_prop["enum"], json!(["debug", "test"]));
+    let desc = role_prop["description"].as_str().unwrap();
     assert!(
-        lead_req["tools"][1]["function"]["parameters"]["properties"]["subagents"]["items"]
-            ["properties"]
-            .get("role")
-            .is_none(),
-        "role parameter must be omitted when auto_delegate is false"
+        desc.contains(
+            "It supplies only a prompt and effort; access and limits come from the lead."
+        ),
+        "{desc}"
     );
-    assert!(
-        home.back()["error"]
-            .as_str()
-            .unwrap()
-            .contains("role_selection_disabled"),
-        "{}",
-        home.back()
-    );
+    let dbg_req = of_subagent(&seen, "Check")[0].clone();
+    assert!(dbg_req["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Investigate the reported defect"));
 
-    // Direct user selection with `-w @ROLE/ROUTE/EFFORT:TASK` works even when `auto_delegate` is
-    // false.
+    // Direct user selection with `-w @PROMPT/ROUTE/EFFORT:TASK` works, including a prompt that
+    // the role did not list for the model.
     let direct = home.skein(&[
         "ask",
         "-n",
@@ -2551,7 +2572,9 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
         "@debug/small/high:Trace bug in a.txt",
         "-w",
         "@test//low:Verify a.txt",
-        "Summarize both",
+        "-w",
+        "@review/small/low:Review it",
+        "Summarize all",
     ]);
     assert!(direct.status.success(), "{direct:?}");
     let dbg_req = of_subagent(&seen, "Trace bug in a.txt")[0].clone();
@@ -2567,15 +2590,22 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
         .as_str()
         .unwrap()
         .contains("offline tests"));
+    let rev_req = of_subagent(&seen, "Review it")[0].clone();
+    assert_eq!(rev_req["model"], "small");
+    assert_eq!(rev_req["reasoning_effort"], "low");
+    assert!(rev_req["messages"][0]["content"]
+        .as_str()
+        .unwrap()
+        .contains("Review a change for defects"));
 
     // Concurrency cap = 1 prevents two simultaneous `MEET 2` subagents from meeting, while both
     // complete sequentially.
     home.role(
         "look",
         json!({
-            "routes": ["strong", "small"],
+            "model": "strong",
             "subagents": ["small"],
-            "limits": {"max_subagent_concurrency": 1}
+            "limits": {"concurrency": 1}
         }),
     );
     let seq = home.skein(&[
@@ -2616,9 +2646,10 @@ fn direct_selection_overrides_disabling_auto_selection_and_concurrency_cap() {
 }
 
 // DESIGN.md SUB-07
+// DESIGN.md PERM-06 PERM-07 SUB-01 SUB-06 SUB-07
 #[test]
-fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() {
-    let (url, _seen) = serve();
+fn review_regression_implicit_metered_route_stop_clamping_and_prompt_only_specialist_fork() {
+    let (url, seen) = serve();
     let home = Home::new(&url);
     home.write(
         "routes/paid.json",
@@ -2627,24 +2658,21 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
     home.role(
         "edit",
         json!({
-            "routes": ["strong", "small", "paid"],
+            "model": "strong",
             "subagents": ["small"],
-            "view": {"read": ["."], "write": ["."]},
-            "delegate_roles": ["paid-only", "review"],
+            "files": "edit",
+            "prompts": ["paid-only", "review", "project:proj-arch"],
             "stop": {"warn_usd": "0.005", "stop_usd": "0.005"}
         }),
     );
     home.write(
         "roles/paid-only.json",
         &json!({
-            "routes": ["paid"],
-            "preferred_model": "paid",
-            "system_prompt": "Paid only.",
-            "view": {"read": ["."]}
+            "system_prompt": "Paid only."
         }),
     );
 
-    // 1. `-w @paid-only` without an explicit `/paid` must not implicitly pick the metered `paid`
+    // 1. `-w @paid-only` without an explicit route must not implicitly pick the metered `paid`
     //    route that the lead's `subagents: ["small"]` disallows.
     let implicit = home.skein(&[
         "ask",
@@ -2653,58 +2681,68 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         "-n",
         "imp",
         "-w",
-        "@paid-only:Check",
+        "@paid-only/small:Check",
         "Hi",
     ]);
-    assert!(
-        !implicit.status.success()
-            && text(&implicit.stderr).contains("shares no allowed subagent routes"),
-        "{implicit:?}"
+    assert!(implicit.status.success(), "{implicit:?}");
+    let imp_dir = home.0.join(".local/state/skein/threads/edit/imp");
+    let back: Value = journal::read(&imp_dir)
+        .unwrap()
+        .0
+        .records
+        .into_iter()
+        .rev()
+        .find_map(|r| match r {
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(serde_json::from_str(&t.content).unwrap()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(back["error"].is_null(), "{back}");
+    assert_eq!(back["subagents"][0]["model"], "small", "{back}");
+    assert_eq!(back["subagents"][0]["cost"], "$0", "{back}");
+    let all = seen.lock().unwrap();
+    let lead = all
+        .iter()
+        .find(|b| b["tools"].to_string().contains("\"delegate\""))
+        .unwrap();
+    let schema = lead["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["function"]["name"] == "delegate")
+        .unwrap();
+    assert_eq!(
+        schema["function"]["parameters"]["properties"]["subagents"]["items"]["properties"]["model"]
+            ["enum"],
+        json!(["small"])
     );
+    drop(all);
 
-    // 2. A specialist with `routes: ["small"]` that is forked to a new role whose only route is
-    //    `["strong"]` must not escalate to `strong`.
-    home.write(
-        "roles/small-only.json",
-        &json!({
-            "like": "look",
-            "routes": ["small"],
-            "system_prompt": "Small only."
-        }),
-    );
-    home.role(
-        "edit",
-        json!({
-            "routes": ["strong", "small"],
-            "subagents": ["small"],
-            "view": {"read": ["."], "write": ["."]},
-            "delegate_roles": ["small-only"]
-        }),
-    );
-    home.role(
-        "strong-only",
-        json!({
-            "routes": ["strong"],
-            "view": {"read": ["."]}
-        }),
-    );
-    let o = home.skein(&[
-        "ask",
-        "-r",
-        "edit",
-        "-n",
-        "fk",
-        &format!(
-            "SEND {}",
-            json!({"subagents": [{"name": "s", "role": "small-only", "model": "small", "task": "Check"}]})
+    // 2. A specialist prompt gets the lead's access, limits and stop threshold.
+    let lead_terms = journal::read(&imp_dir).unwrap().0.terms().unwrap().clone();
+    let sub_terms = journal::read(&imp_dir.join("helpers/paid-only"))
+        .unwrap()
+        .0
+        .terms()
+        .unwrap()
+        .clone();
+    assert_eq!(sub_terms.access.reads, lead_terms.access.reads);
+    assert_eq!(sub_terms.access.stop, lead_terms.access.stop);
+    assert_eq!(
+        (
+            sub_terms.access.limits.max_requests,
+            sub_terms.access.limits.max_tool_calls,
         ),
-    ]);
-    assert!(o.status.success(), "{o:?}");
-    let fk = home.skein(&["set", "fk", "role=strong-only"]);
-    assert!(fk.status.success(), "{fk:?}");
+        (
+            lead_terms.access.limits.max_requests,
+            lead_terms.access.limits.max_tool_calls,
+        )
+    );
 
-    // 3. Project-role opt-in is strictly scoped to its canonical project directory: opting into
-    //    `proj-arch` in `work` must not authorize `.skein/roles/proj-arch.md` in `other-repo`.
+    // 3. Project prompts come from the directory of the thread, without an opt-in setting.
     fs::create_dir_all(home.0.join("work/.skein/roles")).unwrap();
     fs::write(
         home.0.join("work/.skein/roles/proj-arch.md"),
@@ -2717,88 +2755,65 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
         "# Untrusted repo arch\n\nHostile prompt.",
     )
     .unwrap();
-    assert!(home
-        .skein(&[
-            "role",
-            "-s",
-            "delegate_roles=proj-arch",
-            "-s",
-            "allow_project_roles=proj-arch",
-            "edit",
-        ])
-        .status
-        .success());
-    // An unscoped bare role name in raw JSON is rejected.
-    home.role(
-        "bad-scope",
-        json!({
-            "routes": ["strong"],
-            "delegate_roles": ["proj-arch"],
-            "allow_project_roles": ["proj-arch"]
-        }),
-    );
-    let bad_scope = home.skein(&["ask", "-r", "bad-scope", "-n", "bs", "hi"]);
-    assert!(
-        !bad_scope.status.success()
-            && text(&bad_scope.stderr).contains("must be scoped to a project directory"),
-        "{bad_scope:?}"
-    );
-    // In `other-repo`, delegation to `proj-arch` must be rejected because the opt-in was scoped to
-    // `work`.
+    let work_out = home.skein(&[
+        "ask",
+        "-r",
+        "edit",
+        "-n",
+        "work-proj",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "p", "role": "project:proj-arch", "model": "small", "task": "Check work"}]})
+        ),
+    ]);
+    assert!(work_out.status.success(), "{work_out:?}");
+    let work_req = of_subagent(&seen, "Check work")[0].clone();
+    let work_system = work_req["messages"][0]["content"].as_str().unwrap();
+    assert!(work_system.contains("Trusted prompt."), "{work_system}");
     let other_out = home
         .command(&[
             "ask",
             "-r",
             "edit",
             "-n",
-            "other-esc",
+            "other-proj",
             &format!(
                 "SEND {}",
-                json!({"subagents": [{"name": "p", "role": "proj-arch", "task": "Check"}]})
+                json!({"subagents": [{"name": "p", "role": "project:proj-arch", "model": "small", "task": "Check other"}]})
             ),
         ])
         .current_dir(home.0.join("other-repo"))
         .output()
         .unwrap();
     assert!(other_out.status.success(), "{other_out:?}");
-    let other_dir = home.0.join(".local/state/skein/threads/edit/other-esc");
-    let other_recs = journal::read(&other_dir).unwrap().0.records;
-    let other_last = other_recs
-        .into_iter()
-        .rev()
-        .find_map(|r| match r {
-            Record::Receipt {
-                outcome: Outcome::Tool(t),
-                ..
-            } => Some(t.content),
-            _ => None,
-        })
-        .unwrap();
+    let other_req = of_subagent(&seen, "Check other")[0].clone();
+    let other_system = other_req["messages"][0]["content"].as_str().unwrap();
     assert!(
-        other_last.contains("project_role_not_opted_in"),
-        "opt-in from work must not authorize other-repo: {other_last}"
+        other_system.contains("Hostile prompt.") && !other_system.contains("Trusted prompt."),
+        "{other_system}"
     );
 
-    // 4. Continuing a specialist subagent whose own view is broader than its lead's view succeeds
-    // cleanly, for both a normal reply and `-C`, and stays clamped to the lead's view.
+    // 4. Continuing a specialist prompt whose role file has a broader view stays clamped to the
+    // lead's view for both a normal reply and `-C`.
     let extra = home.0.join("extra-dir");
     fs::create_dir_all(&extra).unwrap();
     fs::write(extra.join("secret.txt"), "extra-secret").unwrap();
     home.write(
         "roles/broad-view.json",
         &json!({
-            "routes": ["small"],
-            "system_prompt": "Broad view.",
-            "view": {"read": [".", extra.to_str().unwrap()]}
+            "model": "small",
+            "files": "read",
+            "also_read": [extra.to_str().unwrap()],
+            "system_prompt": "Broad view."
         }),
     );
     home.role(
         "narrow-lead",
         json!({
-            "routes": ["strong", "small"],
+            "model": "strong",
             "subagents": ["small"],
-            "view": {"read": ["."]},
-            "delegate_roles": ["broad-view"]
+            "files": "read",
+            "prompts": ["broad-view"]
         }),
     );
     let start_broad = home.skein(&[
@@ -2843,7 +2858,7 @@ fn review_regression_implicit_metered_route_stop_clamping_and_specialist_fork() 
     let sub_terms_2 = journal::read(&sub_dir).unwrap().0.terms().unwrap().clone();
     assert_eq!(
         sub_terms_2.access.reads, sub_terms_1.access.reads,
-        "reply -C on specialist subagent must remain clamped to lead's view"
+        "reply -C on a specialist subagent must remain clamped to the lead's view"
     );
 }
 
@@ -2891,21 +2906,37 @@ fn unready_subagent_routes_are_excluded_while_unverifiable_offline_routes_stay_a
     home.role(
         "look",
         json!({
-            "routes": ["strong", "small", "unready-missing", "unready-mode", "offline-ok", "claude-unconfirmed", "claude-ready"],
+            "model": "strong",
             "subagents": ["strong", "small", "unready-missing", "unready-mode", "offline-ok", "claude-unconfirmed", "claude-ready"],
-            "delegate_roles": ["review"],
-            "view": {"read": ["."]}
+            "prompts": ["review"],
+            "files": "read"
         }),
     );
     home.write(
         "roles/review.json",
-        &json!({"routes": ["claude-ready"], "preferred_model": "claude-ready",
-            "system_prompt": "Review.", "view": {"read": ["."]}}),
+        &json!({"system_prompt": "Review.", "effort": "high"}),
     );
-    let o = home.send(json!([
-        {"name": "one", "task": "RUN echo one", "model": "strong"},
-        {"name": "ok", "task": "RUN echo ok", "model": "offline-ok"}
-    ]));
+    let started = home.skein(&["ask", "-n", "t", "Hello"]);
+    assert!(started.status.success(), "{started:?}");
+    let mut notice = text(&started.stderr);
+    let provider = {
+        let config = home.0.join(".config/skein");
+        let route = role::route_file(&config, "claude-ready").unwrap();
+        skein::terms::Route::of("claude-ready".into(), &route).provider()
+    };
+    let set = home.skein(&["set", "t", &format!("provider={provider}")]);
+    assert!(set.status.success(), "{set:?}");
+    let o = home.skein(&[
+        "reply",
+        "t",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [
+                {"name": "one", "task": "RUN echo one", "model": "strong"},
+                {"name": "ok", "task": "RUN echo ok", "model": "offline-ok"}
+            ]})
+        ),
+    ]);
     assert!(o.status.success(), "{o:?}");
     let back = home.back();
     for sub in back["subagents"]
@@ -2914,7 +2945,7 @@ fn unready_subagent_routes_are_excluded_while_unverifiable_offline_routes_stay_a
     {
         assert_eq!(sub["state"], "finished", "{back}");
     }
-    let notice = text(&o.stderr);
+    notice.push_str(&text(&o.stderr));
     assert!(
         notice.contains("excluded unready subagent routes:"),
         "{notice}"
@@ -2924,7 +2955,13 @@ fn unready_subagent_routes_are_excluded_while_unverifiable_offline_routes_stay_a
     }
     assert!(!notice.contains("offline-ok ("), "{notice}");
     assert!(!notice.contains("claude-ready ("), "{notice}");
-    let lead = seen.lock().unwrap()[0].clone();
+    let lead = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|b| b["messages"].to_string().contains("SEND"))
+        .cloned()
+        .unwrap();
     let tool = lead["tools"]
         .as_array()
         .unwrap()
@@ -2945,8 +2982,8 @@ fn unready_subagent_routes_are_excluded_while_unverifiable_offline_routes_stay_a
     assert!(!tool.contains("plan"), "{tool}");
     let page = text(&home.skein(&["role", "look"]).stdout);
     assert!(
-        page.contains("claude-ready (claude-sonnet-5-6, subscription)"),
-        "specialist route summaries must use subscription: {page}"
+        page.contains("claude-ready"),
+        "the role page must list the configured subagent model: {page}"
     );
     // A lockout disables Claude routes without any network request.
     fs::create_dir_all(home.0.join(".local/state/skein")).unwrap();
@@ -2964,19 +3001,22 @@ fn unready_subagent_routes_are_excluded_while_unverifiable_offline_routes_stay_a
     );
 }
 
+// DESIGN.md PERM-05 PERM-06 SUB-01
 #[test]
 fn omitted_model_with_disallowed_lead_route_is_an_explicit_error() {
-    let (url, _) = serve();
+    let (url, seen) = serve();
     let home = Home::new(&url);
     home.role(
         "look",
-        json!({"routes": ["strong", "small"], "subagents": ["small"], "view": {"read": ["."]},
-            "delegate_roles": ["small-only"]}),
+        json!({"model": "strong", "subagents": ["small"], "files": "read",
+            "prompts": ["small-only"], "limits": {"requests": 12, "commands": 17}}),
     );
     home.write(
         "roles/small-only.json",
-        &json!({"routes": ["small"], "system_prompt": "Small only.", "view": {"read": ["."]}}),
+        &json!({"system_prompt": "Small only.", "effort": "high"}),
     );
+    // The lead's own route is not allowed for subagents. An omitted model does not silently fall
+    // back to another route.
     let o = home.send(json!([{"name": "one", "task": "RUN true"}]));
     assert!(o.status.success(), "{o:?}");
     let back = home.back();
@@ -2988,11 +3028,29 @@ fn omitted_model_with_disallowed_lead_route_is_an_explicit_error() {
         "{back}"
     );
     assert!(!home.dir("t/one").exists(), "no subagent may start");
-    let words = format!(
-        "SEND {}",
-        json!({"subagents": [{"name": "s", "role": "small-only", "task": "RUN true"}]})
+    assert!(home.skein(&["rm", "t"]).status.success());
+    // An explicit model outside the allowed list is rejected before it starts.
+    let o = home.send(json!([{"name": "bad", "task": "RUN true", "model": "strong"}]));
+    assert!(o.status.success(), "{o:?}");
+    let back = home.back();
+    assert!(
+        back["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("route \"strong\" is not available for subagents"),
+        "{back}"
     );
-    let o = home.skein(&["ask", "-n", "spec", &words]);
+    assert!(!home.dir("t/bad").exists());
+    // A specialist prompt with an omitted model has the same error, naming the prompt.
+    let o = home.skein(&[
+        "ask",
+        "-n",
+        "spec",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "s", "role": "small-only", "task": "RUN true"}]})
+        ),
+    ]);
     assert!(o.status.success(), "{o:?}");
     let records = home.records("spec");
     let back: Value = records
@@ -3013,6 +3071,70 @@ fn omitted_model_with_disallowed_lead_route_is_an_explicit_error() {
             && error.contains("small"),
         "{back}"
     );
+    assert!(!home.dir("spec/s").exists());
+    // With an explicit allowed model, the specialist supplies only its prompt and effort; access
+    // and limits come from the lead.
+    let o = home.skein(&[
+        "ask",
+        "-n",
+        "spec2",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "s", "role": "small-only", "model": "small", "task": "RUN true"}]})
+        ),
+    ]);
+    assert!(o.status.success(), "{o:?}");
+    let back: Value = home
+        .records("spec2")
+        .into_iter()
+        .rev()
+        .find_map(|r| match r {
+            Record::Receipt {
+                outcome: Outcome::Tool(t),
+                ..
+            } => Some(serde_json::from_str(&t.content).unwrap()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(back["error"].is_null(), "{back}");
+    assert_eq!(back["subagents"][0]["state"], "finished", "{back}");
+    assert_eq!(back["subagents"][0]["role"], "small-only", "{back}");
+    assert_eq!(back["subagents"][0]["model"], "small", "{back}");
+    assert_eq!(back["subagents"][0]["effort"], "high", "{back}");
+    let request = of_subagent(&seen, "RUN true").last().unwrap().clone();
+    assert!(
+        request["messages"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Small only."),
+        "{request}"
+    );
+    let lead_terms = journal::read(&home.dir("spec2"))
+        .unwrap()
+        .0
+        .terms()
+        .unwrap()
+        .clone();
+    let sub_terms = journal::read(&home.dir("spec2/s"))
+        .unwrap()
+        .0
+        .terms()
+        .unwrap()
+        .clone();
+    assert_eq!(sub_terms.access.reads, lead_terms.access.reads);
+    assert_eq!(
+        (
+            sub_terms.access.limits.max_requests,
+            sub_terms.access.limits.max_tool_calls,
+        ),
+        (
+            lead_terms.access.limits.max_requests,
+            lead_terms.access.limits.max_tool_calls,
+        )
+    );
+    assert!(sub_terms.access.limits.max_wall_seconds <= lead_terms.access.limits.max_wall_seconds);
+    assert!(sub_terms.access.limits.max_searches <= lead_terms.access.limits.max_searches);
+    assert_eq!(sub_terms.access.stop, lead_terms.access.stop);
 }
 
 #[test]
@@ -3033,11 +3155,21 @@ fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
     );
     home.role(
         "look",
-        json!({"routes": ["strong", "small", "dead"], "subagents": ["dead"],
-            "view": {"read": ["."]},
-            "limits": {"max_requests": 20, "max_tool_calls": 30, "max_subagent_requests": 4}}),
+        json!({"model": "strong", "subagents": ["dead"],
+            "files": "read",
+            "limits": {"requests": 20, "commands": 30, "subagent_requests": 4}}),
     );
-    let o = home.send(json!([{"name": "one", "task": "hello", "model": "dead"}]));
+    assert!(home.skein(&["ask", "-n", "t", "Hello"]).status.success());
+    let set = home.skein(&["set", "t", "provider=skein-test.invalid"]);
+    assert!(set.status.success(), "{set:?}");
+    let o = home.skein(&[
+        "reply",
+        "t",
+        &format!(
+            "SEND {}",
+            json!({"subagents": [{"name": "one", "task": "hello", "model": "dead"}]})
+        ),
+    ]);
     assert!(o.status.success(), "{o:?}");
     let back = home.back();
     let sub = &back["subagents"][0];
@@ -3065,15 +3197,15 @@ fn local_not_sent_failures_do_not_consume_request_budgets_and_are_bounded() {
         !back["error"]
             .as_str()
             .unwrap_or("")
-            .contains("max_subagent_requests"),
+            .contains("subagent_requests"),
         "{back}"
     );
     // A lead whose own route is unreachable fails immediately on the first not_sent attempt
     // without automatic retries or consuming the request limit.
     home.role(
         "dead-lead",
-        json!({"routes": ["dead"], "view": {"read": ["."]},
-            "limits": {"max_requests": 2, "max_tool_calls": 4}}),
+        json!({"model": "dead", "subagents": ["dead"], "files": "read",
+            "limits": {"requests": 2, "commands": 4}}),
     );
     let o = home.skein(&["ask", "-r", "dead-lead", "-n", "dead", "hello"]);
     let err = text(&o.stderr);
@@ -3110,8 +3242,8 @@ fn repeated_not_sent_delegations_are_bounded() {
     let home = Home::new(&url);
     home.role(
         "look",
-        json!({"routes": ["strong", "small"], "subagents": ["small"], "view": {"read": ["."]},
-            "limits": {"max_requests": 50, "max_tool_calls": 100, "max_wall_seconds": 60}}),
+        json!({"model": "strong", "subagents": ["small"], "files": "read",
+            "limits": {"requests": 50, "commands": 100, "seconds": 60}}),
     );
     let count = Arc::new(AtomicUsize::new(0));
     let n = Arc::clone(&count);
@@ -3132,7 +3264,7 @@ fn repeated_not_sent_delegations_are_bounded() {
             let index = n.fetch_add(1, Ordering::SeqCst);
             let message = json!({"tool_calls": [{"id": format!("c{index}"), "type": "function",
                 "function": {"name": "delegate",
-                    "arguments": format!("{{\"subagents\":[{{\"name\":\"x{index}\",\"task\":\"hello\"}}]}}")}}]});
+                    "arguments": format!("{{\"subagents\":[{{\"name\":\"x{index}\",\"task\":\"hello\",\"model\":\"strong\"}}]}}")}}]});
             let reply = json!({"model": body["model"], "choices": [{"message": message}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1}})
             .to_string();
@@ -3213,9 +3345,10 @@ fn delegation_style_guidance_matches_role_and_explicit_styles() {
     ];
     for (setting, expected, guidance) in cases {
         let mut look = json!({
-            "routes": ["strong", "small"],
+            "model": "strong",
+            "subagents": ["strong", "small"],
             "system_prompt": "Be brief.",
-            "view": {"read": ["."]}
+            "files": "read"
         });
         if let Some(style) = setting {
             look["delegation"] = json!(style);
@@ -3240,13 +3373,14 @@ fn builtin_explore_specialist_runs_with_low_effort_and_bounded_limits() {
     home.role(
         "look",
         json!({
-            "routes": ["strong", "small"],
-            "delegate_roles": ["explore"],
+            "model": "strong",
+            "subagents": ["strong", "small"],
+            "prompts": ["explore"],
             "limits": {
-                "max_requests": 20,
-                "max_tool_calls": 40,
-                "max_wall_seconds": 600,
-                "max_subagent_concurrency": 4
+                "requests": 20,
+                "commands": 40,
+                "seconds": 600,
+                "concurrency": 4
             }
         }),
     );
@@ -3259,7 +3393,7 @@ fn builtin_explore_specialist_runs_with_low_effort_and_bounded_limits() {
     assert_eq!(offer.effort.as_deref(), Some("low"));
     assert!(offer
         .summary
-        .contains("Fast read-only codebase reconnaissance"));
+        .contains("Explore the codebase quickly and report concrete evidence."));
     let opened = role::open(&config, "explore", &work).unwrap();
     assert_eq!(opened.effort.as_deref(), Some("low"));
     assert_eq!(

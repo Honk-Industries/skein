@@ -123,6 +123,7 @@ fn terms_with(access: Access) -> skein::terms::Terms {
         access,
         prompts: None,
         confirmed_providers: Vec::new(),
+        confirmed_providers_version: skein::terms::CONFIRMED_PROVIDERS_VERSION,
         legacy: false,
         delegation: None,
         delegation_pinned: false,

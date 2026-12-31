@@ -111,6 +111,12 @@ fn covers(allowed: &[String], candidate: &str) -> bool {
         .any(|dir| clean(dir) && path.starts_with(Path::new(dir)))
 }
 
+/// Whether `candidate` is equal to or inside one of the recorded canonical directories. A
+/// noncanonical candidate is never covered.
+pub fn path_covered(allowed: &[String], candidate: &str) -> bool {
+    covers(allowed, candidate)
+}
+
 /// Paths in `new` that `old` does not cover, in their original order, without duplicates.
 fn uncovered(old: &[String], new: &[String]) -> Vec<String> {
     let mut out = Vec::new();
@@ -404,8 +410,19 @@ mod tests {
             ..Access::default()
         };
         let diff = new.diff(&old).join("; ");
-        assert!(diff.contains("commands can read /work/../outside"), "{diff}");
-        assert!(diff.contains("commands can change /work/../outside"), "{diff}");
+        assert!(
+            diff.contains("commands can change /work/../outside"),
+            "{diff}"
+        );
+        let read_only = Access {
+            reads: vec!["/work/../outside".into()],
+            ..Access::default()
+        };
+        let diff = read_only.diff(&old).join("; ");
+        assert!(
+            diff.contains("commands can read /work/../outside"),
+            "{diff}"
+        );
         let sibling = Access {
             reads: vec!["/workshop".into()],
             ..Access::default()

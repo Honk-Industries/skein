@@ -325,9 +325,20 @@ fn convert_roles(config: &Path, interactive: bool) -> Result<(), Fail> {
                 );
                 continue;
             }
+            if !view_read.iter().any(|p| p == ".") {
+                eprintln!(
+                    "role {} cannot be converted automatically: it does not read the thread directory, but a preset with file access reads it; left unchanged",
+                    short(&file)
+                );
+                continue;
+            }
             out.insert(
                 "files".into(),
-                json!(if view_write.is_empty() { "read" } else { "edit" }),
+                json!(if view_write.is_empty() {
+                    "read"
+                } else {
+                    "edit"
+                }),
             );
             let extra: Vec<String> = view_read
                 .iter()
@@ -520,37 +531,37 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
     if sandbox::SANDBOX_AVAILABLE && !may_change(&config) {
         // The only default role that can change files. It is used only if the user names it.
         let configured = role::configured_routes(&config);
-        if !configured.is_empty() {
-            // The directories in the home directory in which build tools store dependencies.
-            let mut also_read = Vec::new();
-            for relative in [".cargo/registry", ".local/share/mise/installs"] {
-                let Ok(home_dir) = home() else {
-                    continue;
-                };
-                let folder = home_dir.join(relative);
-                if !folder.is_dir() {
-                    continue;
-                }
-                if let Some(path) = folder.to_str() {
-                    also_read.push(path.to_string());
-                }
+        // The directories in the home directory in which build tools store dependencies.
+        let mut also_read = Vec::new();
+        for relative in [".cargo/registry", ".local/share/mise/installs"] {
+            let Ok(home_dir) = home() else {
+                continue;
+            };
+            let folder = home_dir.join(relative);
+            if !folder.is_dir() {
+                continue;
             }
-            let mut role = json!({
-                "model": configured[0],
-                "files": "edit",
-                "system_prompt": skein::prompts::roles::DEFAULT_EDIT_PROMPT,
-                "limits": {"requests": 40, "commands": 80, "seconds": 1800, "command_seconds": 300}
-            });
-            if !also_read.is_empty() {
-                role["also_read"] = json!(also_read);
+            if let Some(path) = folder.to_str() {
+                also_read.push(path.to_string());
             }
-            write_new(&config, "roles/edit.json", &role)?;
         }
+        let mut role = json!({
+            "files": "edit",
+            "system_prompt": skein::prompts::roles::DEFAULT_EDIT_PROMPT,
+            "limits": {"requests": 40, "commands": 80, "seconds": 1800, "command_seconds": 300}
+        });
+        if let Some(model) = configured.first() {
+            role["model"] = json!(model);
+        }
+        if !also_read.is_empty() {
+            role["also_read"] = json!(also_read);
+        }
+        write_new(&config, "roles/edit.json", &role)?;
     }
 
     // Each configured route with its status. Model selection is independent of roles.
     let mut usable = false;
-    for route_name in role::configured_routes(&config) {
+    for route_name in role::route_names(&config) {
         let state = match role::route_file(&config, &route_name) {
             Some(route) => match role::check_route_readiness(&config, &route) {
                 RouteReadiness::Ready => {
@@ -574,9 +585,24 @@ pub fn config(arguments: &Arguments) -> Result<i32, Fail> {
                     single_line(plain(&route_problem(&routes, &route_name, reason)))
                 ),
             },
-            None => "not ready: cannot be read".to_string(),
+            None => {
+                let why = role::route_error(&config, &route_name)
+                    .unwrap_or_else(|| "route file can't be read".into());
+                format!(
+                    "not ready: {}",
+                    single_line(plain(&route_problem(&routes, &route_name, why)))
+                )
+            }
         };
         write_stdout(&format!("{route_name}: {state}\n"))?;
+    }
+    for role_name in role::user_roles(&config) {
+        if let Err(e) = role::open(&config, &role_name, Path::new("/")) {
+            write_stdout(&format!(
+                "{role_name}: not usable: {}\n",
+                single_line(plain(&e))
+            ))?;
+        }
     }
     for name in names(&config.join("search")) {
         let checked = role::search_file(&config, &name)

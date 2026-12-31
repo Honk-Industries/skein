@@ -36,6 +36,10 @@ pub struct Terms {
     /// Providers the user confirmed for this thread before they received any history.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub confirmed_providers: Vec<String>,
+    /// Version of `confirmed_providers`. Older journals may contain intent-derived entries that
+    /// never reached the provider; version 2 trusts only confirmations written by this protocol.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub confirmed_providers_version: u8,
     /// Set when this value was read from the flat fields of an older journal.
     #[serde(skip)]
     pub legacy: bool,
@@ -55,6 +59,13 @@ pub struct Terms {
     pub route: Route,
 }
 
+/// The current version of `confirmed_providers` written by this program.
+pub const CONFIRMED_PROVIDERS_VERSION: u8 = 2;
+
+fn is_zero(value: &u8) -> bool {
+    *value == 0
+}
+
 /// The journal shape of a `Terms` record, including the flat fields of older versions.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +81,8 @@ struct TermsRaw {
     prompts: Option<Vec<String>>,
     #[serde(default)]
     confirmed_providers: Vec<String>,
+    #[serde(default)]
+    confirmed_providers_version: u8,
     #[serde(default)]
     reads: Vec<String>,
     #[serde(default)]
@@ -124,6 +137,7 @@ impl<'de> Deserialize<'de> for Terms {
             access,
             prompts: raw.prompts,
             confirmed_providers: raw.confirmed_providers,
+            confirmed_providers_version: raw.confirmed_providers_version,
             legacy,
             delegation: raw.delegation,
             delegation_pinned: raw.delegation_pinned,
@@ -190,6 +204,8 @@ pub struct TermChanges<'a> {
     pub prompt: Option<&'a str>,
     /// Optional lead `(reads, writes)` bounds kept for older callers.
     pub lead_bounds: Option<(&'a [String], &'a [String])>,
+    /// Providers confirmed by receipts or earlier trusted records for this continuation.
+    pub confirmed_providers: Option<&'a [String]>,
 }
 
 /// A subagent's access, relative to that of its lead (`Reads` grants read-only view access).
@@ -280,21 +296,23 @@ fn resolve_settings(
     if let Some(why) = excluded {
         let view = cfg.view.as_ref().expect("the excluded view is present");
         let own = Path::new(here);
-        let other = view
-            .read
-            .iter()
-            .chain(&view.write)
-            .find(|p| Path::new(p) != own && crate::sandbox::exclusion_reason_for(Path::new(p)).is_some());
+        let other = view.read.iter().chain(&view.write).find(|p| {
+            Path::new(p) != own && crate::sandbox::exclusion_reason_for(Path::new(p)).is_some()
+        });
         if let Some(folder) = other {
             return Err(format!("view directory {folder:?} {why}"));
         }
         if crate::sandbox::exclusion_reason_for(own).is_some() {
-            cfg.view = None;
-            cfg.view_notice = Some(format!("{why}; files: none"));
-            cfg.system_prompt = crate::role::open(config, role, own)
-                .ok()
-                .and_then(|role| role.own_prompt)
-                .or(cfg.system_prompt);
+            if why.contains("home") {
+                cfg.view = None;
+                cfg.view_notice = Some(format!("{why}; files: none"));
+                cfg.system_prompt = crate::role::open(config, role, own)
+                    .ok()
+                    .and_then(|role| role.own_prompt)
+                    .or(cfg.system_prompt);
+            } else {
+                return Err(format!("view directory {here:?} {why}"));
+            }
         }
     }
     if let Some(view) = &mut cfg.view {
@@ -338,6 +356,23 @@ fn apply_delegation(
     }
 }
 
+/// Keep only subagent offers whose provider is already confirmed for the thread. A model may not
+/// choose a provider that has not received the thread or been confirmed for it.
+fn filter_confirmed_subagents(config: &Path, cfg: &mut RunConfig, terms: &Terms) {
+    cfg.subagents.retain(|offer| {
+        crate::role::route_file(config, &offer.route).is_some_and(|file| {
+            let route = Route::of(offer.route.clone(), &file);
+            let provider = route.provider();
+            terms.confirmed_providers.iter().any(|p| p == &provider)
+        })
+    });
+    if cfg.subagents.is_empty() {
+        cfg.specialists.clear();
+        cfg.web = terms.access.web;
+        cfg.search = terms.access.search.clone().map(|s| *s);
+    }
+}
+
 /// Apply the conservative defaults of a legacy flat record and cap them by the current role before
 /// the record is compared, continued, or rewritten. Missing limits and command bounds take the
 /// lower of the conservative default and the role's value.
@@ -376,8 +411,7 @@ fn clamp_legacy_access(access: &mut Access, role: &crate::role::Role) {
     access.max_output_bytes = access
         .max_output_bytes
         .min(view.map_or(16_384, |v| v.max_output_bytes));
-    let picos =
-        |s: &str| crate::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
+    let picos = |s: &str| crate::money::PicoUsd::parse_decimal_str(s, false).unwrap_or_default();
     if picos(&role_stop.warn_usd) < picos(&access.stop.warn_usd) {
         access.stop.warn_usd = role_stop.warn_usd.clone();
     }
@@ -401,7 +435,6 @@ fn subagent_settings(
     let may = requested
         .subagent
         .ok_or("a subagent needs its kind of access")?;
-    let online = matches!(may, Subagent::Outside { .. });
     if let Subagent::Outside { web, search } = may {
         if web && !lead.access.subagent_web {
             return Err("the lead does not allow web access for subagents".into());
@@ -496,7 +529,10 @@ fn subagent_settings(
                         &lead.access.reads,
                         &old.access.reads,
                     );
-                    if reads.is_empty() && !lead.access.reads.is_empty() && !old.access.reads.is_empty() {
+                    if reads.is_empty()
+                        && !lead.access.reads.is_empty()
+                        && !old.access.reads.is_empty()
+                    {
                         return Err(
                             "the lead no longer allows the subagent's readable directories".into(),
                         );
@@ -516,7 +552,10 @@ fn subagent_settings(
                             &lead_writes,
                             &old.access.writes,
                         );
-                        if writes.is_empty() && !lead_writes.is_empty() && !old.access.writes.is_empty() {
+                        if writes.is_empty()
+                            && !lead_writes.is_empty()
+                            && !old.access.writes.is_empty()
+                        {
                             return Err(
                                 "the lead no longer allows the subagent's writable directories"
                                     .into(),
@@ -527,7 +566,7 @@ fn subagent_settings(
                     None => {
                         if lead_writes.is_empty() {
                             return Err(
-                                "the lead has no writable directory for the subagent".into(),
+                                "the lead has no writable directory for the subagent".into()
                             );
                         }
                         lead_writes
@@ -641,13 +680,25 @@ fn subagent_settings(
     };
     cfg.validate()
         .map_err(|e| format!("route {route_name:?}: {e}"))?;
+    let mut confirmed_providers: Vec<String> = old
+        .filter(|t| t.confirmed_providers_version >= CONFIRMED_PROVIDERS_VERSION)
+        .map(|t| t.confirmed_providers.clone())
+        .unwrap_or_default();
+    if let Some(extra) = requested.confirmed_providers {
+        for provider in extra {
+            if !confirmed_providers.contains(provider) {
+                confirmed_providers.push(provider.clone());
+            }
+        }
+    }
     let mut terms = Terms {
         folder,
         system: system_prompt,
         tool_guidance,
         access,
         prompts: None,
-        confirmed_providers: old.map(|t| t.confirmed_providers.clone()).unwrap_or_default(),
+        confirmed_providers,
+        confirmed_providers_version: CONFIRMED_PROVIDERS_VERSION,
         legacy: false,
         delegation: None,
         delegation_pinned: false,
@@ -746,6 +797,7 @@ impl Terms {
             access: Self::access_of(cfg),
             prompts: (!cfg.prompts.is_empty()).then(|| cfg.prompts.clone()),
             confirmed_providers: Vec::new(),
+            confirmed_providers_version: CONFIRMED_PROVIDERS_VERSION,
             legacy: false,
             delegation: cfg.delegation,
             delegation_pinned: false,
@@ -800,6 +852,7 @@ impl Terms {
         terms.route.effort_pinned = effort.is_some();
         terms.delegation_pinned = delegation_pinned;
         terms.confirmed_providers.push(terms.route.provider());
+        filter_confirmed_subagents(config, &mut cfg, &terms);
         cfg.instructions = crate::instructions::load(config, &terms)?;
         Ok(RunSettings {
             terms,
@@ -1013,24 +1066,40 @@ impl Terms {
                 false,
             )
         };
-        let guidance = if requested.here
-            && !access.reads.is_empty()
-            && role_file.as_ref().is_some_and(|r| r.tool_guidance)
-        {
-            Some(guidance_for(!access.writes.is_empty()))
-        } else if requested.here {
-            None
+        let current_guidance =
+            if !access.reads.is_empty() && role_file.as_ref().is_some_and(|r| r.tool_guidance) {
+                Some(guidance_for(!access.writes.is_empty()))
+            } else {
+                None
+            };
+        let tool_guidance_changed =
+            old.tool_guidance.is_some() && current_guidance != old.tool_guidance;
+        let guidance = if requested.here {
+            current_guidance
         } else {
             old.tool_guidance.clone()
         };
-        let tool_guidance_changed = old.tool_guidance.is_some() && guidance != old.tool_guidance;
+        let mut confirmed_providers: Vec<String> =
+            if old.confirmed_providers_version >= CONFIRMED_PROVIDERS_VERSION {
+                old.confirmed_providers.clone()
+            } else {
+                Vec::new()
+            };
+        if let Some(extra) = requested.confirmed_providers {
+            for provider in extra {
+                if !confirmed_providers.contains(provider) {
+                    confirmed_providers.push(provider.clone());
+                }
+            }
+        }
         let terms = Terms {
             folder: new_folder.clone(),
             system: old.system.clone(),
             tool_guidance: guidance,
             access,
             prompts: old.prompts.clone(),
-            confirmed_providers: old.confirmed_providers.clone(),
+            confirmed_providers,
+            confirmed_providers_version: CONFIRMED_PROVIDERS_VERSION,
             legacy: false,
             delegation,
             delegation_pinned,
@@ -1151,9 +1220,9 @@ fn cfg_from_terms(
         subagents,
         specialists,
         prompts,
-        delegation: terms.delegation.or_else(|| {
-            role_file.map(|r| r.effective_delegation(role))
-        }),
+        delegation: terms
+            .delegation
+            .or_else(|| role_file.map(|r| r.effective_delegation(role))),
         subagent: is_subagent,
         web: access.subagent_web || access.web,
         search,
@@ -1180,9 +1249,41 @@ fn cfg_from_terms(
     if is_subagent {
         cfg.delegation = None;
     }
+    filter_confirmed_subagents(config, &mut cfg, terms);
     cfg.validate()
         .map_err(|e| format!("route {:?}: {e}", terms.route.name))?;
     Ok(cfg)
+}
+
+/// Rebuild subagent offers after providers are confirmed during a plan. Offers filtered out
+/// before confirmation are restored without changing access or limits.
+pub fn reconcile_offers(config: &Path, terms: &Terms, cfg: &mut RunConfig) {
+    if cfg.subagent {
+        return;
+    }
+    let online = terms.access.web || terms.access.search.is_some();
+    let (subagents, excluded_subagent_routes) =
+        if !cfg.subagent && !online && !terms.access.subagent_models.is_empty() {
+            crate::role::offers_for(config, &terms.access.subagent_models, &terms.route.name)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+    let prompts = terms.prompts.clone().unwrap_or_default();
+    let specialists = if !cfg.subagent && !online && !subagents.is_empty() {
+        crate::role::specialist_offers(config, &prompts, Path::new(&terms.folder))
+    } else {
+        Vec::new()
+    };
+    cfg.subagents = subagents;
+    cfg.specialists = specialists;
+    cfg.excluded_subagent_routes = excluded_subagent_routes;
+    cfg.web = terms.access.subagent_web || terms.access.web;
+    cfg.search = if online {
+        terms.access.search.clone().map(|s| *s)
+    } else {
+        terms.access.subagent_search.clone().map(|s| *s)
+    };
+    filter_confirmed_subagents(config, cfg, terms);
 }
 
 /// Settings of a route that affect requests but have no field of their own in `Route`.

@@ -254,8 +254,8 @@ pub struct UserSubagentSpec<'a> {
 pub fn parse_user_spec(one: &str) -> UserSubagentSpec<'_> {
     // A project prompt name contains a colon (`@project:NAME`), so the task separator is the
     // next colon after it.
-    let at = if one.starts_with("@project:") {
-        one[9..].find(':').map(|i| i + 9)
+    let at = if let Some(rest) = one.strip_prefix("@project:") {
+        rest.find(':').map(|i| i + 9)
     } else {
         one.find(':')
     };
@@ -838,7 +838,10 @@ impl Lead<'_> {
                         job.changes,
                     ));
                 }
-                if !self.by_user && !allowed_routes.iter().any(|r| r == &existing_terms.route.name)
+                if !self.by_user
+                    && !allowed_routes
+                        .iter()
+                        .any(|r| r == &existing_terms.route.name)
                 {
                     return Err(errors::subagent_route_disallowed(
                         &job.name,
@@ -851,8 +854,7 @@ impl Lead<'_> {
                     return Err(errors::SUBAGENT_NO_USER_URLS.into());
                 }
                 if let Some(spec_name) = &requested_role {
-                    if !self.by_user && !self.cfg.specialists.iter().any(|s| s.role == *spec_name)
-                    {
+                    if !self.by_user && !self.cfg.specialists.iter().any(|s| s.role == *spec_name) {
                         let allowed: Vec<&str> = self
                             .cfg
                             .specialists
@@ -881,8 +883,7 @@ impl Lead<'_> {
                                 req,
                                 &all,
                                 "configured routes",
-                            )
-                            .into());
+                            ));
                         }
                         req.clone()
                     } else if allowed_routes.iter().any(|r| r == req) {
@@ -898,10 +899,14 @@ impl Lead<'_> {
                         .iter()
                         .find(|r| *r == &terms.route.name)
                         .cloned()
-                        .or_else(|| allowed_routes.first().cloned())
                         .ok_or_else(|| {
+                            let prompt = if job_role != lead_role {
+                                format!(" for specialist prompt {job_role:?}")
+                            } else {
+                                String::new()
+                            };
                             format!(
-                                "subagent {:?} omitted \"model\" and the lead's route {:?} is not allowed for subagents; specify one of: {}",
+                                "subagent {:?} omitted \"model\"{prompt} and the lead's route {:?} is not allowed for subagents; specify one of: {}",
                                 job.name,
                                 terms.route.name,
                                 allowed_routes.join(", ")
@@ -909,39 +914,23 @@ impl Lead<'_> {
                         })?
                 };
                 let cfg_dir = config_dir.ok_or("configuration directory is unavailable")?;
-                let route_cfg = crate::role::route_file(cfg_dir, &chosen).ok_or_else(|| {
-                    format!("route {chosen:?} doesn't exist or can't be read")
-                })?;
+                let route_cfg = crate::role::route_file(cfg_dir, &chosen)
+                    .ok_or_else(|| format!("route {chosen:?} doesn't exist or can't be read"))?;
+                // An effort supplied explicitly is validated by the subagent process, so that a
+                // local rejection leaves the other subagents running. Only an inherited preferred
+                // effort is dropped when the chosen route does not support it.
+                if let Some(effort) = job_effort.as_ref() {
+                    if job.effort.is_none() && !route_cfg.levels().iter().any(|l| l == effort) {
+                        job_effort = None;
+                    }
+                }
                 let route_obj = crate::terms::Route::of(chosen.clone(), &route_cfg);
                 let provider = route_obj.provider();
-                let confirmed = terms
-                    .confirmed_providers
-                    .iter()
-                    .any(|p| p == &provider)
-                    || terms.route.provider() == provider;
+                let confirmed = terms.confirmed_providers.iter().any(|p| p == &provider);
                 if !confirmed {
                     return Err(format!(
                         "provider {provider} is not confirmed for this thread; confirm it with skein set before starting a subagent on route {chosen:?}"
-                    )
-                    .into());
-                }
-                if let Some(effort) = job_effort.as_ref() {
-                    if !route_cfg.levels().iter().any(|l| l == effort) {
-                        if job.effort.is_some() {
-                            let levels = route_cfg.levels();
-                            return Err(match levels.as_slice() {
-                                [] => format!(
-                                    "route {chosen:?} doesn't list the efforts its model supports, so {effort:?} can't be pinned"
-                                ),
-                                some => format!(
-                                    "route {chosen:?} supports effort {}, not {effort:?}",
-                                    some.join(", ")
-                                ),
-                            }
-                            .into());
-                        }
-                        job_effort = None;
-                    }
+                    ));
                 }
                 Some(chosen)
             };

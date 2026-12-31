@@ -54,8 +54,30 @@ fn settings_rows(terms: &Terms) -> Vec<(String, String)> {
         ),
         ("subagent_search".into(), search(&a.subagent_search)),
         ("subagents".into(), list(&a.subagent_models)),
+        (
+            "prompts".into(),
+            terms
+                .prompts
+                .as_deref()
+                .map(|p| {
+                    if p.is_empty() {
+                        "none".to_string()
+                    } else {
+                        p.join(", ")
+                    }
+                })
+                .unwrap_or_else(|| "none".into()),
+        ),
         ("mcp".into(), list(&a.mcp)),
         ("tools".into(), list(&a.tools)),
+        (
+            "providers".into(),
+            if terms.confirmed_providers.is_empty() {
+                "none".into()
+            } else {
+                terms.confirmed_providers.join(", ")
+            },
+        ),
         ("requests".into(), l.max_requests.to_string()),
         ("commands".into(), l.max_tool_calls.to_string()),
         ("seconds".into(), l.max_wall_seconds.to_string()),
@@ -107,7 +129,7 @@ fn show(
             .map(|(key, value, at)| json!({"key": key, "value": value, "at": at}))
             .collect();
         let page = json!({
-            "skein_set": 1,
+            "skein_set": 2,
             "thread": location.name,
             "role": location.role,
             "fields": fields,
@@ -245,15 +267,16 @@ fn change(
             ));
         }
     }
-    let mut old = t
+    let recorded = t
         .terms()
         .cloned()
         .ok_or("this thread predates recorded settings")?;
+    let mut old = recorded.clone();
     skein::terms::migrate_legacy(&mut old, config, &location.role).map_err(Fail::from)?;
     let mut access = old.access.clone();
     let mut route_name = old.route.name.clone();
     let mut route_changed = false;
-    let mut confirmed = old.confirmed_providers.clone();
+    let mut confirmed = super::ask::trusted_providers(t);
     let mut accept_metered = false;
     let mut named_providers: Vec<String> = Vec::new();
     let mut original: Vec<String> = Vec::new();
@@ -553,6 +576,7 @@ fn change(
     new_terms.access = access;
     new_terms.route = route;
     new_terms.confirmed_providers = confirmed.clone();
+    new_terms.confirmed_providers_version = skein::terms::CONFIRMED_PROVIDERS_VERSION;
     new_terms.legacy = false;
     if let Some(prompt) = role_prompt {
         new_terms.system = prompt;
@@ -634,7 +658,7 @@ fn change(
         write_stdout(&format!(
             "{}\n",
             json!({
-                "skein_set_preview": 1,
+                "skein_set_preview": 2,
                 "thread": location.name,
                 "changed": changed,
                 "adds_permissions": increases,
@@ -676,30 +700,29 @@ fn change(
             new_terms.confirmed_providers.push(who.clone());
         }
     }
-    if new_terms == old {
+    if new_terms == old && new_terms == recorded {
         if as_json {
             write_stdout(&format!(
                 "{}\n",
-                json!({"skein_set": 1, "thread": location.name, "changed": false})
+                json!({"skein_set": 2, "thread": location.name, "changed": false})
             ))?;
         }
         return Ok(0);
     }
 
-    let access_changed = new_terms.access != old.access;
+    let access_changed = new_terms.access != recorded.access;
     let reduction = access_changed && increases.is_empty();
-    let mut dirs = vec![location.dir.clone()];
-    dirs.extend(subagents::subagent_dirs(&location.dir));
+    let all_dirs = |location: &threads::ThreadLocation| {
+        let mut dirs = vec![location.dir.clone()];
+        dirs.extend(subagents::subagent_dirs(&location.dir));
+        dirs
+    };
     let mut working_dirs = Vec::new();
-    for dir in &dirs {
-        match follow::at_work(dir) {
-            Ok(true) => working_dirs.push(dir.clone()),
+    for dir in all_dirs(location) {
+        match follow::at_work(&dir) {
+            Ok(true) => working_dirs.push(dir),
             Ok(false) => {}
-            Err(e) => {
-                return Err(Fail::from(format!(
-                    "the reduction did not happen: {e}"
-                )))
-            }
+            Err(e) => return Err(Fail::from(format!("the reduction did not happen: {e}"))),
         }
     }
     let working = !working_dirs.is_empty();
@@ -709,43 +732,46 @@ fn change(
             location.name
         )));
     }
-    if working && reduction {
-        // Stop the worker and its subagents, then take the writer lock before recording the
-        // reduction. If any step fails, the old access remains in force.
-        for dir in &working_dirs {
-            let ending = follow::ask_to_stop(dir)
-                .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?;
-            if let Some(ending) = ending {
-                if !ending
-                    .wait(Duration::from_secs(5))
-                    .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?
-                {
-                    return Err(Fail::from(
-                        "the reduction did not happen: the thread did not stop in time",
-                    ));
-                }
-            }
-        }
-        for dir in &dirs {
-            if follow::at_work(dir)
-                .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?
-            {
-                return Err(Fail::from(
-                    "the reduction did not happen: a worker is still active",
-                ));
-            }
-        }
+    if reduction {
+        // Stop active workers and subagents, then take the writer lock and verify under it that
+        // none is active before recording the reduction. A worker that starts in the meantime is
+        // stopped and the check is repeated. If any step fails, the old access remains in force.
         let began = Instant::now();
         loop {
+            let mut active = Vec::new();
+            for dir in all_dirs(location) {
+                match follow::at_work(&dir) {
+                    Ok(true) => active.push(dir),
+                    Ok(false) => {}
+                    Err(e) => return Err(Fail::from(format!("the reduction did not happen: {e}"))),
+                }
+            }
+            for dir in &active {
+                let ending = follow::ask_to_stop(dir)
+                    .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?;
+                if let Some(ending) = ending {
+                    if !ending
+                        .wait(Duration::from_secs(5))
+                        .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?
+                    {
+                        return Err(Fail::from(
+                            "the reduction did not happen: the thread did not stop in time",
+                        ));
+                    }
+                }
+            }
             match crate::cli::ask::lock_thread(location) {
-                Ok((_held, mut journal)) => {
-                    if journal.thread().terms() != Some(&old)
+                Ok((held, mut journal)) => {
+                    if journal.thread().terms() != Some(&recorded)
                         || after.is_some_and(|n| journal.thread().records.len() as u64 != n)
                     {
                         return Err(Fail::from(
                             "the reduction did not happen: the thread changed; try again",
                         ));
                     }
+                    // `lock_thread` holds the live lock briefly together with the writer lock,
+                    // so no worker can be active or start between this check and the append.
+                    let _ = &held;
                     journal
                         .append(Record::Terms(Box::new(new_terms.clone())))
                         .map_err(|e| Fail::from(format!("the reduction did not happen: {e}")))?;
@@ -765,7 +791,7 @@ fn change(
         }
     } else {
         let (_held, mut journal) = crate::cli::ask::lock_thread(location)?;
-        if journal.thread().terms() != Some(&old)
+        if journal.thread().terms() != Some(&recorded)
             || after.is_some_and(|n| journal.thread().records.len() as u64 != n)
         {
             return Err(Fail::from(
@@ -780,7 +806,7 @@ fn change(
         write_stdout(&format!(
             "{}\n",
             json!({
-                "skein_set": 1,
+                "skein_set": 2,
                 "thread": location.name,
                 "changed": true,
                 "adds_permissions": increases,
