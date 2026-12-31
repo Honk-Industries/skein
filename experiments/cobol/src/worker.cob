@@ -84,6 +84,70 @@
        01 WK-JOURNAL-PATHLEN PIC S9(9) COMP-5.
        01 WK-DIRMODE PIC S9(9) COMP-5 VALUE 448.
        01 WK-EXISTS PIC S9(9) COMP-5.
+       01 WK-LOCK-PATH PIC X(4096).
+       01 WK-LOCK-PATHLEN PIC S9(9) COMP-5.
+       01 WK-LOCK-FD PIC S9(9) COMP-5 VALUE -1.
+       01 WK-LOCK-ERR PIC S9(9) COMP-5.
+       01 WK-LOCK-RC PIC S9(9) COMP-5.
+       01 WK-PID PIC S9(9) COMP-5.
+       01 WK-EFF-TIMEOUT PIC S9(18) COMP-5.
+       01 WK-CACHED-PRESENT PIC S9(4) COMP-5.
+       01 WK-CACHED-VAL PIC S9(18) COMP-5.
+       01 WK-REASONING-PRESENT PIC S9(4) COMP-5.
+       01 WK-REASONING-VAL PIC S9(18) COMP-5.
+       01 WK-CONT-FLAG PIC S9(4) COMP-5.
+       01 WK-CONT-TERMS-FOUND PIC S9(4) COMP-5.
+       01 WK-CONT-ROLE PIC X(256).
+       01 WK-CONT-ROLELEN PIC S9(9) COMP-5.
+       01 WK-CONT-FOLDER PIC X(4096).
+       01 WK-CONT-FOLDERLEN PIC S9(9) COMP-5.
+       01 WK-CONT-SYSTEM PIC X(1048576).
+       01 WK-CONT-SYSTEMLEN PIC S9(9) COMP-5.
+       01 WK-CONT-SYSTEM-PRESENT PIC S9(4) COMP-5.
+       01 WK-CONT-READ-COUNT PIC S9(9) COMP-5.
+       01 WK-CONT-WRITE-COUNT PIC S9(9) COMP-5.
+       01 WK-CONT-R-NAME PIC X(1024).
+       01 WK-CONT-R-NAMELEN PIC S9(9) COMP-5.
+       01 WK-CONT-R-URL PIC X(1024).
+       01 WK-CONT-R-URLLEN PIC S9(9) COMP-5.
+       01 WK-CONT-R-MODEL PIC X(512).
+       01 WK-CONT-R-MODELLEN PIC S9(9) COMP-5.
+       01 WK-CONT-R-BILLING PIC X(32).
+       01 WK-CONT-R-BILLINGLEN PIC S9(9) COMP-5.
+       01 WK-CONT-R-EFFORT PIC X(256).
+       01 WK-CONT-R-EFFORTLEN PIC S9(9) COMP-5.
+       01 WK-CONT-R-EFFORT-PRESENT PIC S9(4) COMP-5.
+       01 WK-EFF-CHANGES PIC S9(4) COMP-5.
+       01 WK-REC-IDX PIC S9(9) COMP-5.
+       01 WK-REC-KIND PIC S9(4) COMP-5.
+       01 WK-RECPAYLOADMAX PIC S9(9) COMP-5 VALUE 4194304.
+       01 WK-PV-READ-COUNT PIC S9(9) COMP-5.
+       01 WK-PV-READS.
+          05 WK-PV-READ OCCURS 32.
+             10 WK-PV-READ-TEXT PIC X(4096).
+             10 WK-PV-READ-LEN PIC S9(9) COMP-5.
+       01 WK-PV-WRITE-COUNT PIC S9(9) COMP-5.
+       01 WK-PV-WRITES.
+          05 WK-PV-WRITE OCCURS 32.
+             10 WK-PV-WRITE-TEXT PIC X(4096).
+             10 WK-PV-WRITE-LEN PIC S9(9) COMP-5.
+       01 WK-CR-READ-COUNT PIC S9(9) COMP-5.
+       01 WK-CR-READS.
+          05 WK-CR-READ OCCURS 32.
+             10 WK-CR-READ-TEXT PIC X(4096).
+             10 WK-CR-READ-LEN PIC S9(9) COMP-5.
+       01 WK-CR-WRITE-COUNT PIC S9(9) COMP-5.
+       01 WK-CR-WRITES.
+          05 WK-CR-WRITE OCCURS 32.
+             10 WK-CR-WRITE-TEXT PIC X(4096).
+             10 WK-CR-WRITE-LEN PIC S9(9) COMP-5.
+       01 WK-PV-TIMEOUT-S PIC S9(9) COMP-5.
+       01 WK-PV-MAXOUT PIC S9(9) COMP-5.
+       01 WK-COV-A PIC X(4096).
+       01 WK-COV-ALEN PIC S9(9) COMP-5.
+       01 WK-COV-B PIC X(4096).
+       01 WK-COV-BLEN PIC S9(9) COMP-5.
+       01 WK-COVERED PIC S9(4) COMP-5.
        01 WK-THREAD-ID PIC X(32).
        01 WK-WALL-MS PIC S9(18) COMP-5.
        01 WK-NOW-BEGIN PIC S9(18) COMP-5.
@@ -286,13 +350,37 @@
            IF WK-FAIL = 1
               PERFORM WK-FAIL-EXIT
            END-IF
+           MOVE WK-CHANGES TO WK-EFF-CHANGES
+           PERFORM WK-MKDIR
+           IF WK-FAIL = 1
+              PERFORM WK-FAIL-EXIT
+           END-IF
+           PERFORM WK-LOCK-RUN
+           IF WK-FAIL = 1
+              PERFORM WK-FAIL-EXIT
+           END-IF
+           PERFORM WK-CHECK-EXISTS
+           IF WK-FAIL = 1
+              PERFORM WK-FAIL-EXIT
+           END-IF
+           PERFORM WK-LOAD-CONTINUATION
+           IF WK-FAIL = 1
+              PERFORM WK-FAIL-EXIT
+           END-IF
            PERFORM WK-RESOLVE-POLICY
            IF WK-FAIL = 1
               PERFORM WK-FAIL-EXIT
            END-IF
-           PERFORM WK-PREPARE-VIEW
-           IF WK-FAIL = 1
-              PERFORM WK-FAIL-EXIT
+           IF WK-CONT-FLAG = 1
+              PERFORM WK-APPLY-CONTINUATION
+              IF WK-FAIL = 1
+                 PERFORM WK-FAIL-EXIT
+              END-IF
+           ELSE
+              PERFORM WK-PREPARE-VIEW
+              IF WK-FAIL = 1
+                 PERFORM WK-FAIL-EXIT
+              END-IF
            END-IF
            IF WK-WITH-TOOLS = 1
               PERFORM WK-OPEN-SANDBOX
@@ -305,10 +393,6 @@
               END-IF
            ELSE
               MOVE 1 TO WK-MAX-REQUESTS
-           END-IF
-           PERFORM WK-MKDIR
-           IF WK-FAIL = 1
-              PERFORM WK-FAIL-EXIT
            END-IF
            PERFORM WK-OPEN-TERMS
            IF WK-FAIL = 1
@@ -323,14 +407,22 @@
            IF WK-FAIL = 1
               PERFORM WK-FAIL-EXIT
            END-IF
+           PERFORM WK-UNLOCK-RUN
            DISPLAY '{"ok":true}'
            MOVE 0 TO RETURN-CODE
            STOP RUN.
 
        WK-FAIL-EXIT.
+           PERFORM WK-UNLOCK-RUN
            PERFORM WK-EMIT-ERROR
            MOVE 1 TO RETURN-CODE
            STOP RUN.
+
+       WK-UNLOCK-RUN.
+           IF WK-LOCK-FD >= 0
+              CALL "sp_flock_release" USING WK-LOCK-FD
+           END-IF
+           EXIT.
 
        WK-EMIT-ERROR.
            MOVE 0 TO WK-ERRMSGLEN
@@ -477,6 +569,12 @@
            MOVE 0 TO WK-INLEN
            CALL "sp_read_stdin" USING WK-IN WK-INMAX WK-INLEN
              RETURNING WK-RC
+           IF WK-RC = 40
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: standard input too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
            IF WK-RC NOT = 0
               MOVE 1 TO WK-FAIL
               MOVE "cannot read stdin" TO WK-ERRMSG
@@ -979,7 +1077,7 @@
              WK-R-BILLING WK-R-BILLINGLEN
              WK-BY-USER
              WK-ROUTE-EXPLICIT
-             WK-CHANGES
+             WK-EFF-CHANGES
              WK-JOB-REQUESTS
              WK-JOB-TOOLCALLS-PRESENT WK-JOB-TOOLCALLS
              WK-JOB-SECONDS
@@ -1170,13 +1268,893 @@
            STRING "/journal.hlog" DELIMITED BY SIZE
              INTO WK-JOURNAL-PATH(WK-THREAD-DIRLEN + 1:13)
            END-STRING
+           COMPUTE WK-LOCK-PATHLEN = WK-THREAD-DIRLEN + 12
+           IF WK-LOCK-PATHLEN > 4096
+              MOVE 1 TO WK-FAIL
+              MOVE "path too long" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-THREAD-DIR(1:WK-THREAD-DIRLEN)
+             TO WK-LOCK-PATH(1:WK-THREAD-DIRLEN)
+           STRING "/writer.lock" DELIMITED BY SIZE
+             INTO WK-LOCK-PATH(WK-THREAD-DIRLEN + 1:12)
+           END-STRING
+           CALL "sp_sha256" USING WK-EMPTY WK-ZERO WK-THREAD-DIR
+             WK-THREAD-DIRLEN WK-SHA
+           MOVE WK-SHA(1:32) TO WK-THREAD-ID
+           EXIT.
+
+       WK-LOCK-RUN.
+           MOVE -1 TO WK-LOCK-FD
+           MOVE 0 TO WK-LOCK-ERR
+           CALL "sp_flock_hold" USING WK-LOCK-PATH
+             WK-LOCK-PATHLEN WK-LOCK-FD WK-LOCK-ERR
+             RETURNING WK-LOCK-RC
+           IF WK-LOCK-FD < 0
+              MOVE 1 TO WK-FAIL
+              IF WK-LOCK-ERR = 35
+                 MOVE SPACES TO WK-ERRMSG
+                 STRING "writer_locked: another process is using"
+                   " this thread"
+                   DELIMITED BY SIZE INTO WK-ERRMSG
+                 END-STRING
+              ELSE
+                 MOVE WK-LOCK-ERR TO WK-NUM-VAL
+                 PERFORM WK-FMT-NUM
+                 MOVE SPACES TO WK-ERRMSG
+                 STRING "flock error: "
+                   WK-FMT-X2(1:WK-NUMLEN)
+                   DELIMITED BY SIZE INTO WK-ERRMSG
+                 END-STRING
+              END-IF
+           END-IF
+           EXIT.
+
+       WK-CHECK-EXISTS.
            CALL "sp_file_exists" USING WK-JOURNAL-PATH
              WK-JOURNAL-PATHLEN WK-EXISTS RETURNING WK-RC
            IF WK-RC NOT = 0
               MOVE 1 TO WK-FAIL
               MOVE "cannot check journal" TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-LOAD-CONTINUATION.
+           MOVE 0 TO WK-CONT-FLAG WK-CONT-TERMS-FOUND
+           MOVE 0 TO WK-CONT-ROLELEN WK-CONT-FOLDERLEN
+           MOVE 0 TO WK-CONT-SYSTEMLEN WK-CONT-SYSTEM-PRESENT
+           MOVE 0 TO WK-CONT-READ-COUNT WK-CONT-WRITE-COUNT
+           MOVE 0 TO WK-CR-READ-COUNT WK-CR-WRITE-COUNT
+           MOVE 0 TO WK-READS-JSONLEN WK-WRITES-JSONLEN
+           MOVE 0 TO WK-WRITES-PRESENT
+           MOVE 0 TO WK-CONT-R-NAMELEN WK-CONT-R-URLLEN
+           MOVE 0 TO WK-CONT-R-MODELLEN WK-CONT-R-BILLINGLEN
+           MOVE 0 TO WK-CONT-R-EFFORTLEN
+           MOVE 0 TO WK-CONT-R-EFFORT-PRESENT
+           MOVE 0 TO WK-REC-COUNT
+           IF WK-EXISTS NOT = 1
               EXIT PARAGRAPH
            END-IF
+           MOVE 1 TO WK-CONT-FLAG
+           MOVE SPACES TO WK-RP-ERR
+           CALL "JOURNAL-READ" USING WK-THREAD-DIR
+             WK-THREAD-DIRLEN WK-RP-ERR WK-TAILCODE
+             WK-TAILOFF WK-TAILDETAIL
+           IF WK-RP-ERR NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot read journal" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-TAILCODE NOT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "the last record is incomplete or corrupt"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JOURNAL-RECORD-COUNT" USING WK-REC-COUNT
+           PERFORM VARYING WK-REC-IDX FROM 1 BY 1
+              UNTIL WK-REC-IDX > WK-REC-COUNT OR WK-FAIL = 1
+              CALL "JOURNAL-RECORD-KIND" USING WK-REC-IDX
+                WK-REC-KIND
+              IF WK-REC-KIND = 1
+                 PERFORM WK-CONT-READ-OPEN
+              END-IF
+              IF WK-REC-KIND = 2 AND WK-FAIL = 0
+                 PERFORM WK-CONT-READ-TERMS
+              END-IF
+           END-PERFORM
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-TERMS-FOUND NOT = 1
+              MOVE 1 TO WK-FAIL
+              MOVE "the thread has no recorded terms" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CONT-CHECK-ROLE
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CONT-CHECK-ROUTE
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-FOLDERLEN > 0
+              MOVE WK-CONT-FOLDER(1:WK-CONT-FOLDERLEN)
+                TO WK-FOLDER(1:WK-CONT-FOLDERLEN)
+           END-IF
+           MOVE WK-CONT-FOLDERLEN TO WK-FOLDERLEN
+           IF WK-CONT-WRITE-COUNT > 0
+              MOVE 1 TO WK-EFF-CHANGES
+           ELSE
+              MOVE 0 TO WK-EFF-CHANGES
+           END-IF
+           EXIT.
+
+       WK-CONT-READ-OPEN.
+           MOVE 0 TO WK-CONT-ROLELEN
+           MOVE SPACES TO WK-CONT-ROLE WK-ERRBUF
+           MOVE 0 TO WK-PAYLOADLEN
+           CALL "JOURNAL-RECORD-PAYLOAD" USING WK-REC-IDX
+             WK-PAYLOAD WK-RECPAYLOADMAX WK-PAYLOADLEN WK-ERRBUF
+           IF FUNCTION TRIM(WK-ERRBUF) NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot read journal record" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           CALL "JSON-PARSE" USING WK-PAYLOAD WK-PAYLOADLEN
+             WK-JSON-ROOT WK-JERR WK-JERRPOS
+           IF WK-JSON-ROOT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot parse journal record" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-NODE
+           MOVE "role" TO WK-KEY
+           MOVE 4 TO WK-KEYLEN
+           PERFORM WK-OPT-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-FIELD-PRESENT = 1 AND WK-STRLEN > 0
+              IF WK-STRLEN > 256
+                 MOVE 1 TO WK-FAIL
+                 MOVE "invalid recorded role" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONT-ROLE(1:WK-STRLEN)
+              MOVE WK-STRLEN TO WK-CONT-ROLELEN
+           END-IF
+           EXIT.
+
+       WK-CONT-READ-TERMS.
+           MOVE 0 TO WK-CONT-FOLDERLEN WK-CONT-SYSTEMLEN
+           MOVE 0 TO WK-CONT-SYSTEM-PRESENT
+           MOVE 0 TO WK-CONT-READ-COUNT WK-CONT-WRITE-COUNT
+           MOVE 0 TO WK-CR-READ-COUNT WK-CR-WRITE-COUNT
+           MOVE 0 TO WK-READS-JSONLEN WK-WRITES-JSONLEN
+           MOVE 0 TO WK-WRITES-PRESENT
+           MOVE 0 TO WK-CONT-R-NAMELEN WK-CONT-R-URLLEN
+           MOVE 0 TO WK-CONT-R-MODELLEN WK-CONT-R-BILLINGLEN
+           MOVE 0 TO WK-CONT-R-EFFORTLEN
+           MOVE 0 TO WK-CONT-R-EFFORT-PRESENT
+           MOVE SPACES TO WK-ERRBUF
+           MOVE 0 TO WK-PAYLOADLEN
+           CALL "JOURNAL-RECORD-PAYLOAD" USING WK-REC-IDX
+             WK-PAYLOAD WK-RECPAYLOADMAX WK-PAYLOADLEN WK-ERRBUF
+           IF FUNCTION TRIM(WK-ERRBUF) NOT = SPACES
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot read journal record" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           CALL "JSON-PARSE" USING WK-PAYLOAD WK-PAYLOADLEN
+             WK-JSON-ROOT WK-JERR WK-JERRPOS
+           IF WK-JSON-ROOT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot parse journal record" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-NODE
+           MOVE "folder" TO WK-KEY
+           MOVE 6 TO WK-KEYLEN
+           PERFORM WK-REQ-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 4096
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded folder" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 0
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONT-FOLDER(1:WK-STRLEN)
+           END-IF
+           MOVE WK-STRLEN TO WK-CONT-FOLDERLEN
+           MOVE "system" TO WK-KEY
+           MOVE 6 TO WK-KEYLEN
+           PERFORM WK-OPT-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-FIELD-PRESENT = 1
+              IF WK-STRLEN > WK-SYSTEMMAX
+                 MOVE 1 TO WK-FAIL
+                 MOVE "resource_limit: recorded system too large"
+                   TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-STRLEN > 0
+                 MOVE WK-STR(1:WK-STRLEN)
+                   TO WK-CONT-SYSTEM(1:WK-STRLEN)
+              END-IF
+              MOVE WK-STRLEN TO WK-CONT-SYSTEMLEN
+              MOVE 1 TO WK-CONT-SYSTEM-PRESENT
+           END-IF
+      * Recorded reads.
+           MOVE "reads" TO WK-KEY
+           MOVE 5 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              IF WK-TYPE = 2
+                 CALL "JSON-ARRAY-COUNT" USING WK-CHILD
+                   WK-CONT-READ-COUNT
+                 IF WK-CONT-READ-COUNT > 32
+                    MOVE 1 TO WK-FAIL
+                    MOVE "resource_limit: recorded reads too many"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+                 MOVE WK-CONT-READ-COUNT TO WK-CR-READ-COUNT
+                 MOVE SPACES TO WK-JERR
+                 CALL "JSON-RAW" USING WK-CHILD WK-READS-JSON
+                   WK-STRMAX WK-READS-JSONLEN WK-JERR
+                 IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                    WK-READS-JSONLEN < 1
+                    MOVE 1 TO WK-FAIL
+                    MOVE "invalid recorded reads" TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+                 PERFORM VARYING WK-I FROM 1 BY 1
+                    UNTIL WK-I > WK-CONT-READ-COUNT
+                    CALL "JSON-ARRAY-AT" USING WK-CHILD WK-I
+                      WK-JSON-ITEM
+                    MOVE SPACES TO WK-JERR
+                    MOVE 0 TO WK-STRLEN
+                    CALL "JSON-GET-STRING" USING WK-JSON-ITEM
+                      WK-STR WK-STRMAX WK-STRLEN WK-JERR
+                    IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                       WK-STRLEN > 4096
+                       MOVE 1 TO WK-FAIL
+                       MOVE "invalid recorded reads" TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    IF WK-STRLEN > 0
+                       MOVE WK-STR(1:WK-STRLEN)
+                         TO WK-CR-READ-TEXT(WK-I)(1:WK-STRLEN)
+                    END-IF
+                    MOVE WK-STRLEN TO WK-CR-READ-LEN(WK-I)
+                 END-PERFORM
+              ELSE
+                 IF WK-TYPE NOT = 7
+                    MOVE 1 TO WK-FAIL
+                    MOVE "invalid recorded reads" TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
+           END-IF
+      * Recorded writes.
+           MOVE WK-JSON-ROOT TO WK-NODE
+           MOVE "writes" TO WK-KEY
+           MOVE 6 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              IF WK-TYPE = 2
+                 CALL "JSON-ARRAY-COUNT" USING WK-CHILD
+                   WK-CONT-WRITE-COUNT
+                 IF WK-CONT-WRITE-COUNT > 32
+                    MOVE 1 TO WK-FAIL
+                    MOVE "resource_limit: recorded writes too many"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+                 MOVE WK-CONT-WRITE-COUNT TO WK-CR-WRITE-COUNT
+                 IF WK-CONT-WRITE-COUNT > 0
+                    MOVE SPACES TO WK-JERR
+                    CALL "JSON-RAW" USING WK-CHILD
+                      WK-WRITES-JSON WK-STRMAX
+                      WK-WRITES-JSONLEN WK-JERR
+                    IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                       WK-WRITES-JSONLEN < 1
+                       MOVE 1 TO WK-FAIL
+                       MOVE "invalid recorded writes" TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE 1 TO WK-WRITES-PRESENT
+                    PERFORM VARYING WK-I FROM 1 BY 1
+                       UNTIL WK-I > WK-CONT-WRITE-COUNT
+                       CALL "JSON-ARRAY-AT" USING WK-CHILD WK-I
+                         WK-JSON-ITEM
+                       MOVE SPACES TO WK-JERR
+                       MOVE 0 TO WK-STRLEN
+                       CALL "JSON-GET-STRING" USING WK-JSON-ITEM
+                         WK-STR WK-STRMAX WK-STRLEN WK-JERR
+                       IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                          WK-STRLEN > 4096
+                          MOVE 1 TO WK-FAIL
+                          MOVE "invalid recorded writes" TO WK-ERRMSG
+                          EXIT PARAGRAPH
+                       END-IF
+                       IF WK-STRLEN > 0
+                          MOVE WK-STR(1:WK-STRLEN)
+                            TO WK-CR-WRITE-TEXT(WK-I)
+                              (1:WK-STRLEN)
+                       END-IF
+                       MOVE WK-STRLEN TO WK-CR-WRITE-LEN(WK-I)
+                    END-PERFORM
+                 END-IF
+              ELSE
+                 IF WK-TYPE NOT = 7
+                    MOVE 1 TO WK-FAIL
+                    MOVE "invalid recorded writes" TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
+           END-IF
+      * Recorded route.
+           MOVE WK-JSON-ROOT TO WK-NODE
+           MOVE "route" TO WK-KEY
+           MOVE 5 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded route" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+           IF WK-TYPE NOT = 1
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded route" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-CHILD TO WK-NODE
+           MOVE "name" TO WK-KEY
+           MOVE 4 TO WK-KEYLEN
+           PERFORM WK-REQ-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 1024
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded route name" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 0
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONT-R-NAME(1:WK-STRLEN)
+           END-IF
+           MOVE WK-STRLEN TO WK-CONT-R-NAMELEN
+           MOVE "base_url" TO WK-KEY
+           MOVE 8 TO WK-KEYLEN
+           PERFORM WK-REQ-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 1024
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded route base_url" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 0
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONT-R-URL(1:WK-STRLEN)
+           END-IF
+           MOVE WK-STRLEN TO WK-CONT-R-URLLEN
+           MOVE "model" TO WK-KEY
+           MOVE 5 TO WK-KEYLEN
+           PERFORM WK-REQ-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 512
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded route model" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 0
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONT-R-MODEL(1:WK-STRLEN)
+           END-IF
+           MOVE WK-STRLEN TO WK-CONT-R-MODELLEN
+           MOVE "billing" TO WK-KEY
+           MOVE 7 TO WK-KEYLEN
+           PERFORM WK-REQ-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 32
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid recorded route billing" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-STRLEN > 0
+              MOVE WK-STR(1:WK-STRLEN)
+                TO WK-CONT-R-BILLING(1:WK-STRLEN)
+           END-IF
+           MOVE WK-STRLEN TO WK-CONT-R-BILLINGLEN
+           MOVE "effort" TO WK-KEY
+           MOVE 6 TO WK-KEYLEN
+           PERFORM WK-OPT-STR
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-FIELD-PRESENT = 1
+              IF WK-STRLEN > 256
+                 MOVE 1 TO WK-FAIL
+                 MOVE "invalid recorded route effort" TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-STRLEN > 0
+                 MOVE WK-STR(1:WK-STRLEN)
+                   TO WK-CONT-R-EFFORT(1:WK-STRLEN)
+              END-IF
+              MOVE WK-STRLEN TO WK-CONT-R-EFFORTLEN
+              MOVE 1 TO WK-CONT-R-EFFORT-PRESENT
+           END-IF
+           MOVE 1 TO WK-CONT-TERMS-FOUND
+           EXIT.
+
+       WK-CONT-CHECK-ROLE.
+           IF WK-CONT-ROLELEN NOT = WK-ROLELEN
+              PERFORM WK-CONT-ROLE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-ROLELEN > 0
+              IF WK-CONT-ROLE(1:WK-CONT-ROLELEN) NOT =
+                 WK-ROLE(1:WK-ROLELEN)
+                 PERFORM WK-CONT-ROLE-ERR
+              END-IF
+           END-IF
+           EXIT.
+
+       WK-CONT-ROLE-ERR.
+           MOVE 1 TO WK-FAIL
+           MOVE SPACES TO WK-ERRMSG
+           IF WK-CONT-ROLELEN > 0
+              STRING 'this thread uses role "'
+                WK-CONT-ROLE(1:WK-CONT-ROLELEN) '"'
+                DELIMITED BY SIZE INTO WK-ERRMSG
+              END-STRING
+           ELSE
+              MOVE 'this thread uses role ""' TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-CONT-CHECK-ROUTE.
+           IF WK-CONT-R-NAMELEN NOT = WK-R-NAMELEN
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-R-NAMELEN > 0
+              IF WK-CONT-R-NAME(1:WK-CONT-R-NAMELEN) NOT =
+                 WK-R-NAME(1:WK-R-NAMELEN)
+                 PERFORM WK-CONT-ROUTE-ERR
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           IF WK-CONT-R-URLLEN NOT = WK-R-URLLEN
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-R-URLLEN > 0
+              IF WK-CONT-R-URL(1:WK-CONT-R-URLLEN) NOT =
+                 WK-R-URL(1:WK-R-URLLEN)
+                 PERFORM WK-CONT-ROUTE-ERR
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           IF WK-CONT-R-MODELLEN NOT = WK-R-MODELLEN
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-R-MODELLEN > 0
+              IF WK-CONT-R-MODEL(1:WK-CONT-R-MODELLEN) NOT =
+                 WK-R-MODEL(1:WK-R-MODELLEN)
+                 PERFORM WK-CONT-ROUTE-ERR
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           IF WK-CONT-R-BILLINGLEN NOT = WK-R-BILLINGLEN
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-R-BILLINGLEN > 0
+              IF WK-CONT-R-BILLING(1:WK-CONT-R-BILLINGLEN) NOT =
+                 WK-R-BILLING(1:WK-R-BILLINGLEN)
+                 PERFORM WK-CONT-ROUTE-ERR
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           IF WK-CONT-R-EFFORT-PRESENT NOT =
+              WK-R-EFFORT-PRESENT
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-R-EFFORT-PRESENT = 1
+              IF WK-CONT-R-EFFORTLEN NOT = WK-R-EFFORTLEN
+                 PERFORM WK-CONT-ROUTE-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-CONT-R-EFFORTLEN > 0
+                 IF WK-CONT-R-EFFORT(1:WK-CONT-R-EFFORTLEN)
+                    NOT = WK-R-EFFORT(1:WK-R-EFFORTLEN)
+                    PERFORM WK-CONT-ROUTE-ERR
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
+           END-IF
+           EXIT.
+
+       WK-CONT-ROUTE-ERR.
+           MOVE 1 TO WK-FAIL
+           MOVE SPACES TO WK-ERRMSG
+           STRING 'route "' WK-R-NAME(1:WK-R-NAMELEN)
+             '" does not match the recorded route; '
+             'nothing was sent'
+             DELIMITED BY SIZE INTO WK-ERRMSG
+           END-STRING
+           EXIT.
+
+       WK-APPLY-CONTINUATION.
+           IF WK-CONT-SYSTEM-PRESENT = 1
+              IF WK-CONT-SYSTEMLEN > 0
+                 MOVE WK-CONT-SYSTEM(1:WK-CONT-SYSTEMLEN)
+                   TO WK-EFF-SYSTEM(1:WK-CONT-SYSTEMLEN)
+              END-IF
+              MOVE WK-CONT-SYSTEMLEN TO WK-EFF-SYSTEMLEN
+              MOVE 1 TO WK-EFF-SYSTEM-PRESENT
+           ELSE
+              MOVE 0 TO WK-EFF-SYSTEMLEN WK-EFF-SYSTEM-PRESENT
+           END-IF
+           IF WK-CONT-READ-COUNT = 0
+              IF WK-CONT-WRITE-COUNT > 0
+                 MOVE 1 TO WK-FAIL
+                 MOVE "the thread has writes without a readable view"
+                   TO WK-ERRMSG
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE 0 TO WK-WITH-TOOLS
+              MOVE "null" TO WK-VIEW(1:4)
+              MOVE 4 TO WK-VIEWLEN
+              MOVE "[]" TO WK-READS-JSON(1:2)
+              MOVE 2 TO WK-READS-JSONLEN
+              MOVE 0 TO WK-WRITES-JSONLEN WK-WRITES-PRESENT
+              MOVE 60 TO WK-VIEW-TIMEOUT-S
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-EXTRACT-POLICY-VIEW
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CHECK-CONT-VIEW
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-BUILD-CONT-VIEW
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO WK-WITH-TOOLS
+           EXIT.
+
+       WK-EXTRACT-POLICY-VIEW.
+           MOVE 0 TO WK-PV-READ-COUNT WK-PV-WRITE-COUNT
+           MOVE 0 TO WK-PV-TIMEOUT-S WK-PV-MAXOUT
+           IF WK-VIEWLEN <= 0
+              MOVE 1 TO WK-FAIL
+              MOVE "the role policy has no view for this thread"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-VIEWLEN = 4 AND WK-VIEW(1:4) = "null"
+              MOVE 1 TO WK-FAIL
+              MOVE "the role policy has no view for this thread"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           CALL "JSON-PARSE" USING WK-VIEW WK-VIEWLEN
+             WK-JSON-ROOT WK-JERR WK-JERRPOS
+           IF WK-JSON-ROOT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid effective view JSON" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-JSON-ROOT WK-TYPE
+           IF WK-TYPE NOT = 1
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid effective view JSON" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "read" TO WK-KEY
+           MOVE 4 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD > 0
+              CALL "JSON-TYPE" USING WK-JSON-CHILD WK-JSON-TYPE
+              IF WK-JSON-TYPE = 2
+                 CALL "JSON-ARRAY-COUNT" USING WK-JSON-CHILD
+                   WK-JSON-CNT
+                 IF WK-JSON-CNT > 32
+                    MOVE 1 TO WK-FAIL
+                    MOVE "resource_limit: effective view reads"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+                 PERFORM VARYING WK-I FROM 1 BY 1
+                    UNTIL WK-I > WK-JSON-CNT
+                    CALL "JSON-ARRAY-AT" USING WK-JSON-CHILD WK-I
+                      WK-JSON-ITEM
+                    MOVE SPACES TO WK-JERR
+                    MOVE 0 TO WK-STRLEN
+                    CALL "JSON-GET-STRING" USING WK-JSON-ITEM
+                      WK-STR WK-STRMAX WK-STRLEN WK-JERR
+                    IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                       WK-STRLEN > 4096
+                       MOVE 1 TO WK-FAIL
+                       MOVE "invalid effective view read"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    IF WK-STRLEN > 0
+                       MOVE WK-STR(1:WK-STRLEN)
+                         TO WK-PV-READ-TEXT(WK-I)(1:WK-STRLEN)
+                    END-IF
+                    MOVE WK-STRLEN TO WK-PV-READ-LEN(WK-I)
+                 END-PERFORM
+                 MOVE WK-JSON-CNT TO WK-PV-READ-COUNT
+              END-IF
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "write" TO WK-KEY
+           MOVE 5 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD > 0
+              CALL "JSON-TYPE" USING WK-JSON-CHILD WK-JSON-TYPE
+              IF WK-JSON-TYPE = 2
+                 CALL "JSON-ARRAY-COUNT" USING WK-JSON-CHILD
+                   WK-JSON-CNT
+                 IF WK-JSON-CNT > 32
+                    MOVE 1 TO WK-FAIL
+                    MOVE "resource_limit: effective view writes"
+                      TO WK-ERRMSG
+                    EXIT PARAGRAPH
+                 END-IF
+                 PERFORM VARYING WK-I FROM 1 BY 1
+                    UNTIL WK-I > WK-JSON-CNT
+                    CALL "JSON-ARRAY-AT" USING WK-JSON-CHILD WK-I
+                      WK-JSON-ITEM
+                    MOVE SPACES TO WK-JERR
+                    MOVE 0 TO WK-STRLEN
+                    CALL "JSON-GET-STRING" USING WK-JSON-ITEM
+                      WK-STR WK-STRMAX WK-STRLEN WK-JERR
+                    IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                       WK-STRLEN > 4096
+                       MOVE 1 TO WK-FAIL
+                       MOVE "invalid effective view write"
+                         TO WK-ERRMSG
+                       EXIT PARAGRAPH
+                    END-IF
+                    IF WK-STRLEN > 0
+                       MOVE WK-STR(1:WK-STRLEN)
+                         TO WK-PV-WRITE-TEXT(WK-I)(1:WK-STRLEN)
+                    END-IF
+                    MOVE WK-STRLEN TO WK-PV-WRITE-LEN(WK-I)
+                 END-PERFORM
+                 MOVE WK-JSON-CNT TO WK-PV-WRITE-COUNT
+              END-IF
+           END-IF
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "timeout_seconds" TO WK-KEY
+           MOVE 15 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid effective view timeout" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-GET-INT" USING WK-JSON-CHILD WK-JSON-VAL
+             WK-JSON-OK
+           IF WK-JSON-OK NOT = 1 OR WK-JSON-VAL < 1 OR
+              WK-JSON-VAL > 600
+              MOVE 1 TO WK-FAIL
+              MOVE "view.timeout_seconds out of bounds (1..=600)"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-VAL TO WK-PV-TIMEOUT-S
+           MOVE WK-JSON-ROOT TO WK-JSON-NODE
+           MOVE "max_output_bytes" TO WK-KEY
+           MOVE 16 TO WK-KEYLEN
+           CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+             WK-JSON-CHILD
+           IF WK-JSON-CHILD = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "invalid effective view max_output_bytes"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-GET-INT" USING WK-JSON-CHILD WK-JSON-VAL
+             WK-JSON-OK
+           IF WK-JSON-OK NOT = 1 OR WK-JSON-VAL < 256 OR
+              WK-JSON-VAL > 262144
+              MOVE 1 TO WK-FAIL
+              MOVE "view.max_output_bytes out of bounds"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE WK-JSON-VAL TO WK-PV-MAXOUT
+           MOVE WK-PV-TIMEOUT-S TO WK-VIEW-TIMEOUT-S
+           EXIT.
+
+       WK-CHECK-CONT-VIEW.
+           MOVE 0 TO WK-BAD
+           PERFORM VARYING WK-I FROM 1 BY 1
+              UNTIL WK-I > WK-CR-READ-COUNT OR WK-BAD = 1
+              MOVE 0 TO WK-COVERED
+              PERFORM VARYING WK-JI FROM 1 BY 1
+                 UNTIL WK-JI > WK-PV-READ-COUNT OR WK-COVERED = 1
+                 PERFORM WK-COV-READ
+                 PERFORM WK-PATH-COVERS
+              END-PERFORM
+              IF WK-COVERED NOT = 1
+                 MOVE 1 TO WK-BAD
+              END-IF
+           END-PERFORM
+           IF WK-BAD = 1
+              MOVE 1 TO WK-FAIL
+              MOVE "recorded view is not allowed by role policy"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-BAD
+           PERFORM VARYING WK-I FROM 1 BY 1
+              UNTIL WK-I > WK-CR-WRITE-COUNT OR WK-BAD = 1
+              MOVE 0 TO WK-COVERED
+              PERFORM VARYING WK-JI FROM 1 BY 1
+                 UNTIL WK-JI > WK-PV-WRITE-COUNT OR WK-COVERED = 1
+                 PERFORM WK-COV-WRITE
+                 PERFORM WK-PATH-COVERS
+              END-PERFORM
+              IF WK-COVERED NOT = 1
+                 MOVE 1 TO WK-BAD
+              END-IF
+           END-PERFORM
+           IF WK-BAD = 1
+              MOVE 1 TO WK-FAIL
+              MOVE "recorded view is not allowed by role policy"
+                TO WK-ERRMSG
+           END-IF
+           EXIT.
+
+       WK-COV-READ.
+           MOVE SPACES TO WK-COV-A WK-COV-B
+           MOVE 0 TO WK-COV-ALEN WK-COV-BLEN
+           IF WK-PV-READ-LEN(WK-JI) > 0
+              MOVE WK-PV-READ-TEXT(WK-JI)
+                (1:WK-PV-READ-LEN(WK-JI))
+                TO WK-COV-A(1:WK-PV-READ-LEN(WK-JI))
+              MOVE WK-PV-READ-LEN(WK-JI) TO WK-COV-ALEN
+           END-IF
+           IF WK-CR-READ-LEN(WK-I) > 0
+              MOVE WK-CR-READ-TEXT(WK-I)
+                (1:WK-CR-READ-LEN(WK-I))
+                TO WK-COV-B(1:WK-CR-READ-LEN(WK-I))
+              MOVE WK-CR-READ-LEN(WK-I) TO WK-COV-BLEN
+           END-IF
+           EXIT.
+
+       WK-COV-WRITE.
+           MOVE SPACES TO WK-COV-A WK-COV-B
+           MOVE 0 TO WK-COV-ALEN WK-COV-BLEN
+           IF WK-PV-WRITE-LEN(WK-JI) > 0
+              MOVE WK-PV-WRITE-TEXT(WK-JI)
+                (1:WK-PV-WRITE-LEN(WK-JI))
+                TO WK-COV-A(1:WK-PV-WRITE-LEN(WK-JI))
+              MOVE WK-PV-WRITE-LEN(WK-JI) TO WK-COV-ALEN
+           END-IF
+           IF WK-CR-WRITE-LEN(WK-I) > 0
+              MOVE WK-CR-WRITE-TEXT(WK-I)
+                (1:WK-CR-WRITE-LEN(WK-I))
+                TO WK-COV-B(1:WK-CR-WRITE-LEN(WK-I))
+              MOVE WK-CR-WRITE-LEN(WK-I) TO WK-COV-BLEN
+           END-IF
+           EXIT.
+
+       WK-PATH-COVERS.
+           MOVE 0 TO WK-COVERED
+           IF WK-COV-ALEN > 0 AND WK-COV-BLEN > 0
+              IF WK-COV-ALEN = WK-COV-BLEN
+                 IF WK-COV-A(1:WK-COV-ALEN) =
+                    WK-COV-B(1:WK-COV-BLEN)
+                    MOVE 1 TO WK-COVERED
+                 END-IF
+              ELSE
+                 IF WK-COV-ALEN = 1 AND WK-COV-A(1:1) = "/"
+                    IF WK-COV-B(1:1) = "/"
+                       MOVE 1 TO WK-COVERED
+                    END-IF
+                 ELSE
+                    IF WK-COV-BLEN > WK-COV-ALEN
+                       IF WK-COV-B(1:WK-COV-ALEN) =
+                          WK-COV-A(1:WK-COV-ALEN)
+                          IF WK-COV-B(WK-COV-ALEN + 1:1) = "/"
+                             MOVE 1 TO WK-COVERED
+                          END-IF
+                       END-IF
+                    END-IF
+                 END-IF
+              END-IF
+           END-IF
+           EXIT.
+
+       WK-BUILD-CONT-VIEW.
+           MOVE "JOURNAL" TO WK-APPEND-CTX
+           MOVE 0 TO WK-PAYLOADLEN
+           MOVE '{"read":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-READS-JSONLEN > 0
+              MOVE WK-READS-JSON(1:WK-READS-JSONLEN)
+                TO WK-ESC(1:WK-READS-JSONLEN)
+              MOVE WK-READS-JSONLEN TO WK-ESCLEN
+              PERFORM WK-APPEND-ESC
+           ELSE
+              MOVE '[]' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"write":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-WRITES-PRESENT = 1 AND WK-WRITES-JSONLEN > 0
+              MOVE WK-WRITES-JSON(1:WK-WRITES-JSONLEN)
+                TO WK-ESC(1:WK-WRITES-JSONLEN)
+              MOVE WK-WRITES-JSONLEN TO WK-ESCLEN
+              PERFORM WK-APPEND-ESC
+           ELSE
+              MOVE '[]' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"timeout_seconds":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-PV-TIMEOUT-S TO WK-NUM-VAL
+           PERFORM WK-APPEND-NUM
+           MOVE ',"max_output_bytes":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           MOVE WK-PV-MAXOUT TO WK-NUM-VAL
+           PERFORM WK-APPEND-NUM
+           MOVE '}' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-PAYLOADLEN > WK-VIEWMAX
+              MOVE 1 TO WK-FAIL
+              MOVE "resource_limit: effective view too large"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-PAYLOADLEN > 0
+              MOVE WK-PAYLOAD(1:WK-PAYLOADLEN)
+                TO WK-VIEW(1:WK-PAYLOADLEN)
+           END-IF
+           MOVE WK-PAYLOADLEN TO WK-VIEWLEN
            EXIT.
 
        WK-OPEN-TERMS.
@@ -1185,19 +2163,6 @@
            IF WK-RC NOT = 0
               MOVE 0 TO WK-WALL-MS
            END-IF
-           MOVE 0 TO WK-REC-COUNT
-           IF WK-EXISTS = 1
-              MOVE SPACES TO WK-RP-ERR
-              CALL "JOURNAL-READ" USING WK-THREAD-DIR
-                WK-THREAD-DIRLEN WK-RP-ERR WK-TAILCODE
-                WK-TAILOFF WK-TAILDETAIL
-              IF WK-RP-ERR NOT = SPACES
-                 MOVE 1 TO WK-FAIL
-                 MOVE "cannot read journal" TO WK-ERRMSG
-                 EXIT PARAGRAPH
-              END-IF
-              CALL "JOURNAL-RECORD-COUNT" USING WK-REC-COUNT
-           END-IF
            PERFORM WK-BUILD-MID
            IF WK-FAIL = 1
               EXIT PARAGRAPH
@@ -1205,9 +2170,6 @@
            IF WK-EXISTS = 1
               EXIT PARAGRAPH
            END-IF
-           CALL "sp_sha256" USING WK-EMPTY WK-ZERO WK-THREAD-DIR
-             WK-THREAD-DIRLEN WK-SHA
-           MOVE WK-SHA(1:32) TO WK-THREAD-ID
       * Open record.
            MOVE 0 TO WK-PAYLOADLEN
            MOVE '{"kind":"open","thread":"' TO WK-CHUNK
@@ -1311,6 +2273,16 @@
            MOVE 0 TO WK-MIDLEN
            MOVE "m" TO WK-MID(1:1)
            MOVE 1 TO WK-MIDLEN
+           CALL "sp_getpid" USING WK-PID RETURNING WK-RC
+           MOVE WK-PID TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           IF WK-NUMLEN > 0
+              MOVE WK-FMT-X2(1:WK-NUMLEN)
+                TO WK-MID(WK-MIDLEN + 1:WK-NUMLEN)
+              ADD WK-NUMLEN TO WK-MIDLEN
+           END-IF
+           MOVE "-" TO WK-MID(WK-MIDLEN + 1:1)
+           ADD 1 TO WK-MIDLEN
            MOVE WK-WALL-MS TO WK-NUM-VAL
            PERFORM WK-FMT-NUM
            IF WK-NUMLEN > 0
@@ -1318,17 +2290,20 @@
                 TO WK-MID(WK-MIDLEN + 1:WK-NUMLEN)
               ADD WK-NUMLEN TO WK-MIDLEN
            END-IF
-           IF WK-EXISTS = 1
-              MOVE "n" TO WK-MID(WK-MIDLEN + 1:1)
-              ADD 1 TO WK-MIDLEN
-              MOVE WK-REC-COUNT TO WK-NUM-VAL
-              PERFORM WK-FMT-NUM
-              IF WK-NUMLEN > 0
-                 MOVE WK-FMT-X2(1:WK-NUMLEN)
-                   TO WK-MID(WK-MIDLEN + 1:WK-NUMLEN)
-                 ADD WK-NUMLEN TO WK-MIDLEN
-              END-IF
+           MOVE "-" TO WK-MID(WK-MIDLEN + 1:1)
+           ADD 1 TO WK-MIDLEN
+           MOVE WK-REC-COUNT TO WK-NUM-VAL
+           PERFORM WK-FMT-NUM
+           IF WK-NUMLEN > 0
+              MOVE WK-FMT-X2(1:WK-NUMLEN)
+                TO WK-MID(WK-MIDLEN + 1:WK-NUMLEN)
+              ADD WK-NUMLEN TO WK-MIDLEN
            END-IF
+           MOVE "-" TO WK-MID(WK-MIDLEN + 1:1)
+           ADD 1 TO WK-MIDLEN
+           MOVE WK-THREAD-ID(1:8)
+             TO WK-MID(WK-MIDLEN + 1:8)
+           ADD 8 TO WK-MIDLEN
            IF WK-MIDLEN > 64
               MOVE 1 TO WK-FAIL
               MOVE "thread id too long" TO WK-ERRMSG
@@ -1385,6 +2360,10 @@
                  EXIT PERFORM
               END-IF
               PERFORM WK-CHECK-CANCEL
+              IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
+                 EXIT PERFORM
+              END-IF
+              PERFORM WK-CHECK-WALL
               IF WK-FAIL = 1 OR WK-LOOP-DONE = 1
                  EXIT PERFORM
               END-IF
@@ -1526,6 +2505,7 @@
               EXIT PARAGRAPH
            END-IF
            MOVE 1 TO WK-DRY-RUN-FLAG
+           PERFORM WK-COMPUTE-TIMEOUT
            PERFORM WK-BUILD-PROFILE
            IF WK-FAIL = 1
               EXIT PARAGRAPH
@@ -1552,6 +2532,7 @@
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO WK-DRY-RUN-FLAG
+           PERFORM WK-COMPUTE-TIMEOUT
            PERFORM WK-BUILD-PROFILE
            IF WK-FAIL = 1
               EXIT PARAGRAPH
@@ -1730,6 +2711,26 @@
            PERFORM WK-APPEND-RECORD
            EXIT.
 
+       WK-COMPUTE-TIMEOUT.
+           CALL "sp_now_ms" USING WK-NOW-MS RETURNING WK-RC
+           COMPUTE WK-ELAPSED-MS = WK-NOW-MS - WK-START-MS
+           IF WK-ELAPSED-MS < 0
+              MOVE 0 TO WK-ELAPSED-MS
+           END-IF
+           COMPUTE WK-REMAIN-MS =
+              WK-WALL-LIMIT-MS - WK-ELAPSED-MS
+           IF WK-REMAIN-MS < 1
+              MOVE 1 TO WK-REMAIN-MS
+           END-IF
+           MOVE WK-TIMEOUT TO WK-EFF-TIMEOUT
+           IF WK-REMAIN-MS < WK-EFF-TIMEOUT
+              MOVE WK-REMAIN-MS TO WK-EFF-TIMEOUT
+           END-IF
+           IF WK-EFF-TIMEOUT < 1
+              MOVE 1 TO WK-EFF-TIMEOUT
+           END-IF
+           EXIT.
+
        WK-BUILD-PROFILE.
            IF WK-FAIL = 1
               EXIT PARAGRAPH
@@ -1791,7 +2792,7 @@
            END-IF
            MOVE ',"timeout_ms":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           MOVE WK-TIMEOUT TO WK-NUM-VAL
+           MOVE WK-EFF-TIMEOUT TO WK-NUM-VAL
            PERFORM WK-APPEND-NUM
            IF WK-DRY-RUN-FLAG = 1
               MOVE ',"dry_run":true' TO WK-CHUNK
@@ -2238,6 +3239,8 @@
            MOVE 0 TO WK-RESP-PROVIDERLEN
            MOVE 0 TO WK-PROMPT-PRESENT WK-PROMPT-VAL
            MOVE 0 TO WK-COMPLETION-PRESENT WK-COMPLETION-VAL
+           MOVE 0 TO WK-CACHED-PRESENT WK-CACHED-VAL
+           MOVE 0 TO WK-REASONING-PRESENT WK-REASONING-VAL
            MOVE 0 TO WK-TEXTLEN
            MOVE "[]" TO WK-TOOLCALLS(1:2)
            MOVE 2 TO WK-TOOLCALLS-LEN
@@ -2289,6 +3292,15 @@
                        WHEN "no_reply"
                           MOVE "no_reply" TO WK-STATUS-NAME
                           MOVE 8 TO WK-STATUS-NAMELEN
+                       WHEN "not_sent"
+                          MOVE "not_sent" TO WK-STATUS-NAME
+                          MOVE 8 TO WK-STATUS-NAMELEN
+                       WHEN "refused"
+                          MOVE "refused" TO WK-STATUS-NAME
+                          MOVE 7 TO WK-STATUS-NAMELEN
+                       WHEN "incomplete"
+                          MOVE "incomplete" TO WK-STATUS-NAME
+                          MOVE 10 TO WK-STATUS-NAMELEN
                        WHEN OTHER
                           MOVE "failed" TO WK-STATUS-NAME
                           MOVE 6 TO WK-STATUS-NAMELEN
@@ -2413,6 +3425,32 @@
                  IF WK-OK = 1 AND WK-VAL >= 0
                     MOVE 1 TO WK-COMPLETION-PRESENT
                     MOVE WK-VAL TO WK-COMPLETION-VAL
+                 END-IF
+              END-IF
+           END-IF
+           MOVE "cached_tokens" TO WK-KEY
+           MOVE 13 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              IF WK-TYPE = 4
+                 CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                 IF WK-OK = 1 AND WK-VAL >= 0
+                    MOVE 1 TO WK-CACHED-PRESENT
+                    MOVE WK-VAL TO WK-CACHED-VAL
+                 END-IF
+              END-IF
+           END-IF
+           MOVE "reasoning_tokens" TO WK-KEY
+           MOVE 16 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              IF WK-TYPE = 4
+                 CALL "JSON-GET-INT" USING WK-CHILD WK-VAL WK-OK
+                 IF WK-OK = 1 AND WK-VAL >= 0
+                    MOVE 1 TO WK-REASONING-PRESENT
+                    MOVE WK-VAL TO WK-REASONING-VAL
                  END-IF
               END-IF
            END-IF
@@ -3074,9 +4112,16 @@
               MOVE 'null' TO WK-CHUNK
               PERFORM WK-APPEND-LIT
            END-IF
-           MOVE ',"cached_tokens":null,' TO WK-CHUNK
+           MOVE ',"cached_tokens":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
-           MOVE '"completion_tokens":' TO WK-CHUNK
+           IF WK-CACHED-PRESENT = 1
+              MOVE WK-CACHED-VAL TO WK-NUM-VAL
+              PERFORM WK-APPEND-NUM
+           ELSE
+              MOVE 'null' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"completion_tokens":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            IF WK-COMPLETION-PRESENT = 1
               MOVE WK-COMPLETION-VAL TO WK-NUM-VAL
@@ -3085,7 +4130,16 @@
               MOVE 'null' TO WK-CHUNK
               PERFORM WK-APPEND-LIT
            END-IF
-           MOVE ',"reasoning_tokens":null,"billing":' TO WK-CHUNK
+           MOVE ',"reasoning_tokens":' TO WK-CHUNK
+           PERFORM WK-APPEND-LIT
+           IF WK-REASONING-PRESENT = 1
+              MOVE WK-REASONING-VAL TO WK-NUM-VAL
+              PERFORM WK-APPEND-NUM
+           ELSE
+              MOVE 'null' TO WK-CHUNK
+              PERFORM WK-APPEND-LIT
+           END-IF
+           MOVE ',"billing":' TO WK-CHUNK
            PERFORM WK-APPEND-LIT
            EVALUATE TRUE
               WHEN WK-BILL-STATUSLEN = 7 AND

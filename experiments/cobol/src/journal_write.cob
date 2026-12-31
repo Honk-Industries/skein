@@ -80,22 +80,29 @@
       * Lock the thread writer lock.
            CALL "sp_flock_exclusive" USING JW-LOCKPATH
              JW-LOCKPATHLEN JW-FD JW-ERR RETURNING JW-RC
-           IF JW-FD < 0
-              IF JW-ERR = 35
-                 STRING "writer_locked: another process is using"
-                   " this thread" DELIMITED BY SIZE INTO JW-ERRMSG
-                 END-STRING
-              ELSE
-                 MOVE JW-ERR TO JW-N
-                 PERFORM JW-FMT
-                 MOVE SPACES TO JW-ERRMSG
-                 STRING "flock error: " FUNCTION TRIM(JW-FMT-X)
-                   DELIMITED BY SIZE INTO JW-ERRMSG
-                 END-STRING
+      * -2 means the run lock already covers this path in this process.
+           IF JW-FD = -2
+              CONTINUE
+           ELSE
+              IF JW-FD < 0
+                 IF JW-ERR = 35
+                    STRING "writer_locked: another process is using"
+                      " this thread" DELIMITED BY SIZE
+                      INTO JW-ERRMSG
+                    END-STRING
+                 ELSE
+                    MOVE JW-ERR TO JW-N
+                    PERFORM JW-FMT
+                    MOVE SPACES TO JW-ERRMSG
+                    STRING "flock error: "
+                      FUNCTION TRIM(JW-FMT-X)
+                      DELIMITED BY SIZE INTO JW-ERRMSG
+                    END-STRING
+                 END-IF
+                 MOVE 1 TO JW-FAIL
+                 MOVE JW-ERRMSG TO L-ERR
+                 GOBACK
               END-IF
-              MOVE 1 TO JW-FAIL
-              MOVE JW-ERRMSG TO L-ERR
-              GOBACK
            END-IF
       * Read the existing journal to get the chain head.
            CALL "sp_file_exists" USING JW-PATH JW-PATHLEN JW-EXISTS

@@ -376,12 +376,22 @@ class CobolWorkerTests(unittest.TestCase):
             self.assertEqual(sub["state"], "finished", sub)
             self.assertEqual(sub["answer"], Handler.text, sub)
         self.assertEqual(len(Handler.seen), 2)
+        intent_ids = []
         for name in ("alpha", "beta"):
             r = self.rust_read(lead / "helpers" / name)
             self.assertTrue(r["ok"], r)
             self.assertEqual(r["tail"], {"kind": "clean"})
             self.assertEqual(r["ending"]["state"], "finished")
             self.assertEqual(len(r["records"]), 5)
+            ids = [
+                record["id"]
+                for record in r["records"]
+                if record["kind"] == "intent"
+            ]
+            self.assertEqual(len(ids), 1, ids)
+            intent_ids.extend(ids)
+        self.assertEqual(len(intent_ids), len(set(intent_ids)), intent_ids)
+        self.assertNotEqual(intent_ids[0], intent_ids[1])
 
     def test_continuation_appends_without_second_open(self):
         lead = self.temp_dir()

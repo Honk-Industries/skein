@@ -32,6 +32,7 @@
              10 OR-J-DIRLEN PIC S9(9) COMP-5.
              10 OR-J-SECONDS PIC S9(18) COMP-5.
              10 OR-J-MAXCONC PIC S9(9) COMP-5.
+             10 OR-J-CHANGES PIC S9(4) COMP-5.
              10 OR-J-BEFORE PIC S9(9) COMP-5.
              10 OR-J-STATE PIC S9(4) COMP-5.
              10 OR-J-PID PIC S9(9) COMP-5.
@@ -51,8 +52,6 @@
              10 OR-J-ERR-LEN PIC S9(9) COMP-5.
              10 OR-J-OUT-BUF PIC X(65536).
              10 OR-J-OUT-LEN PIC S9(9) COMP-5.
-             10 OR-J-RESULT PIC X(65536).
-             10 OR-J-RESULTLEN PIC S9(9) COMP-5.
        01 OR-NODE PIC S9(9) COMP-5.
        01 OR-ROOT PIC S9(9) COMP-5.
        01 OR-CHILD PIC S9(9) COMP-5.
@@ -302,6 +301,21 @@
                  EXIT PARAGRAPH
               END-IF
            END-PERFORM
+      * SUB-02: a writable subagent must be dispatched alone.
+           IF OR-JOB-COUNT > 1
+              PERFORM VARYING OR-I FROM 1 BY 1
+                 UNTIL OR-I > OR-JOB-COUNT
+                 IF OR-J-CHANGES(OR-I) = 1
+                    MOVE SPACES TO OR-FAILMSG
+                    STRING 'a writable subagent ("changes": true) '
+                      'must be dispatched alone'
+                      DELIMITED BY SIZE INTO OR-FAILMSG
+                    END-STRING
+                    MOVE 1 TO OR-FAIL
+                    EXIT PERFORM
+                 END-IF
+              END-PERFORM
+           END-IF
            EXIT.
 
        OR-PARSE-JOB.
@@ -375,6 +389,12 @@
            PERFORM OR-GET-INT-KEY
            IF OR-CHILD > 0 AND OR-OK = 1 AND OR-VAL >= 0
               MOVE OR-VAL TO OR-J-MAXCONC(OR-JIDX)
+           END-IF
+           MOVE 0 TO OR-J-CHANGES(OR-JIDX)
+           MOVE "changes" TO OR-KEY MOVE 7 TO OR-KEYLEN
+           PERFORM OR-GET-BOOL-KEY
+           IF OR-CHILD > 0 AND OR-OK = 1 AND OR-VAL = 1
+              MOVE 1 TO OR-J-CHANGES(OR-JIDX)
            END-IF
            MOVE 0 TO OR-J-STATE(OR-JIDX)
            MOVE -1 TO OR-J-IN-FD(OR-JIDX) OR-J-OUT-FD(OR-JIDX)
@@ -476,6 +496,16 @@
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-GET-INT" USING OR-CHILD OR-VAL OR-OK
+           EXIT.
+
+       OR-GET-BOOL-KEY.
+           MOVE 0 TO OR-VAL
+           MOVE 0 TO OR-OK
+           PERFORM OR-LOOKUP-KEY
+           IF OR-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-GET-BOOL" USING OR-CHILD OR-VAL OR-OK
            EXIT.
 
        OR-MAIN-LOOP.
