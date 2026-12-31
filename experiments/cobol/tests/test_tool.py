@@ -23,6 +23,93 @@ PROBE = BUILD / "tool_probe"
 DIFF_DIR = ROOT / "diff"
 DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
 ARGS_PREFIX = 'invalid_tool_arguments: expected {"command":"..."}: '
+CANCEL_PROBE = BUILD / "tool_cancel_probe"
+CANCEL_PROBE_SOURCE = """       IDENTIFICATION DIVISION.
+       PROGRAM-ID. TOOL-CANCEL-PROBE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 VIEW-FILE PIC X(4096).
+       01 VIEW-FILELEN PIC S9(9) COMP-5.
+       01 ARGS-FILE PIC X(4096).
+       01 ARGS-FILELEN PIC S9(9) COMP-5.
+       01 VIEW PIC X(4194304).
+       01 VIEWLEN PIC S9(9) COMP-5.
+       01 VIEWMAX PIC S9(9) COMP-5 VALUE 4194304.
+       01 ARGS PIC X(4194304).
+       01 ARGLEN PIC S9(9) COMP-5.
+       01 ARGSMAX PIC S9(9) COMP-5 VALUE 4194304.
+       01 RAN PIC S9(4) COMP-5.
+       01 ERRPRESENT PIC S9(4) COMP-5.
+       01 ERRMSG PIC X(8192).
+       01 ERRMSGLEN PIC S9(9) COMP-5.
+       01 CONTENTBUF PIC X(2097152).
+       01 CONTENTMAX PIC S9(9) COMP-5 VALUE 2097152.
+       01 CONTENTLEN PIC S9(9) COMP-5.
+       01 USEDPRESENT PIC S9(4) COMP-5.
+       01 USERUS PIC S9(18) COMP-5.
+       01 SYSTEMUS PIC S9(18) COMP-5.
+       01 PEAKRSS PIC S9(18) COMP-5.
+       01 RSSPRESENT PIC S9(4) COMP-5.
+       01 DURATION PIC S9(18) COMP-5.
+       01 OUTPRESENT PIC S9(4) COMP-5.
+       01 OUTPUTBUF PIC X(1048576).
+       01 OUTPUTLEN PIC S9(9) COMP-5.
+       01 OMITTED-N PIC S9(18) COMP-5.
+       01 ENDKIND PIC S9(4) COMP-5.
+       01 ENDVAL PIC S9(9) COMP-5.
+       01 FAILMSG PIC X(8192).
+       01 FAILMSGLEN PIC S9(9) COMP-5.
+       01 PIPE-FDS.
+          05 PFD PIC S9(9) COMP-5 OCCURS 2.
+       01 WAKE-FD PIC S9(9) COMP-5.
+       01 PID PIC S9(9) COMP-5.
+       01 SIGTERM-N PIC S9(9) COMP-5 VALUE 15.
+       01 I PIC S9(9) COMP-5.
+       01 RC PIC S9(9) COMP-5.
+       PROCEDURE DIVISION.
+           ACCEPT VIEW-FILE FROM ENVIRONMENT "TOOL_VIEW"
+           ACCEPT ARGS-FILE FROM ENVIRONMENT "TOOL_ARGS"
+           PERFORM TRIM-VIEW
+           PERFORM TRIM-ARGS
+           CALL "sp_read_file" USING VIEW-FILE VIEW-FILELEN VIEW
+             VIEWMAX VIEWLEN RETURNING RC
+           CALL "sp_read_file" USING ARGS-FILE ARGS-FILELEN ARGS
+             ARGSMAX ARGLEN RETURNING RC
+           CALL "sp_pipe" USING PIPE-FDS RETURNING RC
+           MOVE PFD(2) TO WAKE-FD
+           CALL "sp_install_signals" USING WAKE-FD
+           CALL "sp_getpid" USING PID
+           CALL "sp_kill" USING PID SIGTERM-N
+           CALL "TOOL-EXEC" USING ARGS ARGLEN 5000 RAN
+             ERRPRESENT ERRMSG ERRMSGLEN CONTENTBUF CONTENTMAX
+             CONTENTLEN USEDPRESENT USERUS SYSTEMUS PEAKRSS
+             RSSPRESENT DURATION OUTPRESENT OUTPUTBUF OUTPUTLEN
+             OMITTED-N ENDKIND ENDVAL FAILMSG FAILMSGLEN
+           DISPLAY "RAN " RAN
+           DISPLAY "ERRPRESENT " ERRPRESENT
+           DISPLAY "ERRMSG " FUNCTION TRIM(ERRMSG)
+           DISPLAY "CONTENT " CONTENTBUF(1:CONTENTLEN)
+           DISPLAY "USEDPRESENT " USEDPRESENT
+           DISPLAY "OUTPRESENT " OUTPRESENT
+           DISPLAY "END " ENDKIND " " ENDVAL
+           STOP RUN.
+       TRIM-VIEW.
+           MOVE 0 TO VIEW-FILELEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              VIEW-FILE(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO VIEW-FILELEN
+           EXIT.
+       TRIM-ARGS.
+           MOVE 0 TO ARGS-FILELEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              ARGS-FILE(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO ARGS-FILELEN
+           EXIT.
+"""
 
 
 def build():
@@ -31,6 +118,19 @@ def build():
         [
             "cobc", "-x", "-fixed", "-Wcolumn-overflow", "-o", str(PROBE),
             str(ROOT / "tests/tool_probe.cob"),
+            str(ROOT / "src/tool.cob"),
+            str(ROOT / "src/sandbox.cob"),
+            str(ROOT / "src/json.cob"),
+            str(ROOT / "src/osshim.c"),
+        ],
+        check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+    )
+    cancel_source = BUILD / "tool_cancel_probe.cob"
+    cancel_source.write_text(CANCEL_PROBE_SOURCE)
+    subprocess.run(
+        [
+            "cobc", "-x", "-fixed", "-Wcolumn-overflow",
+            "-o", str(CANCEL_PROBE), str(cancel_source),
             str(ROOT / "src/tool.cob"),
             str(ROOT / "src/sandbox.cob"),
             str(ROOT / "src/json.cob"),
@@ -417,11 +517,42 @@ class ToolTests(unittest.TestCase):
             b'{"error":"stopped_by_owner: you stopped it","output":""}',
         )
         self.assertEqual(result["endkind"], 3)
-        self.assertEqual(result["endval"], 0)
+        self.assertEqual(result["endval"], 1)
         self.assertEqual(result["output"], b"")
         self.assertTrue(result["out_present"], out)
         self.assertTrue(result["used_present"], out)
         self.assertFalse(result["rss_present"], out)
+
+    def test_exec_cancelled_before_spawn_refuses_without_running(self):
+        self.write_view(write=[self.work], timeout_seconds=5)
+        self.write_args({"command": "printf x > marker.txt"})
+        env = dict(
+            os.environ,
+            TMPDIR=str(self.tmp),
+            TOOL_VIEW=str(self.view),
+            TOOL_ARGS=str(self.args),
+        )
+        p = subprocess.run(
+            [str(CANCEL_PROBE)], env=env, capture_output=True, text=True,
+            timeout=10,
+        )
+        self.assertEqual(p.returncode, 0, p.stderr)
+        lines = dict(
+            line.split(" ", 1) if " " in line else (line, "")
+            for line in p.stdout.splitlines()
+        )
+        error = "stopped_by_owner: you stopped it before execution"
+        self.assertEqual(int(lines["RAN"]), 0)
+        self.assertEqual(int(lines["ERRPRESENT"]), 1)
+        self.assertEqual(lines["ERRMSG"], error)
+        self.assertEqual(
+            lines["CONTENT"],
+            json.dumps({"error": error}, separators=(",", ":")),
+        )
+        self.assertEqual(int(lines["USEDPRESENT"]), 0)
+        self.assertEqual(int(lines["OUTPRESENT"]), 0)
+        self.assertEqual([int(v) for v in lines["END"].split()], [0, 0])
+        self.assertFalse((self.work / "marker.txt").exists())
 
     def test_exec_kept_protected_files_reports_trouble(self):
         results = {}

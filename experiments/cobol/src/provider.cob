@@ -8,6 +8,7 @@
        01 PR-HTTP-STATUS PIC S9(9) COMP-5.
        01 PR-HTTP-PRESENT PIC S9(4) COMP-5.
        01 PR-NOT-SENT PIC S9(4) COMP-5.
+       01 PR-TRANSPORT-ERROR PIC S9(4) COMP-5.
        01 PR-RAWMAX PIC S9(9) COMP-5 VALUE 4194304.
        01 PR-LENBUF PIC X(4096).
        01 PR-LENBUF-LEN PIC S9(9) COMP-5.
@@ -271,7 +272,11 @@
               EXIT PARAGRAPH
            END-IF
            IF PR-FAIL = 1
-              PERFORM PR-EMIT-ERROR
+              IF PR-TRANSPORT-ERROR = 1
+                 PERFORM PR-EMIT-TRANSPORT-ERROR
+              ELSE
+                 PERFORM PR-EMIT-ERROR
+              END-IF
               EXIT PARAGRAPH
            END-IF
            PERFORM PR-PARSE-RESPONSE
@@ -292,7 +297,8 @@
            MOVE SPACES TO PR-REPLY-STATUS PR-KEY PR-LINE
            MOVE SPACES TO PR-TMP PR-LENBUF PR-JERR PR-COST-RAW
            MOVE SPACES TO PR-FMT-X PR-FMT-X2 PR-NUM-STR
-           MOVE 0 TO PR-FAIL PR-USE-TLS PR-PORT PR-TIMEOUT
+           MOVE 0 TO PR-FAIL PR-TRANSPORT-ERROR PR-USE-TLS
+           MOVE 0 TO PR-PORT PR-TIMEOUT
            MOVE 0 TO PR-STREAM PR-DRY-RUN
            MOVE 0 TO PR-EFFORT-PRESENT PR-MAX-TOKENS-PRESENT
            MOVE 0 TO PR-APIKEYLEN PR-ONLY-FROMLEN PR-ONLY-ASLEN
@@ -1158,7 +1164,7 @@
                     MOVE "request write failed" TO PR-ERR
                  END-IF
               END-IF
-              PERFORM PR-SET-NOT-SENT-REPLY
+              MOVE 1 TO PR-TRANSPORT-ERROR PR-FAIL
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO PR-RAWLEN PR-EOF
@@ -1190,7 +1196,7 @@
                           MOVE "response read failed" TO PR-ERR
                        END-IF
                     END-IF
-                    MOVE 1 TO PR-FAIL
+                    MOVE 1 TO PR-TRANSPORT-ERROR PR-FAIL
                     EXIT PERFORM
               END-EVALUATE
            END-PERFORM
@@ -1210,6 +1216,24 @@
            MOVE PR-ERR TO PR-ERROR-STR
            PERFORM PR-TRIM-ERROR-STR
            MOVE 1 TO PR-NOT-SENT
+           EXIT.
+
+       PR-EMIT-TRANSPORT-ERROR.
+           IF PR-CALL-MODE = 1
+              MOVE 0 TO L-REQBODYLEN
+           END-IF
+           MOVE "no_reply" TO PR-REPLY-STATUS
+           MOVE 8 TO PR-REPLY-STATUSLEN
+           MOVE 0 TO PR-HTTP-PRESENT PR-AGAIN-PRESENT PR-COST-PRESENT
+           MOVE 0 TO PR-NOT-SENT
+           MOVE "unknown" TO PR-BILL-STATUS
+           MOVE 7 TO PR-BILL-STATUSLEN
+           MOVE SPACES TO PR-BILL-REASON
+           MOVE "http_transport_error" TO PR-BILL-REASON
+           PERFORM PR-TRIM-BILL-REASON
+           MOVE PR-ERR TO PR-ERROR-STR
+           PERFORM PR-TRIM-ERROR-STR
+           PERFORM PR-EMIT-REPLY
            EXIT.
 
        PR-PARSE-RESPONSE.
@@ -1474,8 +1498,10 @@
               END-IF
            END-IF
            IF PR-TMP(1:PR-N) = "retry-after"
-              MOVE 1 TO PR-RETRY-PRESENT
-              PERFORM PR-PARSE-RETRY-AFTER
+              IF PR-RETRY-PRESENT = 0
+                 MOVE 1 TO PR-RETRY-PRESENT
+                 PERFORM PR-PARSE-RETRY-AFTER
+              END-IF
            END-IF
            EXIT.
 

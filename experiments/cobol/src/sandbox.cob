@@ -256,6 +256,7 @@
        01 SB-PID PIC S9(9) COMP-5.
        01 SB-RC PIC S9(9) COMP-5.
        01 SB-SPAWN-RC PIC S9(9) COMP-5.
+       01 SB-SPAWNED PIC S9(4) COMP-5 VALUE 0.
        01 SB-POLL-FDS.
           05 SB-PF OCCURS 4.
              10 SB-PF-FD PIC S9(9) COMP-5.
@@ -1400,6 +1401,7 @@
            MOVE 0 TO SB-SYSTEM-US SB-MAXRSS SB-RSS-PRESENT
            MOVE 0 TO SB-HEADLEN SB-TAILLEN SB-TOTAL SB-OUT-CLOSED
            MOVE 0 TO SB-TIMEDOUT SB-CANCELLED SB-LEAD-LOST
+           MOVE 0 TO SB-SPAWNED
            MOVE 0 TO SB-CHILD-DONE
            MOVE 0 TO SB-HAVE-USAGE SB-WAIT-RC SB-WAIT-STATUS
            MOVE 0 TO SB-LEFTLEN SB-PROFILELEN SB-ARGVLEN
@@ -1410,6 +1412,12 @@
            CALL "sp_lead_lost" USING SB-LEAD-LOST
            IF SB-LEAD-LOST = 1
               MOVE 1 TO SB-CANCELLED
+              MOVE 3 TO SB-END-KIND
+              MOVE 0 TO SB-END-VAL
+              EXIT PARAGRAPH
+           END-IF
+           CALL "sp_cancel_requested" USING SB-CANCELLED
+           IF SB-CANCELLED = 1
               MOVE 3 TO SB-END-KIND
               MOVE 0 TO SB-END-VAL
               EXIT PARAGRAPH
@@ -2725,6 +2733,7 @@
            EXIT.
 
        SB-START-CHILD.
+           MOVE 0 TO SB-SPAWNED
            CALL "sp_lead_lost" USING SB-LEAD-LOST
            IF SB-LEAD-LOST = 1
               MOVE 1 TO SB-CANCELLED
@@ -2767,6 +2776,19 @@
            MOVE SB-R-PATH(1) TO SB-CWD(1:SB-R-LEN(1))
            MOVE SB-R-LEN(1) TO SB-CWDLEN
            MOVE 1 TO SB-NEWPG
+           CALL "sp_cancel_requested" USING SB-CANCELLED
+           IF SB-CANCELLED = 0
+              CALL "sp_lead_lost" USING SB-LEAD-LOST
+              IF SB-LEAD-LOST = 1
+                 MOVE 1 TO SB-CANCELLED
+              END-IF
+           END-IF
+           IF SB-CANCELLED = 1
+              PERFORM SB-CLOSE-RUN-FDS
+              MOVE 3 TO SB-END-KIND
+              MOVE 0 TO SB-END-VAL
+              EXIT PARAGRAPH
+           END-IF
            CALL "sp_spawn_confined" USING
              SB-PROFILE-PATH SB-PROFILE-PATHLEN
              SB-ARGV SB-ARGVLEN
@@ -2786,6 +2808,29 @@
                 DELIMITED BY SIZE INTO SB-ERR
               END-STRING
               MOVE 1 TO SB-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 1 TO SB-SPAWNED
+           CALL "sp_cancel_requested" USING SB-CANCELLED
+           IF SB-CANCELLED = 0
+              CALL "sp_lead_lost" USING SB-LEAD-LOST
+              IF SB-LEAD-LOST = 1
+                 MOVE 1 TO SB-CANCELLED
+              END-IF
+           END-IF
+           IF SB-CANCELLED = 1
+              CALL "sp_kill" USING SB-PID SB-SIGKILL
+              COMPUTE SB-SIG = 0 - SB-PID
+              CALL "sp_kill" USING SB-SIG SB-SIGKILL
+              MOVE 0 TO SB-WAIT-OPT
+              CALL "sp_wait4_usage" USING SB-PID SB-WAIT-OPT
+                SB-WAIT-STATUS SB-USER-US SB-SYSTEM-US
+                SB-MAXRSS SB-HAVE-USAGE RETURNING SB-WAIT-RC
+              IF SB-WAIT-RC > 0
+                 MOVE 1 TO SB-CHILD-DONE
+              END-IF
+              MOVE 3 TO SB-END-KIND
+              MOVE 1 TO SB-END-VAL
               EXIT PARAGRAPH
            END-IF
            EXIT.
@@ -3045,7 +3090,11 @@
            ELSE
               IF SB-CANCELLED = 1
                  MOVE 3 TO SB-END-KIND
-                 MOVE 0 TO SB-END-VAL
+                 IF SB-SPAWNED = 1
+                    MOVE 1 TO SB-END-VAL
+                 ELSE
+                    MOVE 0 TO SB-END-VAL
+                 END-IF
               ELSE
                  CALL "sp_term_signal" USING SB-WAIT-STATUS SB-SIG
                  IF SB-SIG > 0

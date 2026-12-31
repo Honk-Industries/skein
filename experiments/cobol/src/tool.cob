@@ -84,6 +84,7 @@
        01 T-START-MS PIC S9(18) COMP-5.
        01 T-END-MS PIC S9(18) COMP-5.
        01 T-CANCEL PIC S9(4) COMP-5.
+       01 T-LEAD-LOST PIC S9(4) COMP-5.
        01 T-RUNERR-PRESENT PIC S9(4) COMP-5.
        01 T-RUN-ERR PIC X(8192).
        01 T-RUN-ERRLEN PIC S9(9) COMP-5.
@@ -429,6 +430,14 @@
               PERFORM T-REFUSE
               GOBACK
            END-IF
+           CALL "sp_lead_lost" USING T-LEAD-LOST
+           IF T-LEAD-LOST = 1
+              MOVE "its lead is no longer running" TO T-ERRMSG
+              PERFORM T-TRIM-ERRMSG
+              MOVE 0 TO T-REFUSE-RAN
+              PERFORM T-REFUSE
+              GOBACK
+           END-IF
            CALL "sp_cancel_requested" USING T-CANCEL
            IF T-CANCEL = 1
               MOVE "stopped_by_owner: you stopped it before execution"
@@ -466,6 +475,21 @@
                  END-STRING
               END-IF
               COMPUTE T-ERRMSGLEN = T-ERRPTR - 1
+              PERFORM T-REFUSE
+              GOBACK
+           END-IF
+           IF T-SB-ENDKIND = 3 AND T-SB-ENDVAL = 0
+              MOVE 0 TO T-REFUSE-RAN
+              CALL "sp_lead_lost" USING T-LEAD-LOST
+              IF T-LEAD-LOST = 1
+                 MOVE "its lead is no longer running" TO T-ERRMSG
+              ELSE
+                 MOVE SPACES TO T-ERRMSG
+                 STRING "stopped_by_owner: you stopped it before "
+                   "execution" DELIMITED BY SIZE INTO T-ERRMSG
+                 END-STRING
+              END-IF
+              PERFORM T-TRIM-ERRMSG
               PERFORM T-REFUSE
               GOBACK
            END-IF

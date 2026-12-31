@@ -4464,14 +4464,6 @@
        WK-BILL-DEFAULT.
            MOVE SPACES TO WK-BILL-REASON WK-BILL-COST-RAW
            MOVE 0 TO WK-BILL-REASONLEN WK-BILL-COST-RAWLEN
-           IF WK-R-BILLINGLEN = 5 AND
-              WK-R-BILLING(1:5) = "local"
-              MOVE "verified_zero" TO WK-BILL-STATUS
-              MOVE 13 TO WK-BILL-STATUSLEN
-              MOVE "local_route" TO WK-BILL-REASON
-              MOVE 11 TO WK-BILL-REASONLEN
-              EXIT PARAGRAPH
-           END-IF
            IF WK-R-BILLINGLEN = 12 AND
               WK-R-BILLING(1:12) = "subscription"
               MOVE "not_metered" TO WK-BILL-STATUS

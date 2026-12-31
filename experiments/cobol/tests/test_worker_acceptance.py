@@ -4102,8 +4102,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             ["open", "terms", "say", "intent", "receipt", "end"],
         )
         outcome = r["records"][4]["outcome"]
-        self.assertNotEqual(outcome["status"], "completed", outcome)
+        self.assertEqual(outcome["status"], "no_reply", outcome)
         self.assertEqual(outcome["text"], "")
+        self.assertEqual(
+            outcome["billing"],
+            {"status": "unknown", "reason": "http_transport_error"},
+        )
         self.assertEqual(
             outcome["error"], "its lead is no longer running"
         )
@@ -4120,6 +4124,88 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(end["detail"], "its lead is no longer running")
         self.assert_request_checks(thread_dir, 1)
 
+    def test_lead_death_before_tool_call_prevents_side_effect(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        task = "lead dies before tool call"
+        marker = "skeinlead-early-" + uuid.uuid4().hex
+        command = f"printf x > marker.txt # {marker}"
+        release = threading.Event()
+        self.addCleanup(release.set)
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [exec_call("call_tool", command)],
+                        cost="0.000001",
+                        wait=release,
+                    )
+                ]
+            }
+        )
+        job_obj = job(
+            lead,
+            "one",
+            task,
+            self.route(),
+            role="look",
+            lead_role="look",
+            config_dir=config,
+            changes=True,
+            timeout_ms=5000,
+        )
+        wrapper, worker_pid, out_path, err_path = (
+            self.start_worker_with_parent(lead, job_obj)
+        )
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if Handler.seen_for(task):
+                break
+            time.sleep(0.02)
+        self.assertTrue(Handler.seen_for(task), "mock did not receive request")
+        wrapper.kill()
+        wrapper.wait(timeout=5)
+        self.wait_pid_gone(worker_pid, timeout=2.0)
+        release.set()
+        self.assertFalse((work / "marker.txt").exists())
+        self.assertFalse(
+            any(marker in line for line in self.ps_text().splitlines())
+        )
+        thread_dir = lead / "helpers" / "one"
+        r = self.rust_read(thread_dir)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            [record["kind"] for record in r["records"]],
+            ["open", "terms", "say", "intent", "receipt", "end"],
+        )
+        outcome = r["records"][4]["outcome"]
+        self.assertEqual(outcome["status"], "no_reply", outcome)
+        self.assertEqual(
+            outcome["billing"],
+            {"status": "unknown", "reason": "http_transport_error"},
+        )
+        self.assertEqual(
+            outcome["error"], "its lead is no longer running"
+        )
+        self.assertEqual(
+            r["ending"],
+            {
+                "state": "stopped",
+                "why": "its lead is no longer running",
+                "by_user": False,
+            },
+        )
+
     def test_lead_death_stops_active_tool(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
@@ -4134,7 +4220,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         )
         task = "lead dies during tool execution"
         marker = "skeinlead-tool-" + uuid.uuid4().hex
-        command = f"sleep 5 && printf x > marker.txt # {marker}"
+        command = f"sleep 1; printf x > marker.txt # {marker}"
         Handler.reset(
             {
                 task: [
@@ -4153,6 +4239,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             role="look",
             lead_role="look",
             config_dir=config,
+            changes=True,
             timeout_ms=5000,
         )
         wrapper, worker_pid, out_path, err_path = (
@@ -4165,6 +4252,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             timeout=5.0,
         )
         self.wait_for_process([marker], present=True, timeout=3.0)
+        observed = time.monotonic()
         began = time.monotonic()
         wrapper.kill()
         wrapper.wait(timeout=5)
@@ -4172,8 +4260,11 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         elapsed = time.monotonic() - began
         self.assertLess(elapsed, 2.0, "worker did not stop promptly")
         self.wait_for_process(
-            [marker, "sleep 5"], present=False, timeout=2.0
+            [marker, "sleep 1"], present=False, timeout=2.0
         )
+        remaining = 1.2 - (time.monotonic() - observed)
+        if remaining > 0:
+            time.sleep(remaining)
         self.assertFalse((work / "marker.txt").exists())
         self.assertEqual(json.loads(out_path.read_text()), {"ok": True})
         self.assertEqual(err_path.read_text(), "")

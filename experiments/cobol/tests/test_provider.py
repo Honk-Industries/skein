@@ -14,6 +14,7 @@ import json
 import os
 import socket
 import socketserver
+import struct
 import subprocess
 import threading
 import time
@@ -117,6 +118,22 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
+        if Handler.mode == "partial_write":
+            try:
+                self.connection.setsockopt(
+                    socket.SOL_SOCKET,
+                    socket.SO_LINGER,
+                    struct.pack("ii", 1, 0),
+                )
+            except OSError:
+                pass
+            try:
+                self.rfile.read(1024)
+            except OSError:
+                pass
+            self.close_connection = True
+            self.connection.close()
+            return
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n)
         Handler.seen.append((self.path, dict(self.headers), body))
@@ -240,7 +257,12 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(Handler.busy_status)
             if Handler.busy_retry_after is not None:
                 self.send_header("Retry-After", str(Handler.busy_retry_after))
-            for key, value in Handler.busy_headers.items():
+            items = (
+                Handler.busy_headers.items()
+                if isinstance(Handler.busy_headers, dict)
+                else Handler.busy_headers
+            )
+            for key, value in items:
                 self.send_header(key, value)
             self.send_header("Content-Length", "0")
             self.send_header("Connection", "close")
@@ -619,12 +641,21 @@ class ProviderTests(unittest.TestCase):
         )
         r = self.run_provider("error")
         self.assertEqual((r["status"], r["http_status"]), ("failed", 500))
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_error_500"},
+        )
         r = self.run_provider("invalid")
         self.assertEqual(r["status"], "no_reply")
         began = time.monotonic()
         r = self.run_provider("slow", timeout_ms=200)
         self.assertLess(time.monotonic() - began, 2.0)
         self.assertEqual(r["status"], "no_reply")
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_transport_error"},
+        )
+        self.assertIn("response read failed", r["error"])
 
     def test_busy_billing_refused_cost_by_route_and_status(self):
         for billing in ("local", "metered"):
@@ -673,6 +704,100 @@ class ProviderTests(unittest.TestCase):
             r["billing"],
             {"status": "unknown", "reason": "http_error_429"},
         )
+
+    def test_http_error_billing_matches_refused_cost(self):
+        cases = [
+            ("local", 400, "unknown", "http_error_400"),
+            ("local", 500, "unknown", "http_error_500"),
+            ("metered", 404, "unknown", "http_error_404"),
+            ("metered", 429, "unknown", "http_error_429"),
+            ("metered", 503, "unknown", "http_error_503"),
+        ]
+        for billing, status, expected, reason in cases:
+            with self.subTest(billing=billing, status=status):
+                r = self.run_provider(
+                    "busy",
+                    busy_status=status,
+                    busy_retry_after=None,
+                    route_extra={"billing": billing},
+                )
+                self.assertEqual(r["http_status"], status)
+                self.assertEqual(
+                    r["billing"],
+                    {"status": expected, "reason": reason},
+                )
+        env = {"SP_TEST_LOOPBACK_HOST": "openrouter.ai"}
+        route_extra = {
+            "base_url": f"http://openrouter.ai:{self.port}/v1",
+            "billing": "metered",
+        }
+        for status in (400, 404, 408, 429, 500, 503):
+            with self.subTest(route="openrouter", status=status):
+                r = self.run_provider(
+                    "busy",
+                    busy_status=status,
+                    busy_retry_after=None,
+                    route_extra=route_extra,
+                    env=env,
+                )
+                if status == 503 or (
+                    400 <= status < 500 and status not in (408, 429)
+                ):
+                    expected = {
+                        "status": "verified_zero",
+                        "reason": (
+                            "openrouter_charges_no_refusal: "
+                            f"HTTP {status}"
+                        ),
+                    }
+                else:
+                    expected = {
+                        "status": "unknown",
+                        "reason": f"http_error_{status}",
+                    }
+                self.assertEqual(r["billing"], expected)
+
+    def test_repeated_retry_after_uses_first_header(self):
+        r = self.run_provider(
+            "busy",
+            busy_retry_after=None,
+            busy_headers=[
+                ("Retry-After", "garbage"),
+                ("Retry-After", "1"),
+            ],
+        )
+        self.assertEqual(r["status"], "busy")
+        self.assertNotIn("again_in", r)
+        r = self.run_provider(
+            "busy",
+            busy_retry_after=None,
+            busy_headers=[
+                ("Retry-After", "61"),
+                ("Retry-After", "1"),
+            ],
+        )
+        self.assertEqual(r["status"], "busy")
+        self.assertEqual(r["again_in"], 61)
+        r = self.run_provider(
+            "busy",
+            busy_retry_after=None,
+            busy_headers=[
+                ("Retry-After", "1"),
+                ("Retry-After", "garbage"),
+            ],
+        )
+        self.assertEqual(r["status"], "busy")
+        self.assertEqual(r["again_in"], 1)
+        r = self.run_provider(
+            "busy",
+            busy_retry_after="2",
+            busy_headers=[
+                ("X-Should-Retry", "true"),
+                ("X-Should-Retry", "false"),
+            ],
+        )
+        self.assertEqual(r["status"], "busy")
+        self.assertNotIn("again_in", r)
 
     def test_busy_retry_header_policy(self):
         for retry_after, expected in (
@@ -974,6 +1099,10 @@ class ProviderTests(unittest.TestCase):
         elapsed = time.monotonic() - began
         self.assertEqual(r["status"], "no_reply")
         self.assertIn("response read failed", r["error"])
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_transport_error"},
+        )
         self.assertGreaterEqual(elapsed, 0.2)
         self.assertLess(elapsed, 1.5)
 
@@ -1244,6 +1373,37 @@ class ProviderTests(unittest.TestCase):
             r["billing"], {"status": "verified_zero", "reason": "not_sent"}
         )
         self.assertIn("connection failed", r["error"])
+
+    def test_partial_write_is_no_reply_unknown_billing(self):
+        content = "x" * 3_000_000
+        profile = {
+            "route": {
+                "base_url": f"http://127.0.0.1:{self.port}/v1",
+                "model": "mock",
+                "billing": "local",
+                "stream": False,
+            },
+            "messages": [{"role": "user", "content": content}],
+            "timeout_ms": 3000,
+        }
+        Handler.mode = "partial_write"
+        path = BUILD / "profile.json"
+        path.write_text(json.dumps(profile))
+        out = subprocess.run(
+            [str(PROVIDER), str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        ).stdout.strip()
+        r = json.loads(out)
+        self.assertEqual(r["status"], "no_reply")
+        self.assertIsNone(r["http_status"])
+        self.assertEqual(
+            r["billing"],
+            {"status": "unknown", "reason": "http_transport_error"},
+        )
+        self.assertIn("request write failed", r["error"])
 
     def test_large_body_dry_run_and_request(self):
         content = "x" * 1_100_000
