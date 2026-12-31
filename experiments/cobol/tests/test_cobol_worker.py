@@ -416,6 +416,11 @@ class CobolWorkerTests(unittest.TestCase):
         )
         ids = [record["id"] for record in r["records"] if record["kind"] == "intent"]
         self.assertEqual(len(ids), len(set(ids)))
+        thread_id = r["records"][0]["thread"]
+        self.assertEqual(len(thread_id), 32)
+        for intent_id in ids:
+            self.assertLessEqual(len(intent_id), 64, intent_id)
+            self.assertIn(thread_id, intent_id)
 
     def test_provider_error_and_busy_become_failed_receipts(self):
         for mode in ("error", "busy"):

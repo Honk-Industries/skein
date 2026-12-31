@@ -117,6 +117,8 @@
        01 WK-CONT-R-EFFORT PIC X(256).
        01 WK-CONT-R-EFFORTLEN PIC S9(9) COMP-5.
        01 WK-CONT-R-EFFORT-PRESENT PIC S9(4) COMP-5.
+       01 WK-CONT-R-STREAM PIC S9(4) COMP-5.
+       01 WK-CONT-R-OTHER PIC S9(4) COMP-5.
        01 WK-EFF-CHANGES PIC S9(4) COMP-5.
        01 WK-REC-IDX PIC S9(9) COMP-5.
        01 WK-REC-KIND PIC S9(4) COMP-5.
@@ -153,7 +155,7 @@
        01 WK-NOW-BEGIN PIC S9(18) COMP-5.
        01 WK-NOW-END PIC S9(18) COMP-5.
        01 WK-DURATION PIC S9(18) COMP-5.
-       01 WK-MID PIC X(64).
+       01 WK-MID PIC X(128).
        01 WK-MIDLEN PIC S9(9) COMP-5.
        01 WK-OUT PIC X(1048576).
        01 WK-OUTMAX PIC S9(9) COMP-5 VALUE 1048576.
@@ -1331,6 +1333,7 @@
            MOVE 0 TO WK-CONT-R-MODELLEN WK-CONT-R-BILLINGLEN
            MOVE 0 TO WK-CONT-R-EFFORTLEN
            MOVE 0 TO WK-CONT-R-EFFORT-PRESENT
+           MOVE 0 TO WK-CONT-R-STREAM WK-CONT-R-OTHER
            MOVE 0 TO WK-REC-COUNT
            IF WK-EXISTS NOT = 1
               EXIT PARAGRAPH
@@ -1376,6 +1379,10 @@
               EXIT PARAGRAPH
            END-IF
            PERFORM WK-CONT-CHECK-ROUTE
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-CONT-CHECK-WRITES
            IF WK-FAIL = 1
               EXIT PARAGRAPH
            END-IF
@@ -1440,6 +1447,7 @@
            MOVE 0 TO WK-CONT-R-MODELLEN WK-CONT-R-BILLINGLEN
            MOVE 0 TO WK-CONT-R-EFFORTLEN
            MOVE 0 TO WK-CONT-R-EFFORT-PRESENT
+           MOVE 0 TO WK-CONT-R-STREAM WK-CONT-R-OTHER
            MOVE SPACES TO WK-ERRBUF
            MOVE 0 TO WK-PAYLOADLEN
            CALL "JOURNAL-RECORD-PAYLOAD" USING WK-REC-IDX
@@ -1706,6 +1714,58 @@
               MOVE WK-STRLEN TO WK-CONT-R-EFFORTLEN
               MOVE 1 TO WK-CONT-R-EFFORT-PRESENT
            END-IF
+      * Recorded route settings. The job schema models only stream;
+      * any other recorded setting cannot be matched and is rejected.
+           MOVE "settings" TO WK-KEY
+           MOVE 8 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              CALL "JSON-TYPE" USING WK-CHILD WK-TYPE
+              IF WK-TYPE = 1
+                 CALL "JSON-OBJECT-COUNT" USING WK-CHILD WK-JSON-CNT
+                 PERFORM VARYING WK-JI FROM 1 BY 1
+                    UNTIL WK-JI > WK-JSON-CNT OR WK-FAIL = 1
+                    CALL "JSON-OBJECT-AT" USING WK-CHILD WK-JI
+                      WK-JSON-ITEM
+                    MOVE SPACES TO WK-JERR
+                    MOVE 0 TO WK-STRLEN
+                    CALL "JSON-GET-KEY" USING WK-JSON-ITEM
+                      WK-STR WK-STRMAX WK-STRLEN WK-JERR
+                    IF FUNCTION TRIM(WK-JERR) NOT = SPACES OR
+                       WK-STRLEN < 1
+                       MOVE 1 TO WK-FAIL
+                       MOVE "invalid recorded route settings"
+                         TO WK-ERRMSG
+                       EXIT PERFORM
+                    END-IF
+                    IF WK-STRLEN = 6 AND
+                       WK-STR(1:6) = "stream"
+                       CALL "JSON-TYPE" USING WK-JSON-ITEM WK-TYPE
+                       EVALUATE WK-TYPE
+                          WHEN 5
+                             MOVE 1 TO WK-CONT-R-STREAM
+                          WHEN 6
+                             MOVE 0 TO WK-CONT-R-STREAM
+                          WHEN OTHER
+                             MOVE 1 TO WK-FAIL
+                             MOVE "invalid recorded route settings"
+                               TO WK-ERRMSG
+                       END-EVALUATE
+                    ELSE
+                       MOVE 1 TO WK-CONT-R-OTHER
+                    END-IF
+                 END-PERFORM
+              ELSE
+                 IF WK-TYPE NOT = 7
+                    MOVE 1 TO WK-FAIL
+                    MOVE "invalid recorded route settings"
+                      TO WK-ERRMSG
+                 END-IF
+              END-IF
+           END-IF
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE 1 TO WK-CONT-TERMS-FOUND
            EXIT.
 
@@ -1798,6 +1858,14 @@
                  END-IF
               END-IF
            END-IF
+           IF WK-CONT-R-STREAM NOT = WK-R-STREAM
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-CONT-R-OTHER = 1
+              PERFORM WK-CONT-ROUTE-ERR
+              EXIT PARAGRAPH
+           END-IF
            EXIT.
 
        WK-CONT-ROUTE-ERR.
@@ -1806,6 +1874,38 @@
            STRING 'route "' WK-R-NAME(1:WK-R-NAMELEN)
              '" does not match the recorded route; '
              'nothing was sent'
+             DELIMITED BY SIZE INTO WK-ERRMSG
+           END-STRING
+           EXIT.
+
+       WK-CONT-CHECK-WRITES.
+           IF WK-CONT-WRITE-COUNT > 0
+              IF WK-CHANGES NOT = 1
+                 PERFORM WK-CONT-WRITE-ERR
+              END-IF
+           ELSE
+              IF WK-CHANGES = 1
+                 PERFORM WK-CONT-READ-ONLY-ERR
+              END-IF
+           END-IF
+           EXIT.
+
+       WK-CONT-WRITE-ERR.
+           MOVE 1 TO WK-FAIL
+           MOVE SPACES TO WK-ERRMSG
+           STRING 'subagent "' WK-NAME(1:WK-NAMELEN)
+             '" is writable; use a new subagent name to change '
+             'write access'
+             DELIMITED BY SIZE INTO WK-ERRMSG
+           END-STRING
+           EXIT.
+
+       WK-CONT-READ-ONLY-ERR.
+           MOVE 1 TO WK-FAIL
+           MOVE SPACES TO WK-ERRMSG
+           STRING 'subagent "' WK-NAME(1:WK-NAMELEN)
+             '" is read-only; use a new subagent name to change '
+             'write access'
              DELIMITED BY SIZE INTO WK-ERRMSG
            END-STRING
            EXIT.
@@ -2260,7 +2360,11 @@
                 WK-JERR
               PERFORM WK-ESC-APPEND-CHECK
            END-IF
-           MOVE '"}}' TO WK-CHUNK
+           IF WK-R-STREAM = 1
+              MOVE '","settings":{"stream":true}}}' TO WK-CHUNK
+           ELSE
+              MOVE '","settings":{}}}' TO WK-CHUNK
+           END-IF
            PERFORM WK-APPEND-LIT
            IF WK-FAIL = 1
               EXIT PARAGRAPH
@@ -2301,9 +2405,9 @@
            END-IF
            MOVE "-" TO WK-MID(WK-MIDLEN + 1:1)
            ADD 1 TO WK-MIDLEN
-           MOVE WK-THREAD-ID(1:8)
-             TO WK-MID(WK-MIDLEN + 1:8)
-           ADD 8 TO WK-MIDLEN
+           MOVE WK-THREAD-ID(1:32)
+             TO WK-MID(WK-MIDLEN + 1:32)
+           ADD 32 TO WK-MIDLEN
            IF WK-MIDLEN > 64
               MOVE 1 TO WK-FAIL
               MOVE "thread id too long" TO WK-ERRMSG

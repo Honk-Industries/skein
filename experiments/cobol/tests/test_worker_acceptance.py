@@ -162,6 +162,39 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
+    def send_sse(self, message, usage):
+        chunks = [
+            "data: "
+            + json.dumps(
+                {
+                    "model": "mock",
+                    "provider": "Mock",
+                    "choices": [
+                        {
+                            "delta": {
+                                "content": message.get("content", "")
+                            }
+                        }
+                    ],
+                }
+            )
+            + "\n\n",
+            "data: "
+            + json.dumps({"choices": [], "usage": usage})
+            + "\n\n",
+            "data: [DONE]\n\n",
+        ]
+        reply = "".join(chunks).encode()
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(reply)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(reply)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
     def do_POST(self):
         n = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(n)
@@ -242,15 +275,18 @@ class Handler(BaseHTTPRequestHandler):
             usage["cost"] = "0.000001"
         elif spec["cost"] is not None:
             usage["cost"] = spec["cost"]
-        self.send_json(
-            200,
-            {
-                "model": "mock",
-                "provider": "Mock",
-                "choices": [{"message": message}],
-                "usage": usage,
-            },
-        )
+        if isinstance(request, dict) and request.get("stream") is True:
+            self.send_sse(message, usage)
+        else:
+            self.send_json(
+                200,
+                {
+                    "model": "mock",
+                    "provider": "Mock",
+                    "choices": [{"message": message}],
+                    "usage": usage,
+                },
+            )
 
 
 def final(text, cost="0.000001", **extra):
@@ -376,13 +412,13 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         roles.mkdir(parents=True, exist_ok=True)
         (roles / f"{name}.json").write_text(json.dumps(obj))
 
-    def route(self, billing="local", name="mock"):
+    def route(self, billing="local", name="mock", stream=False):
         return {
             "name": name,
             "base_url": f"http://127.0.0.1:{self.port}/v1",
             "model": "mock",
             "billing": billing,
-            "stream": False,
+            "stream": stream,
         }
 
     def view(self, read, write=None, timeout_seconds=5, max_output_bytes=65536):
@@ -2713,6 +2749,117 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 self.assertEqual(after["tail"], {"kind": "clean"})
                 self.assertEqual(after["records"], before["records"])
 
+    def test_continuation_route_stream_setting_revalidated(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        route_false = self.route(stream=False)
+        Handler.reset({"stream false first": [final("false first answer")]})
+        self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    "stream false first",
+                    route_false,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        thread_false = lead / "helpers" / "one"
+        before = self.rust_read(thread_false)
+        self.assertEqual(
+            before["records"][1]["route"].get("settings"), {}
+        )
+        Handler.reset({})
+        proc = self.run_worker(
+            job(
+                lead,
+                "one",
+                "stream true rejected",
+                self.route(stream=True),
+                role="look",
+                lead_role="look",
+                config_dir=config,
+                changes=False,
+            )
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stderr)["error"],
+            'route "mock" does not match the recorded route; '
+            "nothing was sent",
+        )
+        self.assertEqual(Handler.seen, [])
+        after = self.rust_read(thread_false)
+        self.assertTrue(after["ok"], after)
+        self.assertEqual(after["tail"], {"kind": "clean"})
+        self.assertEqual(after["records"], before["records"])
+
+        route_true = self.route(stream=True)
+        Handler.reset({"stream true first": [final("true first answer")]})
+        self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "streamy",
+                    "stream true first",
+                    route_true,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        thread_true = lead / "helpers" / "streamy"
+        first_true = self.rust_read(thread_true)
+        self.assertEqual(
+            first_true["records"][1]["route"].get("settings"),
+            {"stream": True},
+        )
+        Handler.reset({"stream true second": [final("true second answer")]})
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "streamy",
+                    "stream true second",
+                    route_true,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        sub = self.subagent(result, "streamy")
+        self.assertEqual(sub["state"], "finished", sub)
+        self.assertEqual(sub["answer"], "true second answer", sub)
+        self.assertEqual(sub["requests"], 1, sub)
+        self.assertEqual(len(Handler.seen_for("stream true second")), 1)
+        r = self.rust_read(thread_true)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            sum(1 for rec in r["records"] if rec["kind"] == "terms"), 1
+        )
+        self.assert_request_checks(thread_true, 2)
+
     def test_continuation_writable_thread_keeps_writes(self):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
@@ -2768,7 +2915,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     role="look",
                     lead_role="look",
                     config_dir=config,
-                    changes=False,
+                    changes=True,
                 )
             ],
         )
@@ -2801,6 +2948,153 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             r["ending"],
             {"state": "finished", "why": None, "by_user": False},
         )
+
+    def test_continuation_rejects_writable_thread_changes_false(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        route = self.route()
+        Handler.reset({"first writable": [final("first writable answer")]})
+        self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    "first writable",
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=True,
+                )
+            ],
+        )
+        thread_dir = lead / "helpers" / "one"
+        before = self.rust_read(thread_dir)
+        Handler.reset({})
+        proc = self.run_worker(
+            job(
+                lead,
+                "one",
+                "rejected writable continuation",
+                route,
+                role="look",
+                lead_role="look",
+                config_dir=config,
+                changes=False,
+            )
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stderr)["error"],
+            'subagent "one" is writable; use a new subagent name '
+            "to change write access",
+        )
+        self.assertEqual(Handler.seen, [])
+        after = self.rust_read(thread_dir)
+        self.assertTrue(after["ok"], after)
+        self.assertEqual(after["tail"], {"kind": "clean"})
+        self.assertEqual(after["records"], before["records"])
+
+    def test_continuation_write_access_bypass_cannot_escape_sub02(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        route = self.route()
+        Handler.reset({"first writable": [final("first writable answer")]})
+        self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    "first writable",
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=True,
+                )
+            ],
+        )
+        thread_dir = lead / "helpers" / "one"
+        before = self.rust_read(thread_dir)
+        Handler.reset(
+            {
+                "attempt escape": [
+                    tool_response(
+                        [
+                            exec_call(
+                                "call_escape",
+                                "printf escaped > escaped.txt",
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("should not be reached", cost="0.000002"),
+                ],
+                "readonly peer": [final("peer answer", cost="0.000001")],
+            }
+        )
+        result = self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    "attempt escape",
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                ),
+                job(
+                    lead,
+                    "two",
+                    "readonly peer",
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                ),
+            ],
+            maxc=2,
+        )
+        rejected = self.subagent(result, "one")
+        self.assertEqual(rejected["state"], "not sent", rejected)
+        self.assertEqual(
+            rejected["why"],
+            'subagent "one" is writable; use a new subagent name '
+            "to change write access",
+        )
+        peer = self.subagent(result, "two")
+        self.assertEqual(peer["state"], "finished", peer)
+        self.assertFalse((work / "escaped.txt").exists())
+        self.assertEqual(Handler.seen_for("attempt escape"), [])
+        self.assertEqual(Handler.take_errors(), [])
+        after = self.rust_read(thread_dir)
+        self.assertTrue(after["ok"], after)
+        self.assertEqual(after["tail"], {"kind": "clean"})
+        self.assertEqual(after["records"], before["records"])
 
     def test_continuation_read_only_thread_stays_read_only(self):
         lead, dirs = self.new_lead(("work",))
@@ -2857,7 +3151,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     role="look",
                     lead_role="look",
                     config_dir=config,
-                    changes=True,
+                    changes=False,
                 )
             ],
         )
@@ -2887,6 +3181,62 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             r["ending"],
             {"state": "finished", "why": None, "by_user": False},
         )
+
+    def test_continuation_rejects_read_only_thread_changes_true(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=5),
+            },
+        )
+        route = self.route()
+        Handler.reset({"first readonly": [final("first readonly answer")]})
+        self.run_lead(
+            lead,
+            [
+                job(
+                    lead,
+                    "one",
+                    "first readonly",
+                    route,
+                    role="look",
+                    lead_role="look",
+                    config_dir=config,
+                    changes=False,
+                )
+            ],
+        )
+        thread_dir = lead / "helpers" / "one"
+        before = self.rust_read(thread_dir)
+        Handler.reset({})
+        proc = self.run_worker(
+            job(
+                lead,
+                "one",
+                "rejected read-only continuation",
+                route,
+                role="look",
+                lead_role="look",
+                config_dir=config,
+                changes=True,
+            )
+        )
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertEqual(
+            json.loads(proc.stderr)["error"],
+            'subagent "one" is read-only; use a new subagent name '
+            "to change write access",
+        )
+        self.assertEqual(Handler.seen, [])
+        after = self.rust_read(thread_dir)
+        self.assertTrue(after["ok"], after)
+        self.assertEqual(after["tail"], {"kind": "clean"})
+        self.assertEqual(after["records"], before["records"])
 
     def test_continuation_uses_recorded_system_and_folder(self):
         lead, dirs = self.new_lead(("work", "other"))
@@ -3082,7 +3432,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 role="look",
                 lead_role="look",
                 config_dir=config,
-                changes=False,
+                changes=True,
             )
         )
         self.assertEqual(proc.returncode, 1, proc.stderr)
@@ -3494,11 +3844,16 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             r = self.rust_read(lead / "helpers" / name)
             self.assertTrue(r["ok"], r)
             self.assertEqual(r["tail"], {"kind": "clean"})
+            thread_id = r["records"][0]["thread"]
+            self.assertEqual(len(thread_id), 32)
             ids = [
                 rec["id"]
                 for rec in r["records"]
                 if rec["kind"] == "intent"
             ]
+            for intent_id in ids:
+                self.assertLessEqual(len(intent_id), 64, intent_id)
+                self.assertIn(thread_id, intent_id)
             by_journal[name] = set(ids)
             self.assertEqual(len(ids), 3, ids)
             all_ids.extend(ids)
