@@ -37,8 +37,10 @@ Ask the owner before you do any of the following.
 - Read or use credentials or account sign-ins.
 - Add a dependency, weaken a guarantee, or raise a default spending limit.
 - Commit an executable file without corresponding source, a file with no SPDX
-  license identifier, or a file under a license expression with any term that is
-  not in `ALLOWED_SPDX_TOKENS` in `scripts/check_deps.py`.
+  license identifier, or a file under a license expression containing a license
+  term that is not in `ALLOWED_SPDX_TOKENS` in `scripts/check_deps.py`.
+  Operators such as `AND`, `OR`, and `WITH` are not license terms and do not
+  need to appear in the list.
 - Start an unrequested goal from DESIGN.md.
 - Delete user data, remove untracked files or branches you did not create, or
   discard another session's work. You can remove obsolete tracked code within
@@ -52,11 +54,11 @@ Ask the owner before you do any of the following.
 Approval covers the authorized task. Do not ask again within that scope.
 
 Research, planning, implementation, committing, pushing, and publication are
-separate activities. Permission for one does not include the others, except that
-a request to change the repository includes the commits and pushes described in
-[Workflow](#workflow), unless the owner limits the request. A request that names
-only one activity, such as committing, grants only that activity. A request to
-investigate or plan does not permit changes.
+separate activities. Permission for one does not include the others. A request
+that names only committing, pushing, or publication, such as "commit this fix",
+grants only that named activity. A request to change the repository includes the
+commits and pushes described in [Workflow](#workflow) unless the owner limits
+the request. A request to investigate or plan does not permit changes.
 
 An unrelated message from the owner does not approve a pending proposal.
 
