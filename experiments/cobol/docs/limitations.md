@@ -231,10 +231,9 @@ job's own limits.
   rather than assumed ready). Route parse diagnostics retain semantic wording
   rather than serde line/column text.
 - Still not ported: full route file loading in the provider/lead loop (the
-  worker job still takes a direct route object),
-  and selection/suggestions, subagent offers/specialists, route readiness and
-  credential-key scanning, and UI/editing helpers. See
-  `docs/role-resolution-plan.md`. Worker role policy uses supplied
+  worker job still takes a direct route object), subscription/Claude Code and
+  priced-route offer readiness, credential-file validation, and UI/editing
+  helpers. See `docs/role-resolution-plan.md`. Worker role policy uses supplied
   `route_name`/`billing` rather than loading route files, and derives project
   opt-in root from the specialist role file path. Duplicate-key diagnostics
   omit the key name and line/column; other schema diagnostics use semantic
@@ -275,6 +274,7 @@ job's own limits.
 
 ## Not ported
 
-Role/route file selection and offers, MCP/custom tools, web retrieval, search,
-thread navigation/CLI commands, deletion, fork, undo, context shortening, and
-Claude Code transport are not ported. See `docs/parity-matrix.md`.
+Online subagent offers, MCP/custom tools, web retrieval, search, thread
+navigation/CLI commands, deletion, fork, undo, user-requested shortening, and
+Claude Code transport are not ported. Lead role settings and local offers are
+implemented with fail-closed gaps listed above. See `docs/parity-matrix.md`.

@@ -630,10 +630,30 @@ and `CONFIG-STOP-VALIDATE`:
   briefs, access descriptions, and limit intersection.
 - Added `ROLE-LAST-OPTION-PRESENCE` so settings can preserve whether stop and
   limits were explicitly configured. Differential Rust `role-settings` command
-  and 8 differential tests compare the full canonical settings JSON.
+  and differential tests compare the projected settings JSON (including
+  `config_dir`; `search` is always null for supported roles).
 
 Fail-closed gaps recorded in this milestone: web/search subagents, clarify,
 MCP/custom tools, subscription/Claude Code routes, priced-route offer text, and
 credential-file validation (local/metered routes with credential files are
 excluded from offers rather than guessed ready). Route-file parse diagnostics
 retain the existing semantic-wording limitation.
+
+### Independent Mistral 5 Flash review and fixes
+
+Mistral 5 Flash reviewed `4751ca0` and found material defects, fixed before
+push with regression tests (`tests/test_role_settings.py` now 11 tests):
+
+| Finding | Fix |
+| --- | --- |
+| Search credential scan overwrote existence flag with return code | Separate existence variable; scan runs only when `sp_file_exists` returns 0 and exists=1. |
+| Uppercase `.JSON` extensions and uppercase host/suggestion lowercase conversion broken (`MOVE numeric TO char`) | Use `FUNCTION CHAR` after ordinal arithmetic; digit bounds corrected to `FUNCTION ORD` 49..58. |
+| Credential string extraction errors ignored | Key scan fails closed on JSON string errors/overlong keys. |
+| Default paid-route exclusion used `CONTINUE` as a loop skip | Explicit skip flag so excluded routes are not offered. |
+| Limits bounds unvalidated | All six `limits.*` ranges validated with Rust wording before specialist narrowing. |
+| Loopback parser diverged on port 9, empty port, `[::1]`, uppercase `LOCALHOST`, and long URLs | Bounded authority parsing with nonempty digit ports, `[::1]` bracket index, uppercase conversion, and 4 KiB buffers. |
+| Suggestion candidate table written before capacity check | Capacity check before table access; overflow fails with `resource_limit`. |
+| Specialist purpose/effort/route output buffer overflows | Explicit `resource_limit` failures or widened bounded buffers; route JSON copied directly with output bounds. |
+| Route-file diagnostics initialized with numeric zero and readiness lengths wrong | `SPACES` initialization and trimmed note lengths. |
+| Documentation claimed full settings parity and contradicted README/limitations | Docs narrowed to projected settings and explicit fail-closed gaps. |
+

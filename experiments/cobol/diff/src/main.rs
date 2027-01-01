@@ -1188,6 +1188,7 @@ fn main() {
                         "route_name": route_name,
                         "config": {
                             "route_name": route_name,
+                            "config_dir": cfg.config_dir,
                             "route": route,
                             "system_prompt": cfg.system_prompt,
                             "view": view,

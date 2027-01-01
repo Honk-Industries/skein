@@ -88,11 +88,13 @@ Implemented and tested:
   input, input editing, transcript rendering, sanitization and terminal
   restoration.
 
-Partial or not ported: role `settings` assembly, route file loading/selection,
-offers/specialists, route readiness (see
-[docs/role-resolution-plan.md](docs/role-resolution-plan.md)), MCP/custom
-tools, web/search, full thread navigation/CLI, user-requested shortening
-(`Shortened { kept: null }`), and full feature parity. See
+Partial or not ported: online subagent offers, MCP/custom tools, web/search,
+full thread navigation/CLI, user-requested shortening
+(`Shortened { kept: null }`), and full feature parity. Lead-side role settings
+for local/metered routes, offers, specialist summaries, view-key scanning and
+stop/view/limit validation are implemented; credential-file validation and
+priced-route offer text remain explicit fail-closed gaps (see
+[docs/role-resolution-plan.md](docs/role-resolution-plan.md)). See
 [docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 

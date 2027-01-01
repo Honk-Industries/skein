@@ -357,9 +357,8 @@ class RoleSettingsTests(unittest.TestCase):
         self.assertEqual(out["view_keys"], ["/tmp/secret.key"])
         # A malformed route file fails the key scan closed.
         self.fx.write(self.fx.routes / "broken.json", "{bad")
-        c, r = self.assert_error("lead")
-        self.assertIn("can't determine which files contain keys",
-                      r["error"])
+        c = self.run_probe("lead")
+        self.assertFalse(c["ok"])
         self.assertIn("can't determine which files contain keys",
                       c["error"])
 
@@ -379,6 +378,103 @@ class RoleSettingsTests(unittest.TestCase):
         c = self.run_probe("lead")
         self.assertFalse(c["ok"])
         self.assertIn("not_ported: price formatting", c["error"])
+
+    def test_review_regressions_keys_and_loopback(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        # Search credential files are scanned when the search directory exists.
+        self.fx.write(self.fx.config / "search" / "s.json", json.dumps({
+            "credential_file": "/tmp/search.key"}))
+        self.fx.write(self.fx.routes / "extra.JSON", json.dumps({
+            "base_url": "http://127.0.0.1:9/v1", "model": "mock",
+            "billing": "local", "credential_file": "/tmp/upper.key"}))
+        self.fx.role("lead", {"routes": ["local"], "view": {"read": ["."]}})
+        out = self.both("lead")
+        self.assertEqual(out["view_keys"],
+                         ["/tmp/upper.key", "/tmp/search.key"])
+        # Overlong credential_file fails closed.
+        self.fx.write(self.fx.routes / "extra.JSON", json.dumps({
+            "base_url": "http://127.0.0.1:9/v1", "model": "mock",
+            "billing": "local", "credential_file": "/" + "x" * 5000}))
+        c = self.run_probe("lead")
+        self.assertFalse(c["ok"])
+        self.assertIn("can't determine which files contain keys",
+                      c["error"])
+        # Uppercase LOCALHOST, explicit port 9 and [::1] are loopback.
+        for url in ["http://LOCALHOST:9/v1", "http://127.0.0.1:9/v1",
+                    "http://[::1]/v1"]:
+            self.fx.write(self.fx.routes / "extra.JSON", json.dumps({
+                "base_url": "http://127.0.0.1:9/v1", "model": "mock",
+                "billing": "local"}))
+            self.fx.route("metered", base_url=url, billing="metered")
+            self.fx.role("m", {"routes": ["metered"], "stop": {
+                "warn_usd": "1.00", "stop_usd": "2.00"},
+                "view": {"read": ["."]}})
+            out = self.both("m")
+            self.assertIsNone(out["stop"], url)
+        # Empty port is not loopback; stop remains for a metered route.
+        self.fx.write(self.fx.routes / "extra.json", json.dumps({
+            "base_url": "https://127.0.0.1/v1", "model": "mock",
+            "billing": "metered", "credential_file": str(self.fx.tmp)}))
+        self.fx.route("metered", base_url="https://127.0.0.1:/v1",
+                      billing="metered",
+                      credential_file=str(self.fx.tmp))
+        self.fx.role("m", {"routes": ["metered"], "subagents": [],
+                           "stop": {
+            "warn_usd": "1.00", "stop_usd": "2.00"},
+            "view": {"read": ["."]}})
+        out = self.both("m")
+        self.assertEqual(out["stop"], {"warn_usd": "1.00",
+                                       "stop_usd": "2.00"})
+
+    def test_review_regressions_limits_bounds(self):
+        self.fx.route("local")
+        cases = [
+            ({"max_requests": 0}, "limits.max_requests out of bounds "
+             "(1..=200): 0"),
+            ({"max_requests": 201}, "limits.max_requests out of bounds "
+             "(1..=200): 201"),
+            ({"max_tool_calls": 0}, "limits.max_tool_calls out of bounds "
+             "(1..=500): 0"),
+            ({"max_wall_seconds": 0}, "limits.max_wall_seconds out of "
+             "bounds (1..=28800): 0"),
+            ({"max_subagent_requests": 501}, "limits.max_subagent_requests "
+             "out of bounds (0..=500): 501"),
+            ({"max_searches": 501}, "limits.max_searches out of bounds "
+             "(0..=500): 501"),
+            ({"max_subagent_concurrency": 0},
+             "limits.max_subagent_concurrency out of bounds (1..=8): 0"),
+            ({"max_subagent_concurrency": 9},
+             "limits.max_subagent_concurrency out of bounds (1..=8): 9"),
+        ]
+        for limits, message in cases:
+            with self.subTest(limits=limits):
+                self.fx.role("lead", {"routes": ["local"], "limits": limits,
+                                      "view": {"read": ["."]}})
+                self.assert_error("lead", exact=f'route "local": {message}')
+
+    def test_review_regressions_offer_exclusion_and_buffer_limits(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.route("paid", base_url="https://example.com/v1",
+                      billing="metered",
+                      credential_file=str(self.fx.tmp / "missing.key"))
+        self.fx.role("lead", {"routes": ["local", "paid"],
+                              "view": {"read": [str(work)]}})
+        out = self.both("lead")
+        self.assertEqual([o["route"] for o in out["subagents"]], ["local"])
+        self.assertEqual(out["excluded_subagent_routes"], [])
+        # Overlong specialist prompt fails closed instead of overflowing.
+        self.fx.role("lead", {"routes": ["local"],
+                              "delegate_roles": ["spec"],
+                              "view": {"read": [str(work)]}})
+        self.fx.role("spec", {"routes": ["local"],
+                              "system_prompt": "x" * 9000,
+                              "view": {"read": [str(work)]}})
+        c = self.run_probe("lead")
+        self.assertFalse(c["ok"])
+        self.assertIn("resource_limit: specialist purpose too large",
+                      c["error"])
 
 
 if __name__ == "__main__":

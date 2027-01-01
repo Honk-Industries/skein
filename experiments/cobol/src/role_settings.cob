@@ -33,7 +33,7 @@
        01 RS-OUT PIC X(4194304).
        01 RS-OUTLEN PIC S9(9) COMP-5.
        01 RS-OUTMAX PIC S9(9) COMP-5 VALUE 4194304.
-       01 RS-LIT PIC X(1024).
+       01 RS-LIT PIC X(8192).
        01 RS-LITLEN PIC S9(9) COMP-5.
        01 RS-ERR PIC X(512).
        01 RS-JERR PIC X(32).
@@ -315,7 +315,7 @@
        01 RS-PART-PRESENT PIC S9(4) COMP-5.
        01 RS-PART PIC X(8192).
        01 RS-PARTLEN PIC S9(9) COMP-5.
-       01 RS-EFF-PART PIC X(4096).
+       01 RS-EFF-PART PIC X(8192).
        01 RS-EFF-PARTLEN PIC S9(9) COMP-5.
        01 RS-LIM-PART PIC X(512).
        01 RS-LIM-PARTLEN PIC S9(9) COMP-5.
@@ -332,6 +332,8 @@
        01 RS-SCAN-ERR PIC X(512).
        01 RS-SCAN-ERRLEN PIC S9(9) COMP-5.
        01 RS-KEY-DUP PIC S9(4) COMP-5.
+       01 RS-SKIP PIC S9(4) COMP-5.
+       01 RS-SUGGEST-LIMIT PIC S9(4) COMP-5.
        01 RS-ARR-COUNT PIC S9(9) COMP-5.
        01 RS-OI PIC S9(9) COMP-5.
        01 RS-SI PIC S9(9) COMP-5.
@@ -500,11 +502,11 @@
        01 KS-J PIC S9(9) COMP-5.
        01 KS-N PIC S9(9) COMP-5.
        01 KS-OK PIC S9(9) COMP-5.
-       01 KS-AUTH PIC X(1024).
+       01 KS-AUTH PIC X(4096).
        01 KS-AUTHLEN PIC S9(9) COMP-5.
-       01 KS-HOST PIC X(1024).
+       01 KS-HOST PIC X(4096).
        01 KS-HOSTLEN PIC S9(9) COMP-5.
-       01 KS-PORT PIC X(64).
+       01 KS-PORT PIC X(4096).
        01 KS-PORTLEN PIC S9(9) COMP-5.
        01 KS-CH PIC X.
        01 KS-ORD PIC S9(9) COMP-5.
@@ -550,6 +552,9 @@
            END-IF
            IF RS-FAIL = 0
               PERFORM RS-LOAD-CHOSEN-ROUTE
+           END-IF
+           IF RS-FAIL = 0
+              PERFORM RS-VALIDATE-LIMITS
            END-IF
            IF RS-FAIL = 0
               PERFORM RS-ASSEMBLE-OFFERS
@@ -1363,6 +1368,12 @@
               END-PERFORM
               IF RS-OK = 0
                  PERFORM RS-ROUTE-SUGGEST
+                 IF RS-SUGGEST-LIMIT = 1
+                    MOVE 1 TO RS-FAIL
+                    MOVE "resource_limit: too many route candidates"
+                      TO RS-ERR
+                    EXIT PARAGRAPH
+                 END-IF
                  MOVE 1 TO RS-FAIL
                  MOVE SPACES TO RS-ERR
                  MOVE 1 TO RS-N
@@ -1435,7 +1446,7 @@
            END-IF.
 
        RS-ROUTE-SUGGEST.
-           MOVE 0 TO RS-SUGGEST-PRESENT
+           MOVE 0 TO RS-SUGGEST-PRESENT RS-SUGGEST-LIMIT
            MOVE SPACES TO RS-SUGGEST
            MOVE 0 TO RS-SUGGESTLEN
            MOVE RS-ROUTE-IN(1:RS-ROUTE-INLEN) TO RS-Q(1:RS-ROUTE-INLEN)
@@ -1493,7 +1504,7 @@
               MOVE FUNCTION ORD(RS-QCH) TO RS-QORD
               IF RS-QORD >= 66 AND RS-QORD <= 91
                  COMPUTE RS-QORD = RS-QORD + 32
-                 MOVE RS-QORD TO RS-QCH
+                 MOVE FUNCTION CHAR(RS-QORD) TO RS-QCH
                  MOVE RS-QCH TO RS-Q(RS-I:1)
               END-IF
            END-PERFORM.
@@ -1544,8 +1555,6 @@
                        MOVE KS-NAME(1:KS-STEMLEN)
                          TO KS-STEM(1:KS-STEMLEN)
                        IF KS-STEMLEN > 0
-                          MOVE KS-STEMLEN TO RS-CAND-LEN(
-                             RS-CAND-COUNT + 1)
                           MOVE 0 TO RS-OK
                           PERFORM VARYING RS-J FROM 1 BY 1
                              UNTIL RS-J > RS-CAND-COUNT OR RS-OK = 1
@@ -1556,13 +1565,17 @@
                                 MOVE 1 TO RS-OK
                              END-IF
                           END-PERFORM
-                          IF RS-OK = 0 AND RS-CAND-COUNT < 128
-                             ADD 1 TO RS-CAND-COUNT
-                             MOVE KS-STEMLEN TO
-                               RS-CAND-LEN(RS-CAND-COUNT)
-                             MOVE KS-STEM(1:KS-STEMLEN) TO
-                               RS-CAND-TEXT(RS-CAND-COUNT)
-                                 (1:KS-STEMLEN)
+                          IF RS-OK = 0
+                             IF RS-CAND-COUNT < 128
+                                ADD 1 TO RS-CAND-COUNT
+                                MOVE KS-STEMLEN TO
+                                  RS-CAND-LEN(RS-CAND-COUNT)
+                                MOVE KS-STEM(1:KS-STEMLEN) TO
+                                  RS-CAND-TEXT(RS-CAND-COUNT)
+                                    (1:KS-STEMLEN)
+                             ELSE
+                                MOVE 1 TO RS-SUGGEST-LIMIT
+                             END-IF
                           END-IF
                        END-IF
                     END-IF
@@ -1603,7 +1616,7 @@
               MOVE FUNCTION ORD(RS-QCH) TO RS-QORD
               IF RS-QORD >= 66 AND RS-QORD <= 91
                  COMPUTE RS-QORD = RS-QORD + 32
-                 MOVE RS-QORD TO RS-QCH
+                 MOVE FUNCTION CHAR(RS-QORD) TO RS-QCH
                  MOVE RS-QCH TO RS-TOK(RS-J:1)
               END-IF
            END-PERFORM.
@@ -1697,7 +1710,7 @@
               MOVE FUNCTION ORD(RS-QCH) TO RS-QORD
               IF RS-QORD >= 66 AND RS-QORD <= 91
                  COMPUTE RS-QORD = RS-QORD + 32
-                 MOVE RS-QORD TO RS-QCH
+                 MOVE FUNCTION CHAR(RS-QORD) TO RS-QCH
                  MOVE RS-QCH TO RS-LEV-A(RS-J:1)
               END-IF
            END-PERFORM.
@@ -1740,7 +1753,7 @@
 
        RS-APPEND-ERR.
            MOVE 0 TO RS-LITLEN
-           PERFORM VARYING RS-AJ FROM 1024 BY -1
+           PERFORM VARYING RS-AJ FROM 8192 BY -1
               UNTIL RS-AJ < 1
               IF RS-LIT(RS-AJ:1) NOT = SPACE
                  MOVE RS-AJ TO RS-LITLEN
@@ -1921,7 +1934,7 @@
            EXIT.
 
        RS-ROUTE-FILE-ERR.
-           MOVE 0 TO RM-ERRTEXT
+           MOVE SPACES TO RM-ERRTEXT
            MOVE 0 TO RM-ERRTEXTLEN
            PERFORM RS-SHORT-PATH
            IF RS-RC = 2
@@ -1960,7 +1973,7 @@
 
        RS-APPEND-TO-RMERR.
            MOVE 0 TO RS-LITLEN
-           PERFORM VARYING RS-AJ FROM 1024 BY -1 UNTIL RS-AJ < 1
+           PERFORM VARYING RS-AJ FROM 8192 BY -1 UNTIL RS-AJ < 1
               IF RS-LIT(RS-AJ:1) NOT = SPACE
                  MOVE RS-AJ TO RS-LITLEN
                  EXIT PERFORM
@@ -2233,7 +2246,7 @@
               MOVE 1 TO RM-READY-STATE
               MOVE "not_ported: Claude Code route readiness"
                 TO RM-READY-NOTE
-              MOVE 43 TO RM-READY-NOTELEN
+              PERFORM RS-TRIM-READY-NOTE
               EXIT PARAGRAPH
            END-IF
            IF RM-BILLINGLEN = 5 AND RM-BILLING(1:5) = "local"
@@ -2243,7 +2256,7 @@
                    TO RM-READY-NOTE
                  MOVE " is not available" TO RS-LIT
                  PERFORM RS-APPEND-READY-NOTE
-                 MOVE 57 TO RM-READY-NOTELEN
+                 PERFORM RS-TRIM-READY-NOTE
               END-IF
               EXIT PARAGRAPH
            END-IF
@@ -2252,7 +2265,7 @@
                  MOVE 2 TO RM-READY-STATE
                  MOVE "API key and balance not verified offline"
                    TO RM-READY-NOTE
-                 MOVE 44 TO RM-READY-NOTELEN
+                 PERFORM RS-TRIM-READY-NOTE
                  EXIT PARAGRAPH
               END-IF
               CALL "sp_file_exists" USING RM-CRED RM-CREDLEN
@@ -2265,7 +2278,7 @@
                     RM-CRED(RM-CREDLEN - 13:14) = "/openrouter.key"
                     MOVE "save the key with: skein login openrouter"
                       TO RM-READY-NOTE
-                    MOVE 45 TO RM-READY-NOTELEN
+                    PERFORM RS-TRIM-READY-NOTE
                  ELSE
                     STRING "the key file is missing: "
                       RM-CRED(1:RM-CREDLEN)
@@ -2287,13 +2300,89 @@
                 TO RM-READY-NOTE
               MOVE " is not available" TO RS-LIT
               PERFORM RS-APPEND-READY-NOTE
-              MOVE 57 TO RM-READY-NOTELEN
+              PERFORM RS-TRIM-READY-NOTE
               EXIT PARAGRAPH
            END-IF
            MOVE 1 TO RM-READY-STATE
            MOVE "not_ported: subscription route readiness"
              TO RM-READY-NOTE
-           MOVE 42 TO RM-READY-NOTELEN.
+           PERFORM RS-TRIM-READY-NOTE.
+
+       RS-VALIDATE-LIMITS.
+           IF RS-LIMITS-PRESENT NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF RS-LIM-REQ < 1 OR RS-LIM-REQ > 200
+              MOVE 1 TO RS-FAIL
+              MOVE RS-LIM-REQ TO RS-FMT-VAL
+              PERFORM RS-FMT-NUM
+              MOVE SPACES TO RS-ERR
+              STRING 'route "' RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
+                '": limits.max_requests out of bounds (1..=200): '
+                RS-FMT-S(1:RS-FMT-SLEN)
+                DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+              EXIT PARAGRAPH
+           END-IF
+           IF RS-LIM-TOOL < 1 OR RS-LIM-TOOL > 500
+              MOVE 1 TO RS-FAIL
+              MOVE RS-LIM-TOOL TO RS-FMT-VAL
+              PERFORM RS-FMT-NUM
+              MOVE SPACES TO RS-ERR
+              STRING 'route "' RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
+                '": limits.max_tool_calls out of bounds (1..=500): '
+                RS-FMT-S(1:RS-FMT-SLEN)
+                DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+              EXIT PARAGRAPH
+           END-IF
+           IF RS-LIM-WALL < 1 OR RS-LIM-WALL > 28800
+              MOVE 1 TO RS-FAIL
+              MOVE RS-LIM-WALL TO RS-FMT-VAL
+              PERFORM RS-FMT-NUM
+              MOVE SPACES TO RS-ERR
+              STRING 'route "' RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
+                '": limits.max_wall_seconds out of bounds '
+                '(1..=28800): ' RS-FMT-S(1:RS-FMT-SLEN)
+                DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+              EXIT PARAGRAPH
+           END-IF
+           IF RS-LIM-SUBREQ < 0 OR RS-LIM-SUBREQ > 500
+              MOVE 1 TO RS-FAIL
+              MOVE RS-LIM-SUBREQ TO RS-FMT-VAL
+              PERFORM RS-FMT-NUM
+              MOVE SPACES TO RS-ERR
+              STRING 'route "' RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
+                '": limits.max_subagent_requests out of bounds '
+                '(0..=500): ' RS-FMT-S(1:RS-FMT-SLEN)
+                DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+              EXIT PARAGRAPH
+           END-IF
+           IF RS-LIM-SEARCH < 0 OR RS-LIM-SEARCH > 500
+              MOVE 1 TO RS-FAIL
+              MOVE RS-LIM-SEARCH TO RS-FMT-VAL
+              PERFORM RS-FMT-NUM
+              MOVE SPACES TO RS-ERR
+              STRING 'route "' RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
+                '": limits.max_searches out of bounds (0..=500): '
+                RS-FMT-S(1:RS-FMT-SLEN)
+                DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+              EXIT PARAGRAPH
+           END-IF
+           IF RS-LIM-CONC < 1 OR RS-LIM-CONC > 8
+              MOVE 1 TO RS-FAIL
+              MOVE RS-LIM-CONC TO RS-FMT-VAL
+              PERFORM RS-FMT-NUM
+              MOVE SPACES TO RS-ERR
+              STRING 'route "' RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
+                '": limits.max_subagent_concurrency out of bounds '
+                '(1..=8): ' RS-FMT-S(1:RS-FMT-SLEN)
+                DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+           END-IF.
 
        RS-ASSEMBLE-OFFERS.
            MOVE 0 TO RS-OFFER-COUNT RS-EXCL-COUNT
@@ -2334,27 +2423,30 @@
               IF RM-ERRKIND NOT = 0
                  CONTINUE
               ELSE
+                 MOVE 0 TO RS-SKIP
                  IF RS-SUB-PRESENT = 0 AND RM-SPENDS-MONEY = 1
                     IF RM-NAMELEN NOT = RS-ROUTE-NAMELEN OR
                        RM-NAME(1:RM-NAMELEN) NOT =
                        RS-ROUTE-NAME(1:RS-ROUTE-NAMELEN)
-                       CONTINUE
+                       MOVE 1 TO RS-SKIP
                     END-IF
                  END-IF
-                 IF RM-READY-STATE = 1
-                    PERFORM RS-ADD-EXCLUDED
-                 ELSE
-                    IF RM-PRICE-PRESENT = 1
-                       MOVE 1 TO RS-FAIL
-                       MOVE SPACES TO RS-ERR
-                       STRING 'not_ported: price formatting for route "'
-                         RM-NAME(1:RM-NAMELEN)
-                         '" is not available'
-                         DELIMITED BY SIZE INTO RS-ERR
-                       END-STRING
+                 IF RS-SKIP = 0
+                    IF RM-READY-STATE = 1
+                       PERFORM RS-ADD-EXCLUDED
                     ELSE
-                       PERFORM RS-BUILD-OFFER-WORDS
-                       PERFORM RS-ADD-OFFER
+                       IF RM-PRICE-PRESENT = 1
+                          MOVE 1 TO RS-FAIL
+                          MOVE SPACES TO RS-ERR
+                          STRING 'not_ported: price formatting for '
+                            'route "' RM-NAME(1:RM-NAMELEN)
+                            '" is not available'
+                            DELIMITED BY SIZE INTO RS-ERR
+                          END-STRING
+                       ELSE
+                          PERFORM RS-BUILD-OFFER-WORDS
+                          PERFORM RS-ADD-OFFER
+                       END-IF
                     END-IF
                  END-IF
               END-IF
@@ -2414,6 +2506,14 @@
                     ADD 1 TO RS-N
                  END-IF
                  IF RM-EF-LEN(RS-J) > 0
+                    IF RS-N + RM-EF-LEN(RS-J) - 1 > 8192
+                       MOVE 1 TO RS-FAIL
+                       MOVE SPACES TO RS-ERR
+                       STRING "resource_limit: offer effort text"
+                         " too large" DELIMITED BY SIZE INTO RS-ERR
+                       END-STRING
+                       EXIT PARAGRAPH
+                    END-IF
                     MOVE RM-EF-TEXT(RS-J)(1:RM-EF-LEN(RS-J))
                       TO RS-EFF-PART(RS-N:RM-EF-LEN(RS-J))
                     ADD RM-EF-LEN(RS-J) TO RS-N
@@ -2431,13 +2531,20 @@
 
        RS-WORD-APPEND.
            IF RM-WORDSLEN > 0 AND RS-LITLEN > 0
-              IF RM-WORDSLEN + 2 + RS-LITLEN <= 4096
-                 MOVE "; " TO RM-WORDS(RM-WORDSLEN + 1:2)
-                 ADD 2 TO RM-WORDSLEN
+              IF RM-WORDSLEN + 2 + RS-LITLEN > 4096
+                 MOVE 1 TO RS-FAIL
+                 MOVE "resource_limit: offer text too large" TO RS-ERR
+                 EXIT PARAGRAPH
               END-IF
+              MOVE "; " TO RM-WORDS(RM-WORDSLEN + 1:2)
+              ADD 2 TO RM-WORDSLEN
            END-IF
-           IF RS-LITLEN > 0 AND
-              RM-WORDSLEN + RS-LITLEN <= 4096
+           IF RS-LITLEN > 0
+              IF RM-WORDSLEN + RS-LITLEN > 4096
+                 MOVE 1 TO RS-FAIL
+                 MOVE "resource_limit: offer text too large" TO RS-ERR
+                 EXIT PARAGRAPH
+              END-IF
               MOVE RS-LIT(1:RS-LITLEN)
                 TO RM-WORDS(RM-WORDSLEN + 1:RS-LITLEN)
               ADD RS-LITLEN TO RM-WORDSLEN
@@ -2594,6 +2701,9 @@
               MOVE SP-LIM-CONC TO EV-MAX-CONC
            END-IF
            PERFORM RS-SPEC-PURPOSE
+           IF RS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            IF EV-CAN-READ = 1 AND EV-CAN-WRITE = 1
               MOVE "read/write (single-writer)" TO EV-ACCESS
               MOVE 26 TO EV-ACCESSLEN
@@ -3378,15 +3488,16 @@
            MOVE SPACES TO EV-PURPOSE
            MOVE 0 TO EV-PURPOSELEN
            IF SP-ABOUT-PRESENT = 1 AND SP-ABOUT-LEN > 0
+              IF SP-ABOUT-LEN > 4096
+                 MOVE 1 TO RS-FAIL
+                 MOVE "resource_limit: specialist purpose too large"
+                   TO RS-ERR
+                 EXIT PARAGRAPH
+              END-IF
               MOVE 1 TO EV-PURPOSE-PRESENT
               MOVE SP-ABOUT-LEN TO EV-PURPOSELEN
-              IF SP-ABOUT-LEN <= 4096
-                 MOVE SP-ABOUT(1:SP-ABOUT-LEN)
-                   TO EV-PURPOSE(1:SP-ABOUT-LEN)
-              ELSE
-                 MOVE 4096 TO EV-PURPOSELEN
-                 MOVE SP-ABOUT(1:4096) TO EV-PURPOSE(1:4096)
-              END-IF
+              MOVE SP-ABOUT(1:SP-ABOUT-LEN)
+                TO EV-PURPOSE(1:SP-ABOUT-LEN)
            ELSE
               IF SP-SYS-PRESENT = 1 AND SP-SYS-LEN > 0
                  PERFORM RS-PURPOSE-FROM-SYS
@@ -3409,6 +3520,12 @@
            END-PERFORM
            IF RS-J = 0
               MOVE SP-SYS-LEN TO RS-J
+           END-IF
+           IF RS-J > 4096
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: specialist purpose too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
            END-IF
            MOVE SPACES TO RS-TMP-STR
            IF RS-J > 0
@@ -3480,12 +3597,16 @@
            MOVE X"E2809D" TO RS-QUOTE-OUT(RS-N:3)
            ADD 3 TO RS-N
            COMPUTE RS-QUOTE-OUTLEN = RS-N - 1
-           IF RS-QUOTE-OUTLEN <= 8192
-              MOVE SPACES TO EV-PURPOSE
-              MOVE RS-QUOTE-OUT(1:RS-QUOTE-OUTLEN)
-                TO EV-PURPOSE(1:RS-QUOTE-OUTLEN)
-              MOVE RS-QUOTE-OUTLEN TO EV-PURPOSELEN
-           END-IF.
+           IF RS-QUOTE-OUTLEN > 4096
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: specialist purpose too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO EV-PURPOSE
+           MOVE RS-QUOTE-OUT(1:RS-QUOTE-OUTLEN)
+             TO EV-PURPOSE(1:RS-QUOTE-OUTLEN)
+           MOVE RS-QUOTE-OUTLEN TO EV-PURPOSELEN.
 
        RS-SPEC-BRIEFS.
            MOVE SPACES TO EV-BRIEFS
@@ -3605,7 +3726,7 @@
 
        RS-SUMMARY-APPEND-LIT.
            MOVE 0 TO RS-LITLEN
-           PERFORM VARYING RS-AJ FROM 1024 BY -1 UNTIL RS-AJ < 1
+           PERFORM VARYING RS-AJ FROM 8192 BY -1 UNTIL RS-AJ < 1
               IF RS-LIT(RS-AJ:1) NOT = SPACE
                  MOVE RS-AJ TO RS-LITLEN
                  EXIT PERFORM
@@ -3863,9 +3984,9 @@
              TO KS-DIR(1:RS-CONFIGLEN)
            MOVE "/search" TO KS-DIR(RS-CONFIGLEN + 1:7)
            COMPUTE KS-DIRLEN = RS-CONFIGLEN + 7
-           CALL "sp_file_exists" USING KS-DIR KS-DIRLEN KS-RC
+           CALL "sp_file_exists" USING KS-DIR KS-DIRLEN RS-EXISTS
              RETURNING KS-RC
-           IF KS-RC = 1
+           IF KS-RC = 0 AND RS-EXISTS = 1
               PERFORM RS-SCAN-KEY-DIR
            END-IF.
 
@@ -3914,7 +4035,7 @@
                        MOVE FUNCTION ORD(KS-CH) TO KS-ORD
                        IF KS-ORD >= 66 AND KS-ORD <= 91
                           COMPUTE KS-ORD = KS-ORD + 32
-                          MOVE KS-ORD TO KS-CH
+                          MOVE FUNCTION CHAR(KS-ORD) TO KS-CH
                           MOVE KS-CH TO KS-EXT(KS-J:1)
                        END-IF
                     END-PERFORM
@@ -3984,6 +4105,14 @@
                                TO RS-ERR
                              EXIT PERFORM
                           END-IF
+                       ELSE
+                          MOVE 1 TO RS-FAIL
+                          MOVE SPACES TO RS-ERR
+                          STRING 'can''t determine which files contain '
+                            'keys: ' KS-FILE(1:KS-FILELEN)
+                            DELIMITED BY SIZE INTO RS-ERR
+                          END-STRING
+                          EXIT PERFORM
                        END-IF
                     END-IF
                  END-IF
@@ -4042,18 +4171,21 @@
               IF KS-N = 0
                  EXIT PARAGRAPH
               END-IF
-              IF KS-N = 4 AND KS-AUTH(2:3) = "::1"
+              IF KS-N = 5 AND KS-AUTH(2:3) = "::1"
                  IF KS-N = KS-AUTHLEN
                     MOVE 1 TO KS-LOOPBACK
                  ELSE
                     IF KS-AUTH(KS-N + 1:1) = ":"
+                       IF KS-N + 1 >= KS-AUTHLEN
+                          EXIT PARAGRAPH
+                       END-IF
                        MOVE 0 TO KS-OK
                        COMPUTE KS-J = KS-N + 2
                        PERFORM VARYING KS-I FROM KS-J BY 1
                           UNTIL KS-I > KS-AUTHLEN
                           MOVE KS-AUTH(KS-I:1) TO KS-CH
                           MOVE FUNCTION ORD(KS-CH) TO KS-ORD
-                          IF KS-ORD < 49 OR KS-ORD > 57
+                          IF KS-ORD < 49 OR KS-ORD > 58
                              MOVE 1 TO KS-OK
                           END-IF
                        END-PERFORM
@@ -4082,6 +4214,9 @@
                  MOVE KS-AUTH(1:KS-HOSTLEN) TO KS-HOST(1:KS-HOSTLEN)
               END-IF
               COMPUTE KS-PORTLEN = KS-AUTHLEN - KS-N
+              IF KS-PORTLEN <= 0
+                 EXIT PARAGRAPH
+              END-IF
               MOVE SPACES TO KS-PORT
               IF KS-PORTLEN > 0
                  MOVE KS-AUTH(KS-N + 1:KS-PORTLEN)
@@ -4097,7 +4232,7 @@
                  UNTIL KS-I > KS-PORTLEN
                  MOVE KS-PORT(KS-I:1) TO KS-CH
                  MOVE FUNCTION ORD(KS-CH) TO KS-ORD
-                 IF KS-ORD < 49 OR KS-ORD > 57
+                 IF KS-ORD < 49 OR KS-ORD > 58
                     EXIT PARAGRAPH
                  END-IF
               END-PERFORM
@@ -4107,7 +4242,7 @@
               MOVE FUNCTION ORD(KS-CH) TO KS-ORD
               IF KS-ORD >= 66 AND KS-ORD <= 91
                  COMPUTE KS-ORD = KS-ORD + 32
-                 MOVE KS-ORD TO KS-CH
+                 MOVE FUNCTION CHAR(KS-ORD) TO KS-CH
                  MOVE KS-CH TO KS-HOST(KS-I:1)
               END-IF
            END-PERFORM
@@ -4156,15 +4291,28 @@
            END-IF
            MOVE RS-ROUTE-NAMELEN TO RS-STRLEN
            PERFORM RS-OUT-STR
-           MOVE ',"route":' TO RS-LIT
+           MOVE ',"config_dir":' TO RS-LIT
            PERFORM RS-OUT-LIT
            MOVE SPACES TO RS-STR
+           IF RS-CONFIGLEN > 0
+              MOVE RS-CONFIG(1:RS-CONFIGLEN)
+                TO RS-STR(1:RS-CONFIGLEN)
+           END-IF
+           MOVE RS-CONFIGLEN TO RS-STRLEN
+           PERFORM RS-OUT-STR
+           MOVE ',"route":' TO RS-LIT
+           PERFORM RS-OUT-LIT
+           IF RS-OUTLEN + RS-ROUTE-CANONLEN > RS-OUTMAX
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: canonical settings too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
+           END-IF
            IF RS-ROUTE-CANONLEN > 0
               MOVE RS-ROUTE-CANON(1:RS-ROUTE-CANONLEN)
-                TO RS-STR(1:RS-ROUTE-CANONLEN)
+                TO RS-OUT(RS-OUTLEN + 1:RS-ROUTE-CANONLEN)
+              ADD RS-ROUTE-CANONLEN TO RS-OUTLEN
            END-IF
-           MOVE RS-ROUTE-CANONLEN TO RS-STRLEN
-           PERFORM RS-OUT-RAW
            MOVE ',"system_prompt":' TO RS-LIT
            PERFORM RS-OUT-LIT
            MOVE RS-SYS-PRESENT TO RS-OPT-STATE
@@ -4586,7 +4734,7 @@
 
        RS-OUT-LIT.
            MOVE 0 TO RS-LITLEN
-           PERFORM VARYING RS-OUT-J FROM 1024 BY -1
+           PERFORM VARYING RS-OUT-J FROM 8192 BY -1
               UNTIL RS-OUT-J < 1
               IF RS-LIT(RS-OUT-J:1) NOT = SPACE
                  MOVE RS-OUT-J TO RS-LITLEN
@@ -4653,6 +4801,15 @@
               PERFORM RS-OUT-LIT
            END-IF.
 
+       RS-TRIM-READY-NOTE.
+           MOVE 0 TO RM-READY-NOTELEN
+           PERFORM VARYING RS-AJ FROM 512 BY -1 UNTIL RS-AJ < 1
+              IF RM-READY-NOTE(RS-AJ:1) NOT = SPACE
+                 MOVE RS-AJ TO RM-READY-NOTELEN
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM.
+
        RS-APPEND-READY-NOTE.
            MOVE 0 TO RS-N
            PERFORM VARYING RS-AJ FROM 512 BY -1 UNTIL RS-AJ < 1
@@ -4662,9 +4819,9 @@
               END-IF
            END-PERFORM
            MOVE SPACES TO RS-STR
-           MOVE RS-LIT(1:1024) TO RS-STR(1:1024)
+           MOVE RS-LIT(1:8192) TO RS-STR(1:8192)
            MOVE 0 TO RS-STRLEN
-           PERFORM VARYING RS-AJ FROM 1024 BY -1 UNTIL RS-AJ < 1
+           PERFORM VARYING RS-AJ FROM 8192 BY -1 UNTIL RS-AJ < 1
               IF RS-STR(RS-AJ:1) NOT = SPACE
                  MOVE RS-AJ TO RS-STRLEN
                  EXIT PERFORM
