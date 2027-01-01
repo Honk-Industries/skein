@@ -34,10 +34,10 @@ pub struct Note {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub after: Option<u64>,
     /// The number of records in the thread when the message was queued. It determines the access
-    /// under which the user queued the message. If it is missing, the access at the start of the
-    /// thread applies.
-    #[serde(default)]
-    pub seen: u64,
+    /// under which the user queued the message. Version 0.6.0 did not store it. Such a message is not
+    /// delivered, because that access is then unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seen: Option<u64>,
 }
 
 /// The extension of a message that a worker has claimed.

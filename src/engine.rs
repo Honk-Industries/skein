@@ -233,7 +233,10 @@ fn keeps_its_access(
     dir: &Path,
     note: &notes::Note,
 ) -> Result<(), String> {
-    let (Some(then), Some(now)) = (thread.terms_seen(note.seen as usize), thread.terms()) else {
+    let Some(seen) = note.seen else {
+        return Err("queued_before_increase: the queued message was not sent, because another version of Skein queued it without recording the access of this thread. Withdraw the message and send it again".to_string());
+    };
+    let (Some(then), Some(now)) = (thread.terms_seen(seen as usize), thread.terms()) else {
         return Ok(());
     };
     let mut then = then.access.clone();

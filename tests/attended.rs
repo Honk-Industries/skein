@@ -2252,6 +2252,19 @@ fn queued_message_never_runs_with_access_added_after_it_was_queued() {
         "the message was sent"
     );
 
+    // Version 0.6.0 did not record the access of a queued message, so it is unknown here.
+    let queued = fs::read_dir(&note).unwrap().next().unwrap().unwrap().path();
+    let mut old: Value = serde_json::from_slice(&fs::read(&queued).unwrap()).unwrap();
+    assert!(old.as_object_mut().unwrap().remove("seen").is_some());
+    fs::write(&queued, old.to_string()).unwrap();
+    let asked_before = m.asked();
+    let o = h.skein("one", &["retry", &name]);
+    assert!(
+        text(&o.stderr).contains("without recording the access of this thread"),
+        "{o:?}"
+    );
+    assert_eq!(m.asked(), asked_before, "the message was sent");
+
     // Withdrawn and sent again, it runs with the access that the user has now approved.
     let o = h.skein("one", &["unsend", &name]);
     assert!(
