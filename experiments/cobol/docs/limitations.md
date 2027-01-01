@@ -23,22 +23,30 @@ uses fixed working-storage tables with explicit errors:
 - Context usage/shortening: journal record payloads and shortened-output
   serialization buffers 4 MiB, JSON key pool 1 MiB, 1024-byte key names;
   shortening input larger than 1 MiB remains outside history's current caps.
-  The extra fixed buffers raise worker RSS to roughly 179 MiB.
+  The extra fixed buffers and lead-loop working storage raise worker RSS to
+  roughly 207 MiB.
 - Tool execution: arguments 4 MiB, content 2 MiB, error 8 KiB; worker bounds
   tool calls to 1024 per reply and 2 MiB of decoded tool-call data.
 - Role policy: 32 view paths per role, 64 route/delegate/allow/subagent list
   entries, 64 paths per intersection, 1 MiB canonical view/system output.
 - Worker: role policy paths and names are bounded by the linkage sizes (route
   names over 256 bytes are rejected); fixed working storage makes a worker
-  process use roughly 173 MiB RSS in the benchmark.
+  process use roughly 207 MiB RSS in the benchmark. Lead-loop delegate
+  configuration and prepared jobs share a 4 MiB bound; one temporary
+  `delegate-<id>.json` configuration is written per delegate call and removed
+  after the orchestrator exits, but a lead killed during delegation can leave
+  that file behind.
 
 Most limits return an explicit `resource_limit:` or `string_too_long` error
 rather than truncating silently. Orchestrator stdout and stderr diagnostic
 captures are intentionally bounded to 64 KiB and 4 KiB for memory safety;
 result construction and journal records use explicit limits. The orchestrator
-uses a synthetic job API and does not run production `Lead::prepare`; it does
-not divide a shared request pool or establish a common deadline beyond each
-job's own limits.
+accepts a synthetic job API used by direct tests; the lead model loop instead
+calls `DELEGATE-PREPARE-WORKER` to validate calls, divide the shared subagent
+request pool, intersect limits and pass remaining wall time, then emits the
+prepared jobs into the orchestrator configuration. Each worker still enforces
+its own wall limit and the orchestrator applies the maximum job-seconds-plus-ten
+wait fallback.
 
 ## Journal and result gaps
 
@@ -85,9 +93,15 @@ job's own limits.
   across turns, enforces request/tool/time limits and cancellation, and writes
   Open, Terms, Say, Intent, Receipt and End records through the COBOL journal
   writer. The Rust reader and request reconstruction validate the journals.
-- The COBOL worker is not the full Rust worker engine. It only supports the
-  `exec` tool (no MCP, custom, web, search, clarify, or subagent delegation
-  tools). It does not intersect the lead's recorded journal terms. It computes
+- The COBOL worker is not the full Rust worker engine. It supports `exec` and,
+  in lead mode, the `delegate` tool (no MCP, custom, web, search, or clarify
+  tools; non-lead workers reject `delegate` as unsupported, matching Rust).
+  Non-lead workers intersect canonical view paths with the lead's recorded
+  journal terms and fail closed when no shared readable or writable directory
+  remains; synthetic direct-worker jobs with no lead journal skip the
+  intersection. The lead loop does not record lead-side change snapshots for
+  writable subagents, does not clamp worker view timeout/output bounds to the
+  lead role view, and does not enforce spending thresholds. It computes
   context usage and automatically appends `Shortened` records before model
   requests when route `context_tokens`/`shorten_at` thresholds are reached,
   using differential `journal::newest` selection, the `at / 10` output filter,
@@ -105,10 +119,11 @@ job's own limits.
   images notice, but ignores attached image content after the boundary,
   `Undone`, offers, reasoning items, delegate `for_model` rewriting, and
   `ask_user` crash recovery. It watches its
-  lead's death (`SUB-09`) for `pid > 1` after verifying
-  `getppid() == pid` (synthetic jobs with `pid <= 1` are deliberately
-  unwatched placeholders), and async lead loss interrupts active HTTP and
-  sandboxed command execution. It retries bounded busy responses only for
+  lead's death (`SUB-09`) for `pid > 1` after verifying `getppid() == pid` or
+  that the recorded pid is an ancestor (so a worker sees its lead through the
+  orchestrator; synthetic jobs with `pid <= 1` are deliberately unwatched
+  placeholders), and async lead loss interrupts active HTTP and sandboxed
+  command execution. It retries bounded busy responses only for
   verified-zero billing (for example OpenRouter 503), honoring
   `X-Should-Retry: false` and strict numeric `Retry-After` (first header wins;
   malformed/date values disable retry; `X-RateLimit-Reset` fallback is not
@@ -131,11 +146,12 @@ job's own limits.
   `timeout_seconds` field. Continuation of a thread whose recorded route has
   other settings not modeled by the job schema (`prompt_cache`, `max_tokens`,
   `request`, etc.) is rejected as a route mismatch rather than matched.
-- The synthetic orchestrator job API does not run production `Lead::prepare`:
-  request/time limits are per worker job rather than divided from a shared
-  batch pool, and jobs with one request or one second are unit cases even
-  though production requires minimums. `SUB-02` (a writable subagent must be
-  dispatched alone) is enforced by the orchestrator.
+- Direct orchestrator tests still use the synthetic job API: request/time
+  limits are per worker job, and jobs with one request or one second are unit
+  cases even though production requires minimums. The lead model loop instead
+  uses `DELEGATE-PREPARE-WORKER` (shared request pool, intersected limits and
+  remaining wall time), and `SUB-02` (a writable subagent must be dispatched
+  alone) is enforced by both preparation and the orchestrator.
 - `SUB-09` worker-side lead-death watching is implemented for `pid > 1`; the
   orchestrator renewal exception check during SIGKILL escalation remains not
   covered by an automated timed test. The sandbox checks lead-loss/cancellation
@@ -230,11 +246,13 @@ job's own limits.
   for local/metered routes is not ported (such routes are excluded from offers
   rather than assumed ready). Route parse diagnostics retain semantic wording
   rather than serde line/column text.
-- Still not ported: full route file loading in the provider/lead loop (the
-  worker job still takes a direct route object), subscription/Claude Code and
-  priced-route offer readiness, credential-file validation, and UI/editing
-  helpers. See `docs/role-resolution-plan.md`. Worker role policy uses supplied
-  `route_name`/`billing` rather than loading route files, and derives project
+- Still not ported: subscription/Claude Code and priced-route offer readiness,
+  credential-file validation, lead-side change snapshots for writable
+  subagents, view timeout/output clamping to the lead role view, stop-threshold
+  enforcement, and UI/editing helpers. See `docs/role-resolution-plan.md`.
+  Lead mode loads route files by name from `config_dir`; non-lead synthetic
+  jobs still accept a direct route object, and worker role policy uses supplied
+  `route_name`/`billing` rather than loading route files, deriving project
   opt-in root from the specialist role file path. Duplicate-key diagnostics
   omit the key name and line/column; other schema diagnostics use semantic
   wording without serde line/column/value details. Configuration schema
@@ -276,5 +294,6 @@ job's own limits.
 
 Online subagent offers, MCP/custom tools, web retrieval, search, thread
 navigation/CLI commands, deletion, fork, undo, user-requested shortening, and
-Claude Code transport are not ported. Lead role settings and local offers are
-implemented with fail-closed gaps listed above. See `docs/parity-matrix.md`.
+Claude Code transport are not ported. Lead role settings, local offers, lead
+delegation policy, and the genuine lead model loop are implemented with the
+fail-closed gaps listed above. See `docs/parity-matrix.md`.

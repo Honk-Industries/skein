@@ -128,6 +128,11 @@ def build():
             str(ROOT / "src/context_usage.cob"),
             str(ROOT / "src/tool.cob"),
             str(ROOT / "src/sandbox.cob"),
+            str(ROOT / "src/role_settings.cob"),
+            str(ROOT / "src/lead_policy.cob"),
+            str(ROOT / "src/delegate_prepare.cob"),
+            str(ROOT / "src/delegate_prompts.c"),
+            str(ROOT / "src/result.cob"),
             str(ROOT / "src/role_policy.cob"),
             str(ROOT / "src/role.cob"),
             str(ROOT / "src/config.cob"),
@@ -6093,6 +6098,1140 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 self.assertEqual(error, expected)
         self.assertEqual(Handler.seen, [])
 
+
+
+    # ---- 9. genuine COBOL lead model loop ----
+
+    def write_config_route(self, config, name="mock", **overrides):
+        routes = config / "routes"
+        routes.mkdir(parents=True, exist_ok=True)
+        obj = {
+            "base_url": f"http://127.0.0.1:{self.port}/v1",
+            "model": "mock",
+            "billing": "local",
+        }
+        obj.update(overrides)
+        (routes / f"{name}.json").write_text(json.dumps(obj))
+
+    def lead_job(self, lead, work, config, task, role="lead",
+                 route_name="mock"):
+        return {
+            "lead_mode": True,
+            "lead": str(lead),
+            "task": task,
+            "role": role,
+            "config_dir": str(config),
+            "here": str(work),
+            "route_name": route_name,
+            "worker": str(WORKER),
+            "orchestrator": str(ORCH),
+            "pid": 1,
+        }
+
+    def test_lead_loop_delegates_and_continues(self):
+        lead, dirs = self.new_lead(("work", "other"))
+        work = dirs["work"]
+        other = dirs["other"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view(
+                    [work, other], [work, other], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        lead_task = "lead delegates one read-only helper"
+        helper_task = "inspect the workspace"
+        Handler.reset(
+            {
+                lead_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": helper_task,
+                                                "model": "mock",
+                                                "role": "helper",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000002",
+                    ),
+                    final(
+                        "lead consumed the helper answer",
+                        cost="0.000003",
+                    ),
+                ],
+                helper_task: [
+                    final(
+                        "helper inspected the workspace",
+                        cost="0.000001",
+                    )
+                ],
+            }
+        )
+        out = self.run_worker(
+            self.lead_job(lead, work, config, lead_task)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        self.assertEqual(out.stderr, "")
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        self.assertEqual(
+            [rec["kind"] for rec in r["records"]],
+            [
+                "open",
+                "terms",
+                "say",
+                "intent",
+                "receipt",
+                "intent",
+                "receipt",
+                "intent",
+                "receipt",
+            ],
+        )
+        tools = [
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tools), 1)
+        tool = tools[0]
+        self.assertTrue(tool["ran"], tool)
+        self.assertIsNone(tool["error"], tool)
+        content = json.loads(tool["content"])
+        self.assertEqual(len(content["subagents"]), 1)
+        sub = content["subagents"][0]
+        self.assertEqual(sub["name"], "helper")
+        self.assertEqual(sub["state"], "finished")
+        self.assertEqual(sub["answer"], "helper inspected the workspace")
+        self.assertEqual(sub["role"], "helper")
+        self.assertEqual(sub["model"], "mock")
+        self.assertEqual(sub["requests"], 1)
+        self.assertEqual(sub["cost"], "$0.000001")
+        self.assertGreaterEqual(sub["duration_ms"], 0)
+        lead_requests = Handler.seen_for(lead_task)
+        self.assertEqual(len(lead_requests), 2)
+        tool_messages = [
+            m
+            for m in lead_requests[1]["request"]["messages"]
+            if m["role"] == "tool"
+        ]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertEqual(tool_messages[0]["content"], tool["content"])
+        helper_dir = lead / "helpers" / "helper"
+        h = self.rust_read(helper_dir)
+        self.assertTrue(h["ok"], h)
+        self.assertEqual(
+            h["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        hterms = next(
+            rec for rec in h["records"] if rec["kind"] == "terms"
+        )
+        self.assertEqual(hterms["reads"], [str(work)])
+        self.assertNotIn("writes", hterms)
+        hsay = next(rec for rec in h["records"] if rec["kind"] == "say")
+        self.assertEqual(hsay["by"], "lead")
+        self.assert_request_checks(lead, 2)
+        self.assert_request_checks(helper_dir, 1)
+        self.assertEqual(list(lead.glob("delegate-*.json")), [])
+
+    def test_lead_loop_writable_specialist_intersection(self):
+        lead, dirs = self.new_lead(("work", "other"))
+        work = dirs["work"]
+        other = dirs["other"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view(
+                    [work, other], [work, other], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        lead_task = "lead delegates a writable helper"
+        helper_task = "write out.txt in the workspace"
+        Handler.reset(
+            {
+                lead_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": helper_task,
+                                                "model": "mock",
+                                                "role": "helper",
+                                                "changes": True,
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead saw the write", cost="0.000002"),
+                ],
+                helper_task: [
+                    tool_response(
+                        [exec_call("call_write", "printf x > out.txt")],
+                        cost="0.000001",
+                    ),
+                    final("helper wrote out.txt", cost="0.000002"),
+                ],
+            }
+        )
+        out = self.run_worker(
+            self.lead_job(lead, work, config, lead_task)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        self.assertEqual(out.stderr, "")
+        self.assertEqual((work / "out.txt").read_text(), "x")
+        helper_dir = lead / "helpers" / "helper"
+        h = self.rust_read(helper_dir)
+        self.assertTrue(h["ok"], h)
+        self.assertEqual(
+            h["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        hterms = next(
+            rec for rec in h["records"] if rec["kind"] == "terms"
+        )
+        self.assertEqual(hterms["reads"], [str(work)])
+        self.assertEqual(hterms["writes"], [str(work)])
+        htools = [
+            rec["outcome"]
+            for rec in h["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(htools), 1)
+        self.assertTrue(htools[0]["ran"], htools[0])
+        self.assertEqual(
+            json.loads(htools[0]["content"]),
+            {"exit_code": 0, "output": ""},
+        )
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        tool = next(
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        content = json.loads(tool["content"])
+        sub = content["subagents"][0]
+        self.assertEqual(sub["state"], "finished")
+        self.assertEqual(sub["requests"], 2)
+        self.assertEqual(sub["cost"], "$0.000003")
+        self.assert_request_checks(lead, 2)
+        self.assert_request_checks(helper_dir, 2)
+
+    def test_lead_loop_delegate_not_offered(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "subagents": [],
+                "delegate_roles": [],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        task = "lead has no subagent routes"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": "do work",
+                                                "model": "mock",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead answered alone", cost="0.000001"),
+                ]
+            }
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        first = Handler.seen_for(task)[0]["request"]
+        names = [
+            tool["function"]["name"]
+            for tool in first.get("tools", [])
+        ]
+        self.assertEqual(names, ["exec"])
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        tool = next(
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertEqual(
+            tool["error"],
+            'unsupported_tool_requested: there is no tool "delegate"',
+        )
+        self.assertEqual(
+            json.loads(tool["content"]), {"error": tool["error"]}
+        )
+        self.assertFalse((lead / "helpers" / "helper").exists())
+        self.assert_request_checks(lead, 2)
+
+    def test_lead_loop_delegate_denied_and_malformed_continue(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [], timeout_seconds=10),
+            },
+        )
+        task = "lead sends denied and malformed delegations"
+        denied = {
+            "subagents": [
+                {
+                    "name": "x",
+                    "task": "do work",
+                    "model": "mock",
+                    "role": "other",
+                }
+            ]
+        }
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_denied",
+                                "delegate",
+                                json.dumps(denied),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    tool_response(
+                        [
+                            (
+                                "call_malformed",
+                                "delegate",
+                                "not json",
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead continued after refusals",
+                          cost="0.000001"),
+                ]
+            }
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        tools = [
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tools), 2)
+        self.assertFalse(tools[0]["ran"], tools[0])
+        self.assertEqual(
+            tools[0]["error"],
+            'not_sent: role_not_allowed: role "other" is not allowed '
+            "for delegation; allowed specialist roles: helper",
+        )
+        self.assertEqual(
+            json.loads(tools[0]["content"]),
+            {"error": tools[0]["error"]},
+        )
+        self.assertFalse(tools[1]["ran"], tools[1])
+        self.assertTrue(
+            tools[1]["error"].startswith(
+                "not_sent: invalid_tool_arguments:"
+            ),
+            tools[1],
+        )
+        self.assertEqual(
+            json.loads(tools[1]["content"]),
+            {"error": tools[1]["error"]},
+        )
+        self.assertFalse((lead / "helpers" / "x").exists())
+        self.assert_request_checks(lead, 3)
+
+    def test_lead_loop_helper_cannot_delegate(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "delegate_roles": ["helper"],
+                "view": self.view([work], [], timeout_seconds=10),
+            },
+        )
+        lead_task = "lead delegates to a helper"
+        helper_task = "helper tries to delegate"
+        Handler.reset(
+            {
+                lead_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": helper_task,
+                                                "model": "mock",
+                                                "role": "helper",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead finished", cost="0.000001"),
+                ],
+                helper_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_nested",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "nested",
+                                                "task": "too deep",
+                                                "model": "mock",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("helper stayed within its role",
+                          cost="0.000001"),
+                ],
+            }
+        )
+        out = self.run_worker(
+            self.lead_job(lead, work, config, lead_task)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        helper_dir = lead / "helpers" / "helper"
+        h = self.rust_read(helper_dir)
+        self.assertTrue(h["ok"], h)
+        self.assertEqual(
+            h["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        tool = next(
+            rec["outcome"]
+            for rec in h["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertEqual(
+            tool["error"],
+            'unsupported_tool_requested: there is no tool "delegate"',
+        )
+        self.assertFalse((helper_dir / "helpers").exists())
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assert_request_checks(lead, 2)
+        self.assert_request_checks(helper_dir, 2)
+
+    def test_lead_loop_shared_subagent_budget(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 2,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        task = "lead delegates twice under a shared budget"
+        first_task = "first helper task"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_one",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "one",
+                                                "task": first_task,
+                                                "model": "mock",
+                                                "role": "helper",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    tool_response(
+                        [
+                            (
+                                "call_two",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "two",
+                                                "task": "second task",
+                                                "model": "mock",
+                                                "role": "helper",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead finished under budget",
+                          cost="0.000001"),
+                ],
+                first_task: [
+                    final("first helper done", cost="0.000001")
+                ],
+            }
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        tools = [
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tools), 2)
+        self.assertTrue(tools[0]["ran"], tools[0])
+        first = json.loads(tools[0]["content"])["subagents"][0]
+        self.assertEqual(first["name"], "one")
+        self.assertEqual(first["state"], "finished")
+        self.assertEqual(first["requests"], 1)
+        self.assertEqual(first["cost"], "$0.000001")
+        self.assertFalse(tools[1]["ran"], tools[1])
+        self.assertEqual(
+            tools[1]["error"],
+            "not_sent: subagent request limit reached (2 requests per "
+            "turn, max_subagent_requests); continue without subagents",
+        )
+        self.assertEqual(
+            json.loads(tools[1]["content"]),
+            {"error": tools[1]["error"]},
+        )
+        self.assertFalse((lead / "helpers" / "two").exists())
+        self.assert_request_checks(lead, 3)
+        self.assert_request_checks(lead / "helpers" / "one", 1)
+
+    def test_lead_loop_continuation_restart(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        first_task = "first lead turn"
+        second_task = "second lead turn after restart"
+        Handler.reset(
+            {
+                first_task: [final("first lead answer", cost="0.000001")],
+                second_task: [final("second lead answer",
+                                    cost="0.000001")],
+            }
+        )
+        out = self.run_worker(
+            self.lead_job(lead, work, config, first_task)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        out = self.run_worker(
+            self.lead_job(lead, work, config, second_task)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(
+            [rec["kind"] for rec in r["records"]],
+            [
+                "open",
+                "terms",
+                "say",
+                "intent",
+                "receipt",
+                "say",
+                "intent",
+                "receipt",
+            ],
+        )
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        second = Handler.seen_for(second_task)
+        self.assertEqual(len(second), 1)
+        user_texts = [
+            m["content"]
+            for m in second[0]["request"]["messages"]
+            if m["role"] == "user"
+        ]
+        self.assertEqual(user_texts, [first_task, second_task])
+        self.assert_request_checks(lead, 2)
+
+    def test_lead_loop_cancellation_stops_delegated_batch(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        lead_task = "lead cancels delegated batch"
+        helper_task = "slow helper request"
+        arrived = threading.Event()
+        release = threading.Event()
+        self.addCleanup(arrived.set)
+        self.addCleanup(release.set)
+        Handler.reset(
+            {
+                lead_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": helper_task,
+                                                "model": "mock",
+                                                "role": "helper",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    )
+                ],
+                helper_task: [
+                    final(
+                        "late helper answer",
+                        cost="0.000001",
+                        wait=release,
+                        on_request=lambda request, body: arrived.set(),
+                    )
+                ],
+            }
+        )
+        proc = self.start_worker(
+            self.lead_job(lead, work, config, lead_task)
+        )
+        self.assertTrue(
+            arrived.wait(5.0), "mock did not receive helper request"
+        )
+        helper_dir = lead / "helpers" / "helper"
+        self.wait_for_journal(
+            helper_dir,
+            lambda r: self.has_intent(r, "model"),
+            timeout=5.0,
+        )
+        began = time.monotonic()
+        proc.send_signal(signal.SIGTERM)
+        try:
+            out, err = proc.communicate(timeout=10)
+        finally:
+            release.set()
+        elapsed = time.monotonic() - began
+        self.assertLess(elapsed, 8.0, "lead did not cancel promptly")
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(out), {"ok": True})
+        self.assertEqual(err, "")
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            r["ending"],
+            {
+                "state": "stopped",
+                "why": "you stopped it",
+                "by_user": True,
+            },
+        )
+        tool = next(
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertEqual(
+            tool["error"], "stopped_by_owner: you stopped it"
+        )
+        content = json.loads(tool["content"])
+        sub = content["subagents"][0]
+        self.assertEqual(sub["state"], "stopped")
+        self.assertEqual(sub["why"], "the user stopped it")
+        h = self.rust_read(helper_dir)
+        self.assertTrue(h["ok"], h)
+        self.assertEqual(h["tail"], {"kind": "clean"})
+        self.assertEqual(
+            h["ending"],
+            {
+                "state": "stopped",
+                "why": "you stopped it",
+                "by_user": True,
+            },
+        )
+        self.assert_request_checks(lead, 1)
+
+    def test_lead_loop_lead_death_stops_helper(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        lead_task = "lead dies while helper waits"
+        helper_task = "helper request waits for dead lead"
+        arrived = threading.Event()
+        release = threading.Event()
+        self.addCleanup(arrived.set)
+        self.addCleanup(release.set)
+        Handler.reset(
+            {
+                lead_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": helper_task,
+                                                "model": "mock",
+                                                "role": "helper",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    )
+                ],
+                helper_task: [
+                    final(
+                        "late helper answer",
+                        cost="0.000001",
+                        wait=release,
+                        on_request=lambda request, body: arrived.set(),
+                    )
+                ],
+            }
+        )
+        proc = self.start_worker(
+            self.lead_job(lead, work, config, lead_task)
+        )
+        self.assertTrue(
+            arrived.wait(5.0), "mock did not receive helper request"
+        )
+        helper_dir = lead / "helpers" / "helper"
+        self.wait_for_journal(
+            helper_dir,
+            lambda r: self.has_intent(r, "model"),
+            timeout=5.0,
+        )
+        proc.kill()
+        proc.communicate(timeout=5)
+        try:
+            h = self.wait_for_journal(
+                helper_dir,
+                lambda r: any(
+                    rec.get("kind") == "end" for rec in r["records"]
+                ),
+                timeout=8.0,
+            )
+        finally:
+            release.set()
+        self.assertEqual(h["tail"], {"kind": "clean"})
+        self.assertEqual(
+            h["ending"],
+            {
+                "state": "stopped",
+                "why": "its lead is no longer running",
+                "by_user": False,
+            },
+        )
+        outcome = next(
+            rec["outcome"]
+            for rec in h["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "model"
+        )
+        self.assertEqual(
+            outcome["error"], "its lead is no longer running"
+        )
+        self.assertFalse((helper_dir / "helpers").exists())
+
+
+    def test_lead_loop_not_sent_round_limit(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["helper"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 20,
+                    "max_tool_calls": 20,
+                    "max_wall_seconds": 60,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "helper",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [], timeout_seconds=10),
+            },
+        )
+        task = "lead keeps sending denied delegations"
+        denied = json.dumps(
+            {
+                "subagents": [
+                    {
+                        "name": "x",
+                        "task": "do work",
+                        "model": "mock",
+                        "role": "other",
+                    }
+                ]
+            }
+        )
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [("call_" + str(i), "delegate", denied)],
+                        cost="0.000001",
+                    )
+                    for i in range(8)
+                ]
+            }
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        end = r["records"][-1]
+        self.assertEqual(end["kind"], "end")
+        self.assertEqual(end["why"], "limit")
+        self.assertEqual(
+            end["detail"],
+            "subagent_not_sent_limit_exceeded: 8 failed subagent "
+            "delegations in one turn (MAX_LOCAL_REJECTIONS)",
+        )
+        self.assertEqual(r["ending"]["state"], "stopped")
+        self.assertEqual(
+            r["ending"]["why"],
+            "8 failed subagent delegations in one turn "
+            "(MAX_LOCAL_REJECTIONS)",
+        )
+        self.assertEqual(len(Handler.seen_for(task)), 8)
+        self.assert_request_checks(lead, 8)
 
 if __name__ == "__main__":
     unittest.main()

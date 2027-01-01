@@ -28,19 +28,25 @@ Implemented and tested:
   `posix_spawn` supervision, process groups, nonblocking stdin/stdout/stderr,
   `poll` plus self-pipe event loop, cancellation, SIGTERM-to-SIGKILL
   escalation, role concurrency caps, wait limits, reaping and result assembly.
-- Subagent worker engine (`src/worker.cob`): reads a subagent job from stdin,
-  resolves role/delegation policy, renders journal history, calls the COBOL
-  provider client in-process with an exact Rust-compatible request body and
-  `request_sha256`, executes authorized `exec` tool calls through the sandbox,
-  handles tool results and failures, continues the conversation across model
-  turns, enforces request/tool/time limits and cancellation, watches its lead's
-  process (`SUB-09`), retries bounded busy replies, injects the final-answer
-  instruction and `params["last"]` on the reserved request, refuses tools after
-  that instruction, and appends Open, Terms, Say, Intent, Receipt and End
-  records through the COBOL journal writer. Acceptance tests launch the COBOL
-  lead with one or two COBOL workers against a deterministic loopback mock
-  provider and verify the journals with the production Rust journal reader,
-  ending derivation, and request reconstruction.
+- Subagent worker engine and lead model loop (`src/worker.cob`): reads a
+  subagent or lead job from stdin, resolves role/delegation policy, renders
+  journal history, calls the COBOL provider client in-process with an exact
+  Rust-compatible request body and `request_sha256`, executes authorized
+  `exec` tool calls through the sandbox, and in lead mode offers and runs the
+  `delegate` tool by validating calls with `DELEGATE-PREPARE-WORKER`, spawning
+  the COBOL orchestrator with prepared worker jobs, consuming their results
+  and continuing the lead's own model turn. Non-lead workers intersect their
+  view with the lead's recorded journal terms. Workers handle tool results and
+  failures, continue across turns, enforce request/tool/time limits, shared
+  subagent request budgets, cancellation and the eight-round not-sent limit,
+  watch their lead's process (`SUB-09`), retry bounded busy replies, inject
+  the final-answer instruction and `params["last"]` on the reserved request,
+  refuse tools after that instruction, and append Open, Terms, Say, Intent,
+  Receipt and End records through the COBOL journal writer. Acceptance tests
+  run both direct workers and genuine lead-model-loop delegation against a
+  deterministic loopback mock provider and verify both journals with the
+  production Rust journal reader, ending derivation, and request
+  reconstruction.
 - History rendering (`src/history.cob`): renders journal records into the exact
   Rust Chat Completions message history, including assistant tool calls,
   tool results, `not_run`/`outcome_unknown` fallbacks, piped input framing,
@@ -74,6 +80,12 @@ Implemented and tested:
   local/metered route selection, view keys and validation, limits, stop,
   offers, specialist summaries/intersections, and fail-closed unsupported
   features, differentially tested against Rust `role::settings`.
+- Lead delegate policy (`src/lead_policy.cob`, `src/delegate_prepare.cob`,
+  `src/delegate_prompts.c`): byte-exact `delegate` tool schema for supported
+  local-view roles and `DELEGATE-PREPARE` validation, specialist policy,
+  route/limit/time intersections, continuation checks and `give` quoting,
+  differentially tested against Rust `subagents::tool_schema` and
+  `Lead::prepare`.
 - Role resolution core (`src/role.cob`, `src/role_prompts.c`): user, project,
   and built-in precedence and project discovery, symlink-safe project role
   reads, strict role file parsing, one-level inheritance and merge, prompt
@@ -94,7 +106,10 @@ full thread navigation/CLI, user-requested shortening
 for local/metered routes, offers, specialist summaries, view-key scanning and
 stop/view/limit validation are implemented; credential-file validation and
 priced-route offer text remain explicit fail-closed gaps (see
-[docs/role-resolution-plan.md](docs/role-resolution-plan.md)). See
+[docs/role-resolution-plan.md](docs/role-resolution-plan.md)). Lead-side change
+snapshots for writable subagents, view timeout/output clamping to the lead role
+view, stop-threshold enforcement, and stale delegate-config cleanup after a
+lead crash remain gaps. See
 [docs/parity-matrix.md](docs/parity-matrix.md) and
 [docs/limitations.md](docs/limitations.md).
 

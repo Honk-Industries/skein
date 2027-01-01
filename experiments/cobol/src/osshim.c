@@ -27,6 +27,7 @@
 #include <string.h>
 #include <sys/event.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include <sys/time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
@@ -174,6 +175,27 @@ int sp_getpid(int *out) {
 
 int sp_getppid(int *out) {
     *out = (int)getppid();
+    return 0;
+}
+
+/* Whether pid is this process or one of its ancestors. */
+int sp_pid_is_ancestor(int *pid, int *out) {
+    pid_t target = (pid_t)*pid;
+    pid_t cur = getpid();
+    *out = 0;
+    if (target <= 1) return 0;
+    for (int i = 0; i < 128 && cur > 1; i++) {
+        if (cur == target) { *out = 1; return 0; }
+        int mib[4] = { CTL_KERN, KERN_PROC, KERN_PROC_PID, (int)cur };
+        struct kinfo_proc info;
+        size_t len = sizeof(info);
+        if (sysctl(mib, 4, NULL, &len, NULL, 0) != 0) break;
+        if (len < sizeof(info)) break;
+        if (sysctl(mib, 4, &info, &len, NULL, 0) != 0) break;
+        pid_t next = info.kp_eproc.e_ppid;
+        if (next <= 0 || next == cur) break;
+        cur = next;
+    }
     return 0;
 }
 

@@ -348,6 +348,8 @@
        01 LP-PARENT-ROUTELEN PIC S9(9) COMP-5.
        01 LP-LEAD-ROUTE-ALLOWED PIC S9(4) COMP-5.
        01 LP-GIVEN-OFF PIC S9(9) COMP-5.
+       01 LP-WORKER-MODE PIC S9(4) COMP-5.
+       01 LP-WORKER-PID PIC S9(9) COMP-5.
        01 LP-GIVEN-LEN PIC S9(9) COMP-5.
 
        LINKAGE SECTION.
@@ -375,6 +377,7 @@
              L-ARGS L-ARGSLEN
              L-JOBS L-JOBSMAX L-JOBSLEN L-ERR.
            MOVE SPACES TO L-ERR L-JOBS
+           MOVE 0 TO LP-WORKER-MODE
            MOVE 0 TO L-JOBSLEN LP-FAIL
            PERFORM LP-INIT
            MOVE L-SETTINGS(1:L-SETTINGSLEN)
@@ -403,7 +406,66 @@
               PERFORM LP-PREPARE-JOBS
            END-IF
            IF LP-FAIL = 0
-              PERFORM LP-EMIT-JOBS
+              IF LP-WORKER-MODE = 1
+                 PERFORM LP-EMIT-WORKER-JOBS
+              ELSE
+                 PERFORM LP-EMIT-JOBS
+              END-IF
+           END-IF
+           IF LP-FAIL = 1
+              MOVE LP-ERRBUF TO L-ERR
+              GOBACK
+           END-IF
+           IF LP-JOBSLEN > L-JOBSMAX
+              MOVE "resource_limit: prepared jobs too large" TO L-ERR
+              GOBACK
+           END-IF
+           MOVE LP-JOBSBUF(1:LP-JOBSLEN) TO L-JOBS(1:LP-JOBSLEN)
+           MOVE LP-JOBSLEN TO L-JOBSLEN
+           GOBACK.
+
+       ENTRY "DELEGATE-PREPARE-WORKER" USING
+             L-SETTINGS L-SETTINGSLEN
+             L-LEAD L-LEADLEN
+             L-REQUESTS L-SEARCHES L-LEFT-MS
+             L-ACCEPT-UNKNOWN L-BY-USER
+             L-ARGS L-ARGSLEN
+             L-JOBS L-JOBSMAX L-JOBSLEN L-ERR.
+           MOVE SPACES TO L-ERR L-JOBS
+           MOVE 1 TO LP-WORKER-MODE
+           MOVE 0 TO L-JOBSLEN LP-FAIL
+           PERFORM LP-INIT
+           MOVE L-SETTINGS(1:L-SETTINGSLEN)
+             TO LP-SETTINGS(1:L-SETTINGSLEN)
+           MOVE L-SETTINGSLEN TO LP-SETTINGSLEN
+           MOVE L-LEAD(1:L-LEADLEN) TO LP-LEAD-DIR(1:L-LEADLEN)
+           MOVE L-LEADLEN TO LP-LEAD-DIRLEN
+           MOVE L-REQUESTS TO LP-REQUESTS-IN
+           MOVE L-SEARCHES TO LP-SEARCHES-IN
+           MOVE L-LEFT-MS TO LP-LEFT-MS
+           MOVE L-ACCEPT-UNKNOWN TO LP-ACCEPT-UNKNOWN
+           MOVE L-BY-USER TO LP-BY-USER-IN
+           MOVE L-ARGS(1:L-ARGSLEN) TO LP-ARGS(1:L-ARGSLEN)
+           MOVE L-ARGSLEN TO LP-ARGSLEN
+           PERFORM LP-PARSE-SETTINGS
+           IF LP-FAIL = 0
+              PERFORM LP-PARSE-ARGS
+           END-IF
+           IF LP-FAIL = 0
+              PERFORM LP-CHECK-GLOBAL-RULES
+           END-IF
+           IF LP-FAIL = 0
+              PERFORM LP-READ-LEAD-THREAD
+           END-IF
+           IF LP-FAIL = 0
+              PERFORM LP-PREPARE-JOBS
+           END-IF
+           IF LP-FAIL = 0
+              IF LP-WORKER-MODE = 1
+                 PERFORM LP-EMIT-WORKER-JOBS
+              ELSE
+                 PERFORM LP-EMIT-JOBS
+              END-IF
            END-IF
            IF LP-FAIL = 1
               MOVE LP-ERRBUF TO L-ERR
@@ -3057,6 +3119,194 @@
               MOVE 1 TO LP-FAIL
               MOVE "resource_limit: prepared jobs too large"
                 TO LP-ERRBUF
+              EXIT PARAGRAPH
+           END-IF
+           MOVE LP-OUTLEN TO LP-JOBSLEN.
+
+       LP-EMIT-WORKER-JOBS.
+           CALL "sp_getpid" USING LP-WORKER-PID RETURNING LP-RC
+           PERFORM LP-OUT-RESET
+           MOVE "[" TO LP-LIT
+           PERFORM LP-OUT-LIT
+           PERFORM VARYING LP-I FROM 1 BY 1 UNTIL LP-I > LP-JOB-COUNT
+              IF LP-I > 1
+                 MOVE "," TO LP-LIT
+                 PERFORM LP-OUT-LIT
+              END-IF
+              MOVE '{"lead":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-LEAD-DIRLEN TO LP-STRLEN
+              IF LP-LEAD-DIRLEN > 0
+                 MOVE LP-LEAD-DIR(1:LP-LEAD-DIRLEN)
+                   TO LP-STR(1:LP-LEAD-DIRLEN)
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE ',"pid":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE LP-WORKER-PID TO LP-VAL
+              PERFORM LP-OUT-INT
+              MOVE ',"role":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-J-ROLELEN(LP-I) TO LP-STRLEN
+              IF LP-J-ROLELEN(LP-I) > 0
+                 MOVE LP-J-ROLE(LP-I)(1:LP-J-ROLELEN(LP-I))
+                   TO LP-STR(1:LP-J-ROLELEN(LP-I))
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE ',"lead_role":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-J-LEAD-ROLELEN(LP-I) TO LP-STRLEN
+              IF LP-J-LEAD-ROLELEN(LP-I) > 0
+                 MOVE LP-J-LEAD-ROLE(LP-I)
+                   (1:LP-J-LEAD-ROLELEN(LP-I))
+                   TO LP-STR(1:LP-J-LEAD-ROLELEN(LP-I))
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE ',"name":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-J-NAMELEN(LP-I) TO LP-STRLEN
+              IF LP-J-NAMELEN(LP-I) > 0
+                 MOVE LP-J-NAME(LP-I)(1:LP-J-NAMELEN(LP-I))
+                   TO LP-STR(1:LP-J-NAMELEN(LP-I))
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE ',"task":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-J-TASK-LEN(LP-I) TO LP-STRLEN
+              IF LP-J-TASK-LEN(LP-I) > 0
+                 MOVE LP-TASK-POOL(LP-J-TASK-OFF(LP-I):
+                   LP-J-TASK-LEN(LP-I))
+                   TO LP-STR(1:LP-J-TASK-LEN(LP-I))
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE ',"given":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-J-GIVEN-PRESENT(LP-I) = 1
+                 MOVE SPACES TO LP-STR
+                 MOVE LP-J-GIVEN-LEN(LP-I) TO LP-STRLEN
+                 IF LP-J-GIVEN-LEN(LP-I) > 0
+                    MOVE LP-GIVEN-POOL(LP-J-GIVEN-OFF(LP-I):
+                      LP-J-GIVEN-LEN(LP-I))
+                      TO LP-STR(1:LP-J-GIVEN-LEN(LP-I))
+                 END-IF
+                 PERFORM LP-OUT-STR
+              ELSE
+                 MOVE "null" TO LP-LIT
+                 PERFORM LP-OUT-LIT
+              END-IF
+              MOVE ',"route_name":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-J-ROUTE-PRESENT(LP-I) = 1
+                 MOVE SPACES TO LP-STR
+                 MOVE LP-J-ROUTELEN(LP-I) TO LP-STRLEN
+                 IF LP-J-ROUTELEN(LP-I) > 0
+                    MOVE LP-J-ROUTE(LP-I)(1:LP-J-ROUTELEN(LP-I))
+                      TO LP-STR(1:LP-J-ROUTELEN(LP-I))
+                 END-IF
+                 PERFORM LP-OUT-STR
+              ELSE
+                 MOVE "null" TO LP-LIT
+                 PERFORM LP-OUT-LIT
+              END-IF
+              MOVE ',"effort":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-J-EFFORT-PRESENT(LP-I) = 1
+                 MOVE SPACES TO LP-STR
+                 MOVE LP-J-EFFORTLEN(LP-I) TO LP-STRLEN
+                 IF LP-J-EFFORTLEN(LP-I) > 0
+                    MOVE LP-J-EFFORT(LP-I)
+                      (1:LP-J-EFFORTLEN(LP-I))
+                      TO LP-STR(1:LP-J-EFFORTLEN(LP-I))
+                 END-IF
+                 PERFORM LP-OUT-STR
+              ELSE
+                 MOVE "null" TO LP-LIT
+                 PERFORM LP-OUT-LIT
+              END-IF
+              MOVE ',"changes":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-J-CHANGES(LP-I) = 1
+                 MOVE "true" TO LP-LIT
+              ELSE
+                 MOVE "false" TO LP-LIT
+              END-IF
+              PERFORM LP-OUT-LIT
+              MOVE ',"web":false,"offers":[],"search":false' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE ',"searches":0,"requests":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE LP-J-REQUESTS(LP-I) TO LP-VAL
+              PERFORM LP-OUT-INT
+              MOVE ',"tool_calls":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-J-TOOL-PRESENT(LP-I) = 1
+                 MOVE LP-J-TOOL(LP-I) TO LP-VAL
+                 PERFORM LP-OUT-INT
+              ELSE
+                 MOVE "null" TO LP-LIT
+                 PERFORM LP-OUT-LIT
+              END-IF
+              MOVE ',"max_concurrency":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE LP-J-CONC(LP-I) TO LP-VAL
+              PERFORM LP-OUT-INT
+              MOVE ',"seconds":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE LP-J-SECONDS(LP-I) TO LP-VAL
+              PERFORM LP-OUT-INT
+              MOVE ',"accept_unknown_cost":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-ACCEPT-UNKNOWN = 1
+                 MOVE "true" TO LP-LIT
+              ELSE
+                 MOVE "false" TO LP-LIT
+              END-IF
+              PERFORM LP-OUT-LIT
+              MOVE ',"by_user":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-BY-USER-IN = 1
+                 MOVE "true" TO LP-LIT
+              ELSE
+                 MOVE "false" TO LP-LIT
+              END-IF
+              PERFORM LP-OUT-LIT
+              MOVE ',"route_explicit":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              IF LP-J-ROUTE-EXPLICIT(LP-I) = 1
+                 MOVE "true" TO LP-LIT
+              ELSE
+                 MOVE "false" TO LP-LIT
+              END-IF
+              PERFORM LP-OUT-LIT
+              MOVE ',"folder":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-FOLDERLEN TO LP-STRLEN
+              IF LP-FOLDERLEN > 0
+                 MOVE LP-FOLDER(1:LP-FOLDERLEN)
+                   TO LP-STR(1:LP-FOLDERLEN)
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE ',"config_dir":' TO LP-LIT
+              PERFORM LP-OUT-LIT
+              MOVE SPACES TO LP-STR
+              MOVE LP-CONFIG-DIRLEN TO LP-STRLEN
+              IF LP-CONFIG-DIRLEN > 0
+                 MOVE LP-CONFIG-DIR(1:LP-CONFIG-DIRLEN)
+                   TO LP-STR(1:LP-CONFIG-DIRLEN)
+              END-IF
+              PERFORM LP-OUT-STR
+              MOVE "}" TO LP-LIT
+              PERFORM LP-OUT-LIT
+           END-PERFORM
+           MOVE "]" TO LP-LIT
+           PERFORM LP-OUT-LIT
+           IF LP-FAIL = 1
               EXIT PARAGRAPH
            END-IF
            MOVE LP-OUTLEN TO LP-JOBSLEN.

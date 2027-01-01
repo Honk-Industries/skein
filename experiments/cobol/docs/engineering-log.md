@@ -683,3 +683,77 @@ constant prompt fragments:
   malformed calls, specialist policy, continuation, give, budgets, and time).
 - Fail-closed gaps: online web/search subagents, search service comparison,
   and full serde wording for malformed-argument type errors.
+
+## Genuine lead model loop milestone (2027-01-01)
+
+Extended `src/worker.cob` with a lead mode and connected the lead model loop to
+the existing COBOL orchestrator and worker engine:
+
+- Lead jobs resolve `ROLE-SETTINGS` (with route files loaded by name from
+  `config_dir`), build the combined `exec`/`delegate` tool schema, and use the
+  normal history, provider, journal, sandbox and limit machinery.
+- The `delegate` tool is offered only when `DELEGATE-SCHEMA` produces a tool
+  definition. Calls are validated by `DELEGATE-PREPARE-WORKER`; validation
+  failures become `not_sent: ...` tool receipts with `{"error":...}` content
+  and the lead continues. Prepared jobs are written to a bounded `0600`
+  orchestrator configuration, the COBOL orchestrator runs as a child with
+  cancellation and timeout handling, and its `{content,error,ran,requests,
+  searches}` result becomes the lead's tool receipt. The lead updates shared
+  subagent request/search counters and continues its own model turn.
+- Repeated failed delegations enforce Rust's eight-round
+  `subagent_not_sent_limit_exceeded` limit with an `End` record. Non-lead
+  workers reject `delegate` as unsupported, matching Rust's cleared subagent
+  capabilities.
+- Non-lead workers intersect their canonical view paths with the lead's
+  recorded journal terms (`intersect_canonical_paths` order and coverage,
+  including deduplication) and fail closed when no shared readable or writable
+  directory remains. Synthetic direct-worker jobs with no lead journal skip the
+  intersection.
+- Lead-death watching now recognizes the lead as an ancestor when the
+  orchestrator is the worker's immediate parent, using a narrow
+  `sp_pid_is_ancestor` system shim (`sysctl` process parent lookup on macOS).
+- The orchestrator configuration path length and job/wrapper bounds are checked
+  explicitly, temporary configurations are removed after the orchestrator
+  exits, and malformed/missing-route/schema cases remain fail-closed.
+
+Added 10 genuine lead-loop acceptance tests in
+`tests/test_worker_acceptance.py` (66 worker acceptance tests total):
+delegation and continuation with Rust journal/request verification; writable
+specialist view intersection; delegate not offered; denied and malformed
+delegations continuing; helper escalation refusal; shared subagent request
+budget; lead continuation across process restart; cancellation during a
+delegated batch; lead death stopping the helper; and the eight-round not-sent
+limit.
+
+State after this milestone:
+
+- **269 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 11 delegate differential, 66 worker
+  acceptance, 5 self-hosting, and the earlier suites.
+- Production source: 47,124 COBOL lines + 1,950 C lines = 49,074 lines
+  (C shims 4.0%). New COBOL modules are `role_settings.cob` (4,876),
+  `delegate_prepare.cob` (3,386), and `lead_policy.cob` (760);
+  `delegate_prompts.c` is 29 C lines.
+- Tests/harness: 2,042 COBOL probe lines + 121 C shim probe lines, 18,143
+  Python test lines, 2,036 benchmark lines, 1,601 Rust differential harness
+  lines; total 23,943 lines.
+- Worker benchmark (five repetitions, median, mock provider): direct
+  one-request 0.046 s / 207.2 MiB; direct two-request tool loop 0.082 s /
+  207.4 MiB; lead + one worker 0.093 s / 207.4 MiB; lead + two read-only
+  workers 0.109 s / 207.4 MiB. Mock cost `$0.000001` per request; real paid
+  cost `$0`.
+- Mock self-hosting benchmark (five repetitions, median): single builder
+  0.180 s / 207.6 MiB (2 requests, `$0.000002`); builder then reviewer
+  0.275 s / 207.6 MiB (4 requests, `$0.000004`); failure-and-repair 0.230 s /
+  207.7 MiB (3 requests, `$0.000003`); builder then two concurrent read-only
+  reviewers 0.291 s / 207.6 MiB (6 requests, `$0.000006`).
+- Residual limitations: no lead-side change snapshots for writable subagents,
+  no worker view timeout/output clamp to the lead role view, no spending
+  thresholds, no stale delegate-config cleanup after a lead crash, online
+  web/search and other unsupported tool surfaces still fail closed, and the
+  earlier shortening/journal/provider/sandbox limitations remain. See
+  `docs/limitations.md`.
+- Cumulative development-session spend snapshot at 2027-01-01T11:37:40Z:
+  previous $8.274491 + lead-loop milestone $1.791006 = **$10.065497** (includes
+  the current session and its Mistral 5 Flash review subagents; local mock
+  provider requests cost $0).

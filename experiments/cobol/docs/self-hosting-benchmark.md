@@ -17,10 +17,10 @@ multi-batch samples).
 
 | Scenario | Requests | Tool calls | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `single_builder_edit_compile_run` | 2 | 1 | 0.240 | 179.1 | `$0.000002` |
-| `builder_then_reviewer` | 4 | 2 | 0.363 | 179.1 | `$0.000004` |
-| `builder_failure_and_repair` | 3 | 2 | 0.312 | 179.2 | `$0.000003` |
-| `builder_then_two_readonly_reviewers` | 6 | 3 | 0.376 | 179.1 | `$0.000006` |
+| `single_builder_edit_compile_run` | 2 | 1 | 0.180 | 207.6 | `$0.000002` |
+| `builder_then_reviewer` | 4 | 2 | 0.275 | 207.6 | `$0.000004` |
+| `builder_failure_and_repair` | 3 | 2 | 0.230 | 207.7 | `$0.000003` |
+| `builder_then_two_readonly_reviewers` | 6 | 3 | 0.291 | 207.6 | `$0.000006` |
 
 Raw repeated samples, including tool resource usage and file lists, are in
 `bench/results/self_hosting_bench.json`.
@@ -28,16 +28,16 @@ Raw repeated samples, including tool resource usage and file lists, are in
 ## Observations
 
 - Sandboxed `cobc` compilation and execution dominate wall time compared with
-  the plain mock tool-loop benchmark (about 0.24 s for one builder
+  the plain mock tool-loop benchmark (about 0.18 s for one builder
   edit/compile/run versus 0.10 s for a shell-only two-turn worker loop).
-- Worker fixed working-storage buffers dominate max RSS at about 179 MiB.
+- Worker fixed working-storage buffers dominate max RSS at about 207 MiB.
   Inside the sandbox, the builder's compile-and-run tool peaks around 40 MiB,
   the reviewer's `grep` around 2.5 MiB, and the failing first compile around
   3.6 MiB.
-- Adding a read-only reviewer batch costs about 0.12 s; adding a second
-  concurrent read-only reviewer adds about 0.01 s over the single-reviewer
+- Adding a read-only reviewer batch costs about 0.10 s; adding a second
+  concurrent read-only reviewer adds about 0.02 s over the single-reviewer
   scenario.
 - Failure and repair costs one extra model request and one extra tool call
-  (about 0.31 s total) and recovers to the same compiled output.
+  (about 0.23 s total) and recovers to the same compiled output.
 - All mock accounting is deterministic test accounting; real paid model cost
   is zero.

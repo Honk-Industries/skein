@@ -30,10 +30,18 @@ The COBOL lead (`src/orchestrator.cob`) launches COBOL workers
 6. Executes authorized `exec` tool calls through the sandbox and records tool
    `Intent`/`Receipt` pairs with bounded output, exit/signal/timeout/cancel
    status, and resource usage (`src/tool.cob`).
-7. Continues the conversation with the tool result in the next request and
+7. In lead mode, resolves `ROLE-SETTINGS`, offers the `delegate` tool when
+   local offers exist, validates calls with `DELEGATE-PREPARE-WORKER`, writes a
+   bounded `0600` orchestrator configuration, launches the COBOL orchestrator
+   with the prepared worker jobs, consumes `{content,error,ran,requests,
+   searches}`, updates the shared subagent request/search counters, enforces
+   the eight-round not-sent limit, and continues its own model turn. Non-lead
+   workers intersect their canonical view with the lead's recorded journal
+   terms and fail closed when no shared readable or writable directory remains.
+8. Continues the conversation with the tool result in the next request and
    finishes with a final answer, or stops cleanly on limits, cancellation,
    failure, or `not_sent`.
-8. Appends all records through the COBOL journal writer
+9. Appends all records through the COBOL journal writer
    (`src/journal_write.cob`) in the production framing and hash chain.
 
 The production Rust `journal::read`, `Thread::check`, `events::ending`, and
@@ -41,14 +49,18 @@ The production Rust `journal::read`, `Thread::check`, `events::ending`, and
 journals. The differential harness (`diff/`) invokes the real `skein` crate for
 journal validation and exact request reconstruction. `result.cob` is
 differentially tested against `skein::subagents::result` separately through the
-Rust harness `simulate-subagent`. The tests use a synthetic job API that
-bypasses production `Lead::prepare`; single-request or one-second jobs are
-worker unit cases, not production-eligible job limits, and per-worker job
-budgets are not a shared batch pool.
+Rust harness `simulate-subagent`. Direct orchestrator tests use a synthetic job
+API; the genuine lead-loop tests use `DELEGATE-PREPARE-WORKER`, whose prepared
+jobs are differentially checked against Rust `Lead::prepare`. Single-request or
+one-second synthetic jobs remain worker unit cases, not production-eligible job
+limits. Shared subagent request budgets and remaining-wall-derived deadlines are
+modeled for the lead loop; lead-side change snapshots for writable subagents,
+view timeout/output clamping to the lead role view, stop thresholds, and stale
+delegate-config cleanup after a lead crash remain gaps.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 56 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 66 deterministic, loopback-only
 tests:
 
 | Area | Tests |
@@ -69,6 +81,7 @@ tests:
 | Busy retry | `test_busy_retry_after_retries_then_finishes`, `test_local_and_metered_busy_not_retried`, `test_busy_retry_header_policy_not_retried`, `test_busy_retry_after_61_clears_again_in_with_error`, `test_busy_retry_limit_clears_again_in_on_fourth_receipt`, `test_worker_cancellation_during_busy_retry` |
 | Final-answer instruction | `test_answer_now_injects_final_instruction_on_last_request`, `test_answer_now_tool_refusal_and_request_limit_end`, `test_answer_now_spare_request_with_tool_choice_none`, `test_answer_now_spare_request_tool_calls_again_request_limit`, `test_answer_now_tool_refusal_wall_time_limit_detail`, `test_answer_now_by_wall_time_reserve` |
 | Context shortening | `test_automatic_context_shortening_shortens_older_tool_output`, `test_automatic_shortening_threshold_noop`, `test_automatic_shortening_saving_filter_noop`, `test_route_context_fields_validation` |
+| Genuine lead model loop | `test_lead_loop_delegates_and_continues`, `test_lead_loop_writable_specialist_intersection`, `test_lead_loop_delegate_not_offered`, `test_lead_loop_delegate_denied_and_malformed_continue`, `test_lead_loop_helper_cannot_delegate`, `test_lead_loop_shared_subagent_budget`, `test_lead_loop_continuation_restart`, `test_lead_loop_cancellation_stops_delegated_batch`, `test_lead_loop_lead_death_stops_helper`, `test_lead_loop_not_sent_round_limit` |
 
 `tests/test_self_hosting_workloads.py` adds 5 deterministic mock self-hosting
 workloads:
@@ -100,10 +113,15 @@ accepted by production Rust Skein.
 ## Limits of this milestone
 
 The milestone is a deterministic mock-provider demonstration, not feature
-parity. Only the `exec` tool is implemented. The worker does not intersect the
-lead's recorded journal terms; shared batch request/time budgets are not
-modeled, and user-requested shortening is not implemented. Lead-death watching
-(`SUB-09`), bounded busy retry, final-answer instruction injection/refusal, and
-automatic context shortening are implemented and covered by the acceptance
-tests. See [limitations.md](limitations.md) and
+parity. Local `exec` and lead-mode `delegate` tools are implemented; MCP,
+custom, web, search, and clarify tools are not. The lead model loop intersects
+worker views with the lead's recorded journal terms, shares subagent request
+counts, passes remaining wall time to `DELEGATE-PREPARE-WORKER`, and enforces
+the eight-round not-sent limit; it does not record lead-side change snapshots
+for writable subagents, clamp worker view timeout/output bounds to the lead
+role view, enforce spending thresholds, or clean stale delegate configuration
+files after a lead crash. User-requested shortening is not implemented.
+Lead-death watching (`SUB-09`), bounded busy retry, final-answer instruction
+injection/refusal, and automatic context shortening are implemented and covered
+by the acceptance tests. See [limitations.md](limitations.md) and
 [parity-matrix.md](parity-matrix.md).
