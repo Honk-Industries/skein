@@ -30,8 +30,9 @@ uses fixed working-storage tables with explicit errors:
 - Role policy: 32 view paths per role, 64 route/delegate/allow/subagent list
   entries, 64 paths per intersection, 1 MiB canonical view/system output.
 - Worker: role policy paths and names are bounded by the linkage sizes (route
-  names over 256 bytes are rejected); fixed working storage makes a worker
-  process use roughly 207 MiB RSS in the benchmark. Lead-loop delegate
+  names over 256 bytes are rejected); fixed working storage makes a direct worker
+  process use roughly 207 MiB RSS and a lead-mode worker roughly 316 MiB RSS
+  in the benchmarks. Lead-loop delegate
   configuration and prepared jobs share a 4 MiB bound; one temporary
   `delegate-<id>.json` configuration is written per delegate call and removed
   after the orchestrator exits, but a lead killed during delegation can leave

@@ -812,3 +812,33 @@ branch for every production job, and a lead-mode production-worker test with a
 valid lead journal verifies the exact rejection. This mechanical move was
 verified with the full suite (287 tests) and does not change accounting or
 permission behavior.
+
+
+## Genuine lead-loop self-hosting demo and benchmark (2027-01-01)
+
+Added a genuine lead-model-loop self-hosting acceptance test in
+`tests/test_worker_acceptance.py` and `bench/bench_lead_self_hosting.py` with
+`docs/lead-self-hosting-benchmark.md`:
+
+- The test drives the COBOL lead model loop through real `delegate` tool calls:
+  one writable builder edits `hello.cob`, compiles it with real `cobc`, and
+  runs `./hello`; a second delegate call runs two concurrent read-only
+  reviewers that verify source and binary output; the lead consumes both
+  results and finishes. Both lead and helper journals pass Rust
+  `journal-read` and `request-check`, and the compiled binary prints
+  `hello-cobol-developed`.
+- The benchmark runs two scenarios for five repetitions with the deterministic
+  loopback mock and verifies mock request counts, Rust journal/request checks,
+  lead tool receipts, subagent states/costs/requests, tool resource usage,
+  updated source, and binary output. Median results: lead delegates one
+  writable builder 0.454 s / 316.1 MiB (4 requests, `$0.000004`); lead
+  delegates a builder then two concurrent read-only reviewers 0.560 s /
+  316.1 MiB (9 requests, `$0.000009`). Lead-mode worker RSS is about 316 MiB
+  because of fixed lead-loop/delegate working storage.
+- **288 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 76 worker
+  acceptance, 17 sandbox, 5 self-hosting, and the earlier suites.
+- Production source remains 47,495 COBOL lines + 1,974 C lines = 49,469 lines
+  (C shims 4.0%). Tests/harness: 2,056 COBOL probe lines + 136 C shim probe
+  lines, 19,418 Python test lines, 3,000 benchmark lines, 1,601 Rust
+  differential harness lines; total 26,211 lines.

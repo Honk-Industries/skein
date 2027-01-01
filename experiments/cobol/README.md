@@ -46,7 +46,9 @@ Implemented and tested:
   run both direct workers and genuine lead-model-loop delegation against a
   deterministic loopback mock provider and verify both journals with the
   production Rust journal reader, ending derivation, and request
-  reconstruction.
+  reconstruction. A genuine lead-loop self-hosting test and benchmark drive
+  the lead through real `delegate` tool calls to build, compile, and review a
+  COBOL program with real `cobc` execution.
 - History rendering (`src/history.cob`): renders journal records into the exact
   Rust Chat Completions message history, including assistant tool calls,
   tool results, `not_run`/`outcome_unknown` fallbacks, piped input framing,
@@ -165,4 +167,5 @@ cd experiments/cobol
 python3 -B bench/bench_sha256.py
 python3 -B bench/bench_orchestrator.py
 python3 -B bench/bench_worker.py
+python3 -B bench/bench_lead_self_hosting.py
 ```

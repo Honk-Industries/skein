@@ -17,7 +17,7 @@ genuine lead model loop, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
 shims in C, integrated against the current production Rust `skein` crate
-(version 0.5.2). It passes 287 automated tests, including differential tests
+(version 0.5.2). It passes 288 automated tests, including differential tests
 against the real Rust crate for journal reading/writing/recovery, ending
 derivation, subagent results, orchestration concurrency/cancellation/escalation,
 command sandbox confinement/validation/termination, configuration validation,
@@ -89,10 +89,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 2,056 |
 | `tests/osshim_probe.c` | 136 |
-| `tests/test_*.py` | 19,203 |
-| `bench/*.py` + `bench/sha_baseline.cob` | 2,089 |
+| `tests/test_*.py` | 19,418 |
+| `bench/*.py` + `bench/sha_baseline.cob` | 3,000 |
 | `diff/src/main.rs` differential harness | 1,601 |
-| **Test/harness total** | **25,085** |
+| **Test/harness total** | **26,211** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
@@ -265,6 +265,13 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   `$0.000006`). Each sample asserts Rust `journal-read` clean/finished endings
   and `request-check` bodies before recording timing. See
   `docs/self-hosting-benchmark.md`.
+- Genuine lead-loop mock self-hosting (five repetitions, median, real `cobc`
+  compile/run inside the sandbox): lead delegates one writable builder then
+  answers 0.454 s and 316.1 MiB (4 requests, `$0.000004`); lead delegates a
+  builder then two concurrent read-only reviewers 0.560 s and 316.1 MiB
+  (9 requests, `$0.000009`). Each sample verifies lead and helper journals,
+  request hashes, lead tool receipts, and the compiled binary output. See
+  `docs/lead-self-hosting-benchmark.md`.
 
 ## Could COBOL realistically replace Rust for this application?
 

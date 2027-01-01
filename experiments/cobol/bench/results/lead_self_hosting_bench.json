@@ -1,0 +1,410 @@
+{
+  "note": "Deterministic loopback mock; mock cost is $0.000001 per request; real network/model cost is $0. Wall time covers the lead worker process for one turn; max RSS is macOS /usr/bin/time -l maximum resident set size across the process and its waited-for children.",
+  "repetitions": 5,
+  "scenarios": {
+    "lead_delegate_builder_compile_run": {
+      "description": "COBOL lead model loop delegates one writable COBOL builder that edits hello.cob, compiles it with cobc and runs it, then the lead consumes the result and answers (4 requests, 1 tool call).",
+      "repetitions": 5,
+      "requests_per_sample": 4,
+      "tool_calls_per_sample": 1,
+      "mock_cost_per_sample_usd": "0.000004",
+      "real_paid_cost_per_sample_usd": "0",
+      "samples": [
+        {
+          "wall_s": 0.8774027499894146,
+          "time_real_s": 0.87,
+          "max_rss_bytes": 331464704,
+          "rc": 0,
+          "requests": 4,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 1,
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 54772,
+              "system_us": 58957,
+              "peak_rss_bytes": 41779200
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.4091856250015553,
+          "time_real_s": 0.4,
+          "max_rss_bytes": 331464704,
+          "rc": 0,
+          "requests": 4,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 1,
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 56101,
+              "system_us": 61139,
+              "peak_rss_bytes": 41648128
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.43538462498690933,
+          "time_real_s": 0.43,
+          "max_rss_bytes": 331448320,
+          "rc": 0,
+          "requests": 4,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 1,
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 53441,
+              "system_us": 59246,
+              "peak_rss_bytes": 41648128
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.4541947919933591,
+          "time_real_s": 0.45,
+          "max_rss_bytes": 331481088,
+          "rc": 0,
+          "requests": 4,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 1,
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 56224,
+              "system_us": 62474,
+              "peak_rss_bytes": 41779200
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.46868320897920057,
+          "time_real_s": 0.46,
+          "max_rss_bytes": 331464704,
+          "rc": 0,
+          "requests": 4,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 1,
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 60816,
+              "system_us": 61206,
+              "peak_rss_bytes": 41566208
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        }
+      ],
+      "median_wall_s": 0.4541947919933591,
+      "median_rss_bytes": 331464704
+    },
+    "lead_delegate_builder_then_two_reviewers": {
+      "description": "COBOL lead model loop delegates one writable builder, then two concurrent read-only reviewers, consumes both batches and answers (9 requests, 3 tool calls).",
+      "repetitions": 5,
+      "requests_per_sample": 9,
+      "tool_calls_per_sample": 3,
+      "mock_cost_per_sample_usd": "0.000009",
+      "real_paid_cost_per_sample_usd": "0",
+      "samples": [
+        {
+          "wall_s": 0.6409077499993145,
+          "time_real_s": 0.63,
+          "max_rss_bytes": 331464704,
+          "rc": 0,
+          "requests": 9,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000009",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 2,
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 61805,
+              "system_us": 60742,
+              "peak_rss_bytes": 41730048
+            },
+            {
+              "worker": "review-a",
+              "exit_code": 0,
+              "user_us": 9192,
+              "system_us": 4724,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "review-b",
+              "exit_code": 0,
+              "user_us": 12268,
+              "system_us": 8147,
+              "peak_rss_bytes": 2899968
+            }
+          ],
+          "journal_reads_ok": 4,
+          "request_checks_ok": 9,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.5777572910010349,
+          "time_real_s": 0.57,
+          "max_rss_bytes": 331497472,
+          "rc": 0,
+          "requests": 9,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000009",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 2,
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 58809,
+              "system_us": 61146,
+              "peak_rss_bytes": 41680896
+            },
+            {
+              "worker": "review-a",
+              "exit_code": 0,
+              "user_us": 9174,
+              "system_us": 4871,
+              "peak_rss_bytes": 2654208
+            },
+            {
+              "worker": "review-b",
+              "exit_code": 0,
+              "user_us": 12230,
+              "system_us": 8319,
+              "peak_rss_bytes": 2916352
+            }
+          ],
+          "journal_reads_ok": 4,
+          "request_checks_ok": 9,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.5482850419939496,
+          "time_real_s": 0.54,
+          "max_rss_bytes": 331497472,
+          "rc": 0,
+          "requests": 9,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000009",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 2,
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 58844,
+              "system_us": 59771,
+              "peak_rss_bytes": 41779200
+            },
+            {
+              "worker": "review-a",
+              "exit_code": 0,
+              "user_us": 9187,
+              "system_us": 4722,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "review-b",
+              "exit_code": 0,
+              "user_us": 12423,
+              "system_us": 8558,
+              "peak_rss_bytes": 2899968
+            }
+          ],
+          "journal_reads_ok": 4,
+          "request_checks_ok": 9,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.5603420000115875,
+          "time_real_s": 0.55,
+          "max_rss_bytes": 331481088,
+          "rc": 0,
+          "requests": 9,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000009",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 2,
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 59685,
+              "system_us": 60513,
+              "peak_rss_bytes": 41664512
+            },
+            {
+              "worker": "review-a",
+              "exit_code": 0,
+              "user_us": 9140,
+              "system_us": 4671,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "review-b",
+              "exit_code": 0,
+              "user_us": 12213,
+              "system_us": 8385,
+              "peak_rss_bytes": 2916352
+            }
+          ],
+          "journal_reads_ok": 4,
+          "request_checks_ok": 9,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.5491604169947095,
+          "time_real_s": 0.54,
+          "max_rss_bytes": 331497472,
+          "rc": 0,
+          "requests": 9,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000009",
+          "real_paid_cost_usd": "0",
+          "lead_tool_receipts": 2,
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 54333,
+              "system_us": 60493,
+              "peak_rss_bytes": 41680896
+            },
+            {
+              "worker": "review-a",
+              "exit_code": 0,
+              "user_us": 9958,
+              "system_us": 7125,
+              "peak_rss_bytes": 2654208
+            },
+            {
+              "worker": "review-b",
+              "exit_code": 0,
+              "user_us": 13266,
+              "system_us": 11073,
+              "peak_rss_bytes": 2899968
+            }
+          ],
+          "journal_reads_ok": 4,
+          "request_checks_ok": 9,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        }
+      ],
+      "median_wall_s": 0.5603420000115875,
+      "median_rss_bytes": 331497472
+    }
+  }
+}

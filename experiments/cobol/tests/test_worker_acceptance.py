@@ -8016,5 +8016,220 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(len(Handler.seen_for(task)), 2)
         self.assert_request_checks(lead, 2)
 
+
+    def test_lead_loop_self_hosting_cobol_build_and_review(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["builder", "reviewer"],
+                "view": self.view([work], [work], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 8,
+                    "max_tool_calls": 6,
+                    "max_wall_seconds": 60,
+                    "max_subagent_requests": 8,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "builder",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        self.write_role(
+            config,
+            "reviewer",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                },
+            },
+        )
+        source = work / "hello.cob"
+        source.write_text(
+            "       IDENTIFICATION DIVISION.\n"
+            "       PROGRAM-ID. HELLO.\n"
+            "       PROCEDURE DIVISION.\n"
+            '           DISPLAY "hello-cobol-old".\n'
+            "           STOP RUN.\n"
+        )
+        lead_task = "lead self-hosting build and review task"
+        builder_task = "update hello.cob compile and run it"
+        review_a_task = "review source and binary output"
+        review_b_task = "verify built program prints expected text"
+        build_cmd = (
+            "sed -i '' 's/hello-cobol-old/hello-cobol-developed/' "
+            "hello.cob && cobc -x -fixed -o hello hello.cob && ./hello"
+        )
+        review_a_cmd = (
+            "grep -q 'hello-cobol-developed' hello.cob && "
+            "printf 'review-a-source-ok'"
+        )
+        review_b_cmd = (
+            "./hello | grep -q 'hello-cobol-developed' && "
+            "printf 'review-b-binary-ok'"
+        )
+        Handler.reset(
+            {
+                lead_task: [
+                    tool_response(
+                        [
+                            (
+                                "call_build",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "builder",
+                                                "task": builder_task,
+                                                "role": "builder",
+                                                "model": "mock",
+                                                "changes": True,
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    tool_response(
+                        [
+                            (
+                                "call_review",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "review-a",
+                                                "task": review_a_task,
+                                                "role": "reviewer",
+                                                "model": "mock",
+                                            },
+                                            {
+                                                "name": "review-b",
+                                                "task": review_b_task,
+                                                "role": "reviewer",
+                                                "model": "mock",
+                                            },
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000002",
+                    ),
+                    final(
+                        "lead: builder compiled hello and both reviewers "
+                        "confirmed hello-cobol-developed",
+                        cost="0.000003",
+                    ),
+                ],
+                builder_task: [
+                    tool_response(
+                        [exec_call("call_self_build", build_cmd)],
+                        cost="0.000001",
+                    ),
+                    final(
+                        "builder: hello.cob updated and ./hello printed "
+                        "hello-cobol-developed",
+                        cost="0.000002",
+                    ),
+                ],
+                review_a_task: [
+                    tool_response(
+                        [exec_call("call_self_review_a", review_a_cmd)],
+                        cost="0.000001",
+                    ),
+                    final("review-a: source verified", cost="0.000001"),
+                ],
+                review_b_task: [
+                    tool_response(
+                        [exec_call("call_self_review_b", review_b_cmd)],
+                        cost="0.000001",
+                    ),
+                    final("review-b: binary verified", cost="0.000001"),
+                ],
+            }
+        )
+        out = self.run_worker(
+            self.lead_job(lead, work, config, lead_task)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        self.assertEqual(out.stderr, "")
+        self.assertIn("hello-cobol-developed", source.read_text())
+        hello_bin = work / "hello"
+        self.assertTrue(hello_bin.is_file())
+        ran = subprocess.run(
+            [str(hello_bin)], capture_output=True, text=True, check=True
+        )
+        self.assertEqual(ran.stdout.strip(), "hello-cobol-developed")
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["tail"], {"kind": "clean"})
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        tools = [
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tools), 2)
+        first = json.loads(tools[0]["content"])["subagents"]
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first[0]["name"], "builder")
+        self.assertEqual(first[0]["state"], "finished")
+        self.assertEqual(first[0]["requests"], 2)
+        self.assertEqual(first[0]["cost"], "$0.000003")
+        second = json.loads(tools[1]["content"])["subagents"]
+        self.assertEqual(len(second), 2)
+        self.assertEqual({s["name"] for s in second},
+                         {"review-a", "review-b"})
+        for sub in second:
+            self.assertEqual(sub["state"], "finished")
+            self.assertEqual(sub["requests"], 2)
+            self.assertEqual(sub["cost"], "$0.000002")
+        self.assert_request_checks(lead, 3)
+        for name, task in (
+            ("builder", builder_task),
+            ("review-a", review_a_task),
+            ("review-b", review_b_task),
+        ):
+            thread_dir = lead / "helpers" / name
+            h = self.rust_read(thread_dir)
+            self.assertTrue(h["ok"], h)
+            self.assertEqual(
+                h["ending"],
+                {"state": "finished", "why": None, "by_user": False},
+            )
+            self.assert_request_checks(thread_dir, 2)
+            self.assertEqual(len(Handler.seen_for(task)), 2)
+        self.assertEqual(list(lead.glob("delegate-*.json")), [])
+
 if __name__ == "__main__":
     unittest.main()
