@@ -29,8 +29,8 @@ pub const SANDBOX_AVAILABLE: bool = cfg!(target_os = "macos");
 #[cfg(target_os = "macos")]
 pub(crate) const SANDBOX_EXEC: &str = "/usr/bin/sandbox-exec";
 const UNSUPPORTED: &str =
-    "commands require macOS, because sandboxing is not implemented on this system. Only roles whose view is null can \
-                        be used";
+    "commands require macOS, because sandboxing is not implemented on this system. Only roles with \
+                        \"files\": \"none\" can be used";
 
 #[cfg(test)]
 thread_local! {
