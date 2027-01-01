@@ -12,8 +12,10 @@ model or network requests are made.
 
 Each sample asserts the worker exit status, mock request counts, Rust
 `journal-read` clean/finished endings, `request-check` hashes and body matches,
-lead tool receipts, subagent states/answers/requests/costs, tool resource
-usage, the updated `hello.cob` source, and the compiled binary output. Each
+lead model billing/status/final text, lead tool receipts, subagent
+states/answers/requests/costs, the lead `Changed` record with content blobs,
+tool resource usage, the updated `hello.cob` source, and the compiled binary
+output. Each
 model request reports `$0.000001`; real paid cost is `$0`. Five repetitions
 are recorded per scenario. Wall time covers the lead worker process for one
 turn; RSS is the macOS `/usr/bin/time -l` maximum resident set size across
@@ -35,7 +37,7 @@ Raw repeated samples, including tool resource usage and file lists, are in
   read-only reviewers that verify source and binary output before the lead
   finishes.
 - The lead-mode worker's fixed working storage raises max RSS to about
-  316 MiB (versus about 207 MiB for a direct worker). The lead process and its
+  335 MiB (versus about 208 MiB for a direct worker). The lead process and its
   waited-for worker children are included in the macOS maximum.
 - Real `cobc` compilation and binary execution dominate wall time compared
   with shell-only mock loops. Adding the two-reviewer batch costs about

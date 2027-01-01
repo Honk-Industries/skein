@@ -882,3 +882,26 @@ check (`SANDBOX-PATH-HIDDEN`), worker lead-loop integration, a Rust differential
   lead-loop self-hosting builder-only 0.409 s / 334.9 MiB (4 requests,
   `$0.000004`); builder then two reviewers 0.584 s / 334.9 MiB (9 requests,
   `$0.000009`).
+
+
+## Change-tracking review fixes (2027-01-01)
+
+An independent review of the lead-side change tracking and genuine lead-loop
+self-hosting commits found material gaps. The fixes add:
+
+- Contextual hidden-path checks matching Rust: `.cargo/credentials*` pairs and
+  SSH-key parent directories without the `.pub` leaf exemption.
+- Undo path validation (absolute, normalized, inside recorded writable roots,
+  non-hidden), a final file check before removal, safe parent-symlink refusal,
+  intermediate-edit doubt during multi-command merge, Rust-style turn grouping
+  (`note`/answered/`Undone`/`for_lead`, empty records skipped), and strict
+  `Changed` field and lowercase-hex blob validation.
+- Writable-root normalization and deduplication, `.git` ancestor detection,
+  and fail-closed root listing errors.
+- File and parent-directory synchronization before journal records, appended
+  `changes_not_kept` diagnostics even when the tool already has an error, and
+  `O_NONBLOCK` file hashing against FIFO replacement.
+- Lead self-hosting benchmark assertions for lead model billing/status/final
+  text, subagents, and the lead `Changed` record with content blobs; corrected
+  RSS prose; and differential undo coverage for symlink restoration and refusal
+  parity.

@@ -648,7 +648,9 @@ int sp_write_file_new(const char *path, int *path_len, const char *buf, int *len
         free(p);
         return e;
     }
-    int rc = close(fd) == 0 ? 0 : errno;
+    int rc = 0;
+    if (fsync(fd) != 0) rc = errno;
+    if (close(fd) != 0 && rc == 0) rc = errno;
     if (rc != 0) unlink(p);
     free(p);
     return rc;
@@ -680,7 +682,7 @@ int sp_sha256_file(const char *path, int *path_len, char *out_hex) {
     char *p = malloc((size_t)*path_len + 1);
     if (!p) return ENOMEM;
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
-    int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open(p, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
     free(p);
     if (fd < 0) return errno;
     struct stat st;
@@ -726,6 +728,48 @@ int sp_remove_path(const char *path, int *path_len) {
     if (!p) return ENOMEM;
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
     int rc = unlink(p) == 0 ? 0 : errno;
+    free(p);
+    return rc;
+}
+
+static int sync_parent_dir(const char *path) {
+    char *copy = strdup(path);
+    if (!copy) return ENOMEM;
+    char *slash = strrchr(copy, '/');
+    const char *parent;
+    if (!slash) parent = ".";
+    else if (slash == copy) parent = "/";
+    else { *slash = 0; parent = copy; }
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int rc = fd < 0 ? errno : (fsync(fd) == 0 ? 0 : errno);
+    if (fd >= 0) close(fd);
+    free(copy);
+    return rc;
+}
+
+/* Remove one non-directory path after verifying its parent is not a symlink. */
+int sp_remove_path_safe(const char *path, int *path_len) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    char *slash = strrchr(p, '/');
+    char *parent;
+    if (!slash) parent = strdup(".");
+    else if (slash == p) parent = strdup("/");
+    else {
+        size_t n = (size_t)(slash - p);
+        parent = malloc(n + 1);
+        if (parent) { memcpy(parent, p, n); parent[n] = 0; }
+    }
+    if (!parent) { free(p); return ENOMEM; }
+    char *real = realpath(parent, NULL);
+    if (!real) { int e = errno; free(parent); free(p); return e; }
+    if (strcmp(real, parent) != 0) {
+        free(real); free(parent); free(p); return ELOOP;
+    }
+    free(real); free(parent);
+    int rc = unlink(p) == 0 ? 0 : errno;
+    if (rc == 0) rc = sync_parent_dir(p);
     free(p);
     return rc;
 }
@@ -797,9 +841,11 @@ int sp_write_temp_rename(const char *path, int *path_len, const char *data,
             break;
         }
         if (rc == 0 && fchmod(fd, (mode_t)(*mode & 0777)) != 0) rc = errno;
+        if (rc == 0 && fsync(fd) != 0) rc = errno;
         if (close(fd) != 0 && rc == 0) rc = errno;
     }
     if (rc == 0 && rename(tmp, p) != 0) rc = errno;
+    if (rc == 0) rc = sync_parent_dir(p);
     if (rc != 0) unlink(tmp);
     free(tmp); free(parent); free(p);
     return rc;

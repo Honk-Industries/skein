@@ -5896,12 +5896,28 @@
               IF WK-CHANGES-ERR NOT = SPACES
                  IF WK-TOOL-ERR-PRESENT = 0
                     MOVE SPACES TO WK-TOOL-ERROR
+                    MOVE 0 TO WK-TOOL-ERRORLEN
+                    MOVE 1 TO WK-STRPTR
                     STRING "changes_not_kept: "
                       FUNCTION TRIM(WK-CHANGES-ERR)
                       DELIMITED BY SIZE INTO WK-TOOL-ERROR
+                      WITH POINTER WK-STRPTR
                     END-STRING
-                    PERFORM WK-TOOL-TRIM-ERROR-LEN
+                    COMPUTE WK-TOOL-ERRORLEN = WK-STRPTR - 1
                     MOVE 1 TO WK-TOOL-ERR-PRESENT
+                 ELSE
+                    IF WK-TOOL-ERRORLEN > 7400
+                       MOVE 7400 TO WK-TOOL-ERRORLEN
+                    END-IF
+                    COMPUTE WK-STRPTR = WK-TOOL-ERRORLEN + 1
+                    IF WK-STRPTR + 520 <= 8192
+                       STRING "; changes_not_kept: "
+                         FUNCTION TRIM(WK-CHANGES-ERR)
+                         DELIMITED BY SIZE INTO WK-TOOL-ERROR
+                         WITH POINTER WK-STRPTR
+                       END-STRING
+                       COMPUTE WK-TOOL-ERRORLEN = WK-STRPTR - 1
+                    END-IF
                  END-IF
               END-IF
            END-IF

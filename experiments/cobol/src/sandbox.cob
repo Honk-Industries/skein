@@ -88,6 +88,12 @@
        01 SB-EXISTS PIC S9(9) COMP-5.
        01 SB-WITHIN PIC S9(4) COMP-5.
        01 SB-HIDDEN-I PIC S9(9) COMP-5.
+       01 SB-HID-PREV PIC X(1024).
+       01 SB-HID-PREVLEN PIC S9(9) COMP-5.
+       01 SB-HID-HAS-PREV PIC S9(4) COMP-5.
+       01 SB-HID-PREV-KEY PIC S9(4) COMP-5.
+       01 SB-HID-CUR-KEY PIC S9(4) COMP-5.
+       01 SB-HID-K PIC S9(9) COMP-5.
        01 SB-C1 PIC X(4096).
        01 SB-C1LEN PIC S9(9) COMP-5.
        01 SB-C2 PIC X(4096).
@@ -535,7 +541,9 @@
        PROCEDURE DIVISION.
        ENTRY "SANDBOX-PATH-HIDDEN" USING L-HIDDEN-PATH
              L-HIDDEN-PATHLEN L-HIDDEN-FLAG.
-           MOVE 0 TO L-HIDDEN-FLAG
+           MOVE 0 TO L-HIDDEN-FLAG SB-HID-HAS-PREV
+           MOVE 0 TO SB-HID-PREVLEN SB-HID-PREV-KEY
+           MOVE SPACES TO SB-HID-PREV
            MOVE 1 TO SB-HIDDEN-I
            PERFORM UNTIL SB-HIDDEN-I > L-HIDDEN-PATHLEN OR
               L-HIDDEN-FLAG = 1
@@ -543,6 +551,7 @@
                  ADD 1 TO SB-HIDDEN-I
               ELSE
                  MOVE 0 TO SB-NAMELEN
+                 MOVE SPACES TO SB-NAME
                  PERFORM UNTIL SB-HIDDEN-I > L-HIDDEN-PATHLEN OR
                     L-HIDDEN-PATH(SB-HIDDEN-I:1) = "/"
                     IF SB-NAMELEN < 1024
@@ -552,13 +561,89 @@
                     END-IF
                     ADD 1 TO SB-HIDDEN-I
                  END-PERFORM
+                 MOVE SPACES TO SB-LOWER
+                 MOVE SB-NAMELEN TO SB-LOWERLEN
+                 IF SB-NAMELEN > 0
+                    MOVE FUNCTION LOWER-CASE(SB-NAME(1:SB-NAMELEN))
+                      TO SB-LOWER(1:SB-NAMELEN)
+                 END-IF
                  PERFORM SB-IS-PROTECTED
                  IF SB-PROTECTED = 1
                     MOVE 1 TO L-HIDDEN-FLAG
                  END-IF
+                 PERFORM SB-HIDDEN-IS-KEY
+                 MOVE SB-SECRET-FLAG TO SB-HID-CUR-KEY
+                 IF SB-HID-HAS-PREV = 1 AND
+                    SB-HID-PREV-KEY = 1
+                    MOVE 1 TO L-HIDDEN-FLAG
+                 END-IF
+                 IF SB-HID-HAS-PREV = 1 AND
+                    SB-HID-PREVLEN = 6 AND
+                    SB-HID-PREV(1:6) = ".cargo" AND
+                    SB-LOWERLEN >= 11
+                    IF SB-LOWER(1:11) = "credentials"
+                       MOVE 1 TO L-HIDDEN-FLAG
+                    END-IF
+                 END-IF
+                 MOVE SB-LOWER TO SB-HID-PREV
+                 MOVE SB-LOWERLEN TO SB-HID-PREVLEN
+                 MOVE SB-HID-CUR-KEY TO SB-HID-PREV-KEY
+                 MOVE 1 TO SB-HID-HAS-PREV
               END-IF
            END-PERFORM
            GOBACK.
+
+       SB-HIDDEN-IS-KEY.
+           MOVE 0 TO SB-SECRET-FLAG
+           MOVE 1 TO SB-HID-K
+           PERFORM UNTIL SB-HID-K > SB-LOWERLEN
+              IF SB-LOWER(SB-HID-K:1) = "." OR
+                 SB-LOWER(SB-HID-K:1) = "#"
+                 ADD 1 TO SB-HID-K
+              ELSE
+                 EXIT PERFORM
+              END-IF
+           END-PERFORM
+           IF SB-HID-K + 3 > SB-LOWERLEN
+              EXIT PARAGRAPH
+           END-IF
+           IF SB-LOWER(SB-HID-K:3) NOT = "id_"
+              EXIT PARAGRAPH
+           END-IF
+           ADD 3 TO SB-HID-K
+           IF SB-HID-K <= SB-LOWERLEN
+              IF SB-LOWER(SB-HID-K:3) = "rsa" OR
+                 SB-LOWER(SB-HID-K:3) = "dsa"
+                 ADD 3 TO SB-HID-K
+                 IF SB-HID-K > SB-LOWERLEN OR
+                    SB-LOWER(SB-HID-K:1) NOT >= "a" OR
+                    SB-LOWER(SB-HID-K:1) NOT <= "z"
+                    MOVE 1 TO SB-SECRET-FLAG
+                 END-IF
+                 EXIT PARAGRAPH
+              END-IF
+              IF SB-HID-K + 6 <= SB-LOWERLEN AND
+                 SB-LOWER(SB-HID-K:6) = "ecdsa"
+                 ADD 6 TO SB-HID-K
+                 IF SB-HID-K > SB-LOWERLEN OR
+                    SB-LOWER(SB-HID-K:1) NOT >= "a" OR
+                    SB-LOWER(SB-HID-K:1) NOT <= "z"
+                    MOVE 1 TO SB-SECRET-FLAG
+                 END-IF
+                 EXIT PARAGRAPH
+              END-IF
+              IF SB-HID-K + 7 <= SB-LOWERLEN AND
+                 SB-LOWER(SB-HID-K:7) = "ed25519"
+                 ADD 7 TO SB-HID-K
+                 IF SB-HID-K > SB-LOWERLEN OR
+                    SB-LOWER(SB-HID-K:1) NOT >= "a" OR
+                    SB-LOWER(SB-HID-K:1) NOT <= "z"
+                    MOVE 1 TO SB-SECRET-FLAG
+                 END-IF
+                 EXIT PARAGRAPH
+              END-IF
+           END-IF
+           EXIT.
 
        ENTRY "SANDBOX-OPEN" USING L-CFG L-CFGLEN L-CRED L-CREDLEN
              L-ERR.

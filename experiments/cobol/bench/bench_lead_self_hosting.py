@@ -641,6 +641,31 @@ def verify_sample(label, lead, work, spec):
             request["text"] == check["body"],
             f"{label}: lead mock body differs from journal request",
         )
+    lead_models = [
+        rec["outcome"]
+        for rec in lead_info["records"]
+        if rec["kind"] == "receipt"
+        and rec["outcome"]["outcome"] == "model"
+    ]
+    require(
+        len(lead_models) == spec["lead_requests"],
+        f"{label}: lead model receipts {len(lead_models)} != "
+        f"{spec['lead_requests']}",
+    )
+    for receipt in lead_models:
+        require(
+            receipt["billing"]
+            == {"status": "settled", "cost_picos": 1_000_000},
+            f"{label}: lead billing {receipt['billing']!r}",
+        )
+        require(
+            receipt["status"] == "completed",
+            f"{label}: lead model status {receipt['status']!r}",
+        )
+    require(
+        lead_models[-1]["text"] == LEAD_FINAL,
+        f"{label}: lead final text {lead_models[-1]['text']!r}",
+    )
     lead_tools = [
         rec["outcome"]
         for rec in lead_info["records"]
@@ -652,6 +677,7 @@ def verify_sample(label, lead, work, spec):
         f"{label}: lead tool receipts {len(lead_tools)} != "
         f"{spec['lead_tools']}",
     )
+    seen_subagents = {}
     for tool in lead_tools:
         require(tool["ran"], f"{label}: lead tool not run: {tool}")
         require(tool["error"] is None, f"{label}: lead tool error: {tool}")
@@ -659,6 +685,44 @@ def verify_sample(label, lead, work, spec):
         require(
             isinstance(content.get("subagents"), list),
             f"{label}: bad lead tool content: {content}",
+        )
+        for sub in content["subagents"]:
+            seen_subagents[sub["name"]] = sub
+    require(
+        set(seen_subagents) == set(spec["workers"]),
+        f"{label}: lead subagents {sorted(seen_subagents)} != "
+        f"{sorted(spec['workers'])}",
+    )
+    for name, expected in spec["workers"].items():
+        sub = seen_subagents[name]
+        expected_cost = "$" + mock_cost_for(expected["requests"])
+        require(
+            sub["role"] == expected["role"]
+            and sub["model"] == "mock"
+            and sub["state"] == "finished"
+            and sub["answer"] == expected["answer"]
+            and sub["requests"] == expected["requests"]
+            and sub["cost"] == expected_cost,
+            f"{label}/{name}: lead subagent result mismatch: {sub}",
+        )
+    changed = [
+        rec for rec in lead_info["records"] if rec["kind"] == "changed"
+    ]
+    require(
+        len(changed) == 1,
+        f"{label}: expected one Changed record, got {len(changed)}",
+    )
+    changed_names = {
+        Path(f["path"]).name for f in changed[0]["files"]
+    }
+    require(
+        {"hello.cob", "hello"} <= changed_names,
+        f"{label}: Changed files {changed_names}",
+    )
+    for f in changed[0]["files"]:
+        require(
+            f["after"] is not None and f["after"].get("blob"),
+            f"{label}: missing Changed after blob: {f}",
         )
     tool_used = []
     tool_exit_codes = []

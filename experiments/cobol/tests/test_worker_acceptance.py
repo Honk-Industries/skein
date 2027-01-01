@@ -8439,12 +8439,16 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         results = {}
         for name in ("cobol", "rust"):
             lead, work, config = self.make_changes_fixture(
-                {"a.txt": "old-a\n", "c.txt": "old-c\n"}
+                {
+                    "a.txt": "old-a\n",
+                    "c.txt": "old-c\n",
+                    "link": ("symlink", "a.txt"),
+                }
             )
             task = "lead changes differential undo"
             command = (
                 "printf 'new-a\\n' > a.txt && printf 'new-b\\n' > b.txt && "
-                "rm c.txt"
+                "rm c.txt && rm link && printf 'regular\\n' > link"
             )
             Handler.reset(
                 self.delegate_script(
@@ -8470,6 +8474,10 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "files": sorted(p.name for p in work.iterdir()),
                 "a": (work / "a.txt").read_text(),
                 "c": (work / "c.txt").read_text(),
+                "link_is_symlink": (work / "link").is_symlink(),
+                "link_target": str((work / "link").readlink())
+                if (work / "link").is_symlink()
+                else (work / "link").read_text(),
             }
             journal = self.rust_read(lead)
             self.assertTrue(journal["ok"], journal)
@@ -8624,6 +8632,10 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             {"a.txt": "old\n"}
         )
         (work / ".env").write_text("verysecret\n")
+        (work / ".cargo").mkdir()
+        (work / ".cargo" / "credentials.toml").write_text("cargosecret\n")
+        (work / "id_rsa.pub").mkdir()
+        (work / "id_rsa.pub" / "note.txt").write_text("keysecret\n")
         task = "lead changes secret exclusion"
         Handler.reset(
             self.delegate_script(
@@ -8642,7 +8654,10 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             {"a.txt"},
         )
         for blob in (lead / "blobs").iterdir():
-            self.assertNotIn("verysecret", blob.read_text())
+            text = blob.read_text()
+            self.assertNotIn("verysecret", text)
+            self.assertNotIn("cargosecret", text)
+            self.assertNotIn("keysecret", text)
         undo = self.run_changes_probe(lead)
         self.assertTrue(undo["ok"], undo)
         self.assertEqual((work / "a.txt").read_text(), "old\n")
@@ -8700,6 +8715,46 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             tool["error"],
         )
         self.assertFalse(any(rec["kind"] == "changed" for rec in r2["records"]))
+
+
+    def test_lead_loop_changes_undo_refusal_matches_rust(self):
+        results = {}
+        for name in ("cobol", "rust"):
+            lead, work, config = self.make_changes_fixture(
+                {"a.txt": "old\\n"}
+            )
+            task = "lead changes differential refusal"
+            Handler.reset(
+                self.delegate_script(
+                    task,
+                    [("builder", "builder", "change a",
+                      "printf 'new\\n' > a.txt")],
+                )
+            )
+            out = self.run_worker(
+                self.lead_job(lead, work, config, task)
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            (work / "a.txt").write_text("manual\n")
+            if name == "cobol":
+                undo = self.run_changes_probe(lead)
+            else:
+                result = subprocess.run(
+                    [str(DIFF), "changes-undo", str(lead)],
+                    capture_output=True, text=True, check=True,
+                ).stdout
+                undo = json.loads(result)
+            self.assertFalse(undo["ok"], undo)
+            journal = self.rust_read(lead)
+            self.assertFalse(
+                any(rec["kind"] == "undone" for rec in journal["records"])
+            )
+            results[name] = {
+                "a": (work / "a.txt").read_text(),
+                "undone": False,
+                "error_mentions_modified": "modified" in undo["error"],
+            }
+        self.assertEqual(results["cobol"], results["rust"])
 
 if __name__ == "__main__":
     unittest.main()

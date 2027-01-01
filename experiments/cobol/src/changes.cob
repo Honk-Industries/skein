@@ -168,11 +168,40 @@
        01 CH-REC-ERR PIC X(512).
        01 CH-SAY-START PIC S9(9) COMP-5.
        01 CH-CUR-PUSHED PIC S9(4) COMP-5.
+       01 CH-CUR-FORLEAD PIC S9(4) COMP-5.
+       01 CH-FOR-LEAD PIC S9(4) COMP-5.
+       01 CH-ANSWERED PIC S9(4) COMP-5.
+       01 CH-UNDO-DOUBT PIC S9(4) COMP-5.
+       01 CH-UNDO-DOUBT-MSG PIC X(512).
+       01 CH-WRITES-COUNT PIC S9(9) COMP-5.
+       01 CH-WRITES-ROOTS.
+          05 CH-WR OCCURS 32.
+             10 CH-WR-PATH PIC X(4096).
+             10 CH-WR-LEN PIC S9(9) COMP-5.
        01 CH-TST-TOP PIC S9(9) COMP-5.
        01 CH-TSTACK.
           05 CH-TST OCCURS 64.
              10 CH-TST-START PIC S9(9) COMP-5.
              10 CH-TST-END PIC S9(9) COMP-5.
+             10 CH-TST-FORLEAD PIC S9(4) COMP-5.
+       01 CH-VALID-FLAG PIC S9(4) COMP-5.
+       01 CH-HEX-I PIC S9(9) COMP-5.
+       01 CH-HEX-CH PIC X.
+       01 CH-SAY-NEW PIC S9(4) COMP-5.
+       01 CH-SAY-NOTE PIC S9(4) COMP-5.
+       01 CH-SAY-FORLEAD PIC S9(4) COMP-5.
+       01 CH-UP-I PIC S9(9) COMP-5.
+       01 CH-UP-J PIC S9(9) COMP-5.
+       01 CH-UP-K PIC S9(9) COMP-5.
+       01 CH-PATH-ROOT-FOUND PIC S9(4) COMP-5.
+       01 CH-GIT-PREFIX PIC X(4096).
+       01 CH-GIT-PREFIXLEN PIC S9(9) COMP-5.
+       01 CH-GIT-TEST PIC X(4096).
+       01 CH-GIT-TESTLEN PIC S9(9) COMP-5.
+       01 CH-GIT-EXISTS PIC S9(9) COMP-5.
+       01 CH-GIT-SLASH PIC S9(9) COMP-5.
+       01 CH-CH-VAL PIC S9(18) COMP-5.
+       01 CH-CH-OK PIC S9(9) COMP-5.
        01 CH-TARGET-START PIC S9(9) COMP-5.
        01 CH-TARGET-END PIC S9(9) COMP-5.
        01 CH-TARGET-FOUND PIC S9(4) COMP-5.
@@ -231,8 +260,6 @@
        01 L-VIEWLEN PIC S9(9) COMP-5.
        01 L-ID PIC X(256).
        01 L-IDLEN PIC S9(9) COMP-5.
-       01 L-FOLDER PIC X(4096).
-       01 L-FOLDERLEN PIC S9(9) COMP-5.
        01 L-RESULT PIC X(1048576).
        01 L-RESULTMAX PIC S9(9) COMP-5.
        01 L-RESULTLEN PIC S9(9) COMP-5.
@@ -265,7 +292,7 @@
            GOBACK.
 
        ENTRY "CHANGES-UNDO" USING
-             L-THREAD L-THREADLEN L-FOLDER L-FOLDERLEN
+             L-THREAD L-THREADLEN
              L-RESULT L-RESULTMAX L-RESULTLEN L-ERR.
            MOVE SPACES TO L-ERR CH-ERR L-RESULT
            MOVE 0 TO L-RESULTLEN CH-FAIL
@@ -387,11 +414,41 @@
                  MOVE "invalid view write path" TO CH-ERR
                  EXIT PARAGRAPH
               END-IF
-              ADD 1 TO CH-WD-COUNT
-              MOVE CH-STRLEN TO CH-WD-LEN(CH-WD-COUNT)
-              IF CH-STRLEN > 0
-                 MOVE CH-STR(1:CH-STRLEN)
-                   TO CH-WD-PATH(CH-WD-COUNT)(1:CH-STRLEN)
+              IF CH-STRLEN < 1 OR CH-STR(1:1) NOT = "/"
+                 MOVE 1 TO CH-FAIL
+                 MOVE "invalid writable directory path" TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              PERFORM CH-NORMALIZE-WRITE-PATH
+              IF CH-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE 0 TO CH-VALID-FLAG
+              PERFORM VARYING CH-J FROM 1 BY 1
+                 UNTIL CH-J > CH-WD-COUNT OR CH-VALID-FLAG = 1
+                 IF CH-WD-LEN(CH-J) = CH-STRLEN AND
+                    CH-WD-PATH(CH-J)(1:CH-STRLEN) =
+                    CH-STR(1:CH-STRLEN)
+                    MOVE 1 TO CH-VALID-FLAG
+                 END-IF
+              END-PERFORM
+              IF CH-VALID-FLAG = 0
+                 ADD 1 TO CH-WD-COUNT
+                 MOVE CH-STRLEN TO CH-WD-LEN(CH-WD-COUNT)
+                 IF CH-STRLEN > 0
+                    MOVE CH-STR(1:CH-STRLEN)
+                      TO CH-WD-PATH(CH-WD-COUNT)(1:CH-STRLEN)
+                 END-IF
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       CH-NORMALIZE-WRITE-PATH.
+           PERFORM UNTIL CH-STRLEN <= 1
+              IF CH-STR(CH-STRLEN:1) = "/"
+                 SUBTRACT 1 FROM CH-STRLEN
+              ELSE
+                 EXIT PERFORM
               END-IF
            END-PERFORM
            EXIT.
@@ -404,6 +461,16 @@
            END-IF
            PERFORM VARYING CH-I FROM 1 BY 1
               UNTIL CH-I > CH-WD-COUNT OR CH-FAIL = 1
+              MOVE CH-WD-LEN(CH-I) TO CH-GIT-PREFIXLEN
+              MOVE SPACES TO CH-GIT-PREFIX
+              IF CH-WD-LEN(CH-I) > 0
+                 MOVE CH-WD-PATH(CH-I)(1:CH-WD-LEN(CH-I))
+                   TO CH-GIT-PREFIX(1:CH-WD-LEN(CH-I))
+              END-IF
+              PERFORM CH-CHECK-GIT-ANCESTORS
+              IF CH-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
               MOVE CH-WD-LEN(CH-I) TO CH-ST-LEN(1)
               MOVE SPACES TO CH-ST-PATH(1)
               IF CH-WD-LEN(CH-I) > 0
@@ -423,17 +490,57 @@
                  CALL "sp_list_dir" USING CH-CURDIR CH-CURDIRLEN
                    CH-DIRBUF CH-MAX-DIRBUF CH-DIRBUFLEN CH-DIRCOUNT
                    RETURNING CH-RC
-                 IF CH-RC = 2
-                    CONTINUE
-                 ELSE
-                    IF CH-RC NOT = 0
-                       MOVE 1 TO CH-FAIL
-                       MOVE "cannot list writable directory" TO CH-ERR
-                       EXIT PARAGRAPH
-                    END-IF
-                    PERFORM CH-WALK-ENTRIES
+                 IF CH-RC NOT = 0
+                    MOVE 1 TO CH-FAIL
+                    MOVE "cannot list writable directory" TO CH-ERR
+                    EXIT PARAGRAPH
                  END-IF
+                 PERFORM CH-WALK-ENTRIES
               END-PERFORM
+           END-PERFORM
+           EXIT.
+
+       CH-CHECK-GIT-ANCESTORS.
+           PERFORM UNTIL CH-GIT-PREFIXLEN = 0
+              IF CH-GIT-PREFIXLEN + 6 > 4096
+                 MOVE 1 TO CH-FAIL
+                 MOVE "resource_limit: change path too long" TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE SPACES TO CH-GIT-TEST
+              MOVE CH-GIT-PREFIX(1:CH-GIT-PREFIXLEN)
+                TO CH-GIT-TEST(1:CH-GIT-PREFIXLEN)
+              MOVE "/.git" TO CH-GIT-TEST(CH-GIT-PREFIXLEN + 1:5)
+              COMPUTE CH-GIT-TESTLEN = CH-GIT-PREFIXLEN + 5
+              CALL "sp_lstat_exists" USING CH-GIT-TEST CH-GIT-TESTLEN
+                CH-GIT-EXISTS RETURNING CH-RC
+              IF CH-RC NOT = 0
+                 MOVE 1 TO CH-FAIL
+                 MOVE "cannot inspect writable directory" TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              IF CH-GIT-EXISTS = 1
+                 MOVE 1 TO CH-FAIL
+                 MOVE "not_ported: git repository change tracking"
+                   TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              IF CH-GIT-PREFIXLEN = 1
+                 MOVE 0 TO CH-GIT-PREFIXLEN
+              ELSE
+                 MOVE 0 TO CH-GIT-SLASH
+                 PERFORM VARYING CH-K FROM CH-GIT-PREFIXLEN BY -1
+                    UNTIL CH-K < 1 OR CH-GIT-SLASH > 0
+                    IF CH-GIT-PREFIX(CH-K:1) = "/"
+                       MOVE CH-K TO CH-GIT-SLASH
+                    END-IF
+                 END-PERFORM
+                 IF CH-GIT-SLASH <= 1
+                    MOVE 1 TO CH-GIT-PREFIXLEN
+                 ELSE
+                    COMPUTE CH-GIT-PREFIXLEN = CH-GIT-SLASH - 1
+                 END-IF
+              END-IF
            END-PERFORM
            EXIT.
 
@@ -519,6 +626,18 @@
            IF CH-AFTER-COUNT >= CH-MAX-FILES
               MOVE 1 TO CH-FAIL
               MOVE "resource_limit: too many changed files" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO CH-VALID-FLAG
+           PERFORM VARYING CH-J FROM 1 BY 1
+              UNTIL CH-J > CH-AFTER-COUNT OR CH-VALID-FLAG = 1
+              IF CH-AF-LEN(CH-J) = CH-PATH2LEN AND
+                 CH-AF-PATH(CH-J)(1:CH-PATH2LEN) =
+                 CH-PATH2(1:CH-PATH2LEN)
+                 MOVE 1 TO CH-VALID-FLAG
+              END-IF
+           END-PERFORM
+           IF CH-VALID-FLAG = 1
               EXIT PARAGRAPH
            END-IF
            MOVE CH-PATH2LEN TO CH-PATHLEN
@@ -712,6 +831,13 @@
            EXIT.
 
        CH-BLOB-PATHS.
+           MOVE CH-META-SHA TO CH-TMP-SHA
+           PERFORM CH-VALIDATE-HEX64
+           IF CH-VALID-FLAG NOT = 1
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid blob identifier" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
            IF L-THREADLEN + 7 > 4096
               MOVE 1 TO CH-FAIL
               MOVE "resource_limit: blob path too long" TO CH-ERR
@@ -1135,10 +1261,16 @@
 
        CH-UNDO.
            MOVE 0 TO CH-TARGET-FOUND CH-COMMAND-COUNT
-           MOVE 0 TO CH-CHANGE-COUNT
+           MOVE 0 TO CH-CHANGE-COUNT CH-UNDO-DOUBT
+           MOVE 0 TO CH-FOR-LEAD CH-ANSWERED
+           MOVE SPACES TO CH-UNDO-DOUBT-MSG
            MOVE 1 TO CH-RESULT-PTR
            MOVE SPACES TO L-RESULT
            PERFORM CH-LOAD-JOURNAL
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM CH-LOAD-WRITES-ROOTS
            IF CH-FAIL = 1
               EXIT PARAGRAPH
            END-IF
@@ -1150,6 +1282,13 @@
               MOVE 1 TO CH-FAIL
               MOVE "there are no changes left to undo in this thread"
                 TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF CH-FOR-LEAD = 1
+              MOVE 1 TO CH-FAIL
+              MOVE "changes that a subagent made for its lead can only "
+                TO CH-ERR
+              MOVE "be undone in the lead's thread" TO CH-ERR(50:32)
               EXIT PARAGRAPH
            END-IF
            PERFORM CH-READ-ASKED
@@ -1207,37 +1346,242 @@
            CALL "JOURNAL-RECORD-COUNT" USING CH-REC-COUNT
            EXIT.
 
-       CH-FIND-TARGET-TURN.
-           MOVE 0 TO CH-SAY-START CH-CUR-PUSHED CH-TST-TOP
-           MOVE 0 TO CH-TARGET-FOUND
+       CH-LOAD-WRITES-ROOTS.
+           MOVE 0 TO CH-WRITES-COUNT
            PERFORM VARYING CH-REC-I FROM 1 BY 1
-              UNTIL CH-REC-I > CH-REC-COUNT
+              UNTIL CH-REC-I > CH-REC-COUNT OR CH-FAIL = 1
               CALL "JOURNAL-RECORD-KIND" USING CH-REC-I CH-REC-KIND
-              IF CH-REC-KIND = 3
-                 IF CH-CUR-PUSHED = 1 AND CH-TST-TOP > 0
-                    COMPUTE CH-TST-END(CH-TST-TOP) = CH-REC-I - 1
+              IF CH-REC-KIND = 2
+                 PERFORM CH-LOAD-RECORD
+                 IF CH-FAIL = 1
+                    EXIT PARAGRAPH
                  END-IF
-                 MOVE CH-REC-I TO CH-SAY-START
-                 MOVE 0 TO CH-CUR-PUSHED
-              ELSE
-                 IF CH-REC-KIND = 7
-                    IF CH-SAY-START > 0 AND CH-CUR-PUSHED = 0
-                       IF CH-TST-TOP >= 64
+                 MOVE 0 TO CH-WRITES-COUNT
+                 MOVE CH-ROOT TO CH-NODE
+                 MOVE "writes" TO CH-KEY
+                 MOVE 6 TO CH-KEYLEN
+                 CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN
+                   CH-CHILD
+                 IF CH-CHILD > 0
+                    CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+                    IF CH-TYPE NOT = 2
+                       MOVE 1 TO CH-FAIL
+                       MOVE "invalid recorded writes" TO CH-ERR
+                       EXIT PARAGRAPH
+                    END-IF
+                    CALL "JSON-ARRAY-COUNT" USING CH-CHILD CH-CNT
+                    IF CH-CNT > 32
+                       MOVE 1 TO CH-FAIL
+                       MOVE "resource_limit: too many writable roots"
+                         TO CH-ERR
+                       EXIT PARAGRAPH
+                    END-IF
+                    MOVE CH-CHILD TO CH-CHILD2
+                    PERFORM VARYING CH-I FROM 1 BY 1
+                       UNTIL CH-I > CH-CNT OR CH-FAIL = 1
+                       CALL "JSON-ARRAY-AT" USING CH-CHILD2 CH-I
+                         CH-ITEM
+                       MOVE SPACES TO CH-JERR
+                       CALL "JSON-GET-STRING" USING CH-ITEM CH-STR
+                         1048576 CH-STRLEN CH-JERR
+                       IF CH-JERR NOT = SPACES OR
+                          CH-STRLEN > 4096 OR CH-STRLEN < 1 OR
+                          CH-STR(1:1) NOT = "/"
                           MOVE 1 TO CH-FAIL
-                          MOVE "resource_limit: too many change turns"
-                            TO CH-ERR
+                          MOVE "invalid writable root" TO CH-ERR
                           EXIT PARAGRAPH
                        END-IF
-                       ADD 1 TO CH-TST-TOP
-                       MOVE CH-SAY-START TO CH-TST-START(CH-TST-TOP)
-                       MOVE 0 TO CH-TST-END(CH-TST-TOP)
-                       MOVE 1 TO CH-CUR-PUSHED
+                       PERFORM CH-NORMALIZE-WRITE-PATH
+                       IF CH-STRLEN < 1
+                          MOVE 1 TO CH-FAIL
+                          MOVE "invalid writable root" TO CH-ERR
+                          EXIT PARAGRAPH
+                       END-IF
+                       ADD 1 TO CH-WRITES-COUNT
+                       MOVE CH-STRLEN TO CH-WR-LEN(CH-WRITES-COUNT)
+                       MOVE CH-STR(1:CH-STRLEN)
+                         TO CH-WR-PATH(CH-WRITES-COUNT)(1:CH-STRLEN)
+                    END-PERFORM
+                 END-IF
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       CH-SET-ANSWERED.
+           PERFORM CH-LOAD-RECORD
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CH-ROOT TO CH-NODE
+           MOVE "outcome" TO CH-KEY
+           MOVE 7 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+           IF CH-TYPE NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CH-CHILD TO CH-NODE
+           MOVE "outcome" TO CH-KEY
+           MOVE 7 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO CH-JERR
+           CALL "JSON-GET-STRING" USING CH-CHILD CH-STR
+             1048576 CH-STRLEN CH-JERR
+           IF CH-JERR NOT = SPACES OR CH-STRLEN NOT = 5
+              EXIT PARAGRAPH
+           END-IF
+           IF CH-STR(1:5) NOT = "model"
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO CH-ANSWERED
+           MOVE "status" TO CH-KEY
+           MOVE 6 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO CH-JERR
+           CALL "JSON-GET-STRING" USING CH-CHILD CH-STR
+             1048576 CH-STRLEN CH-JERR
+           IF CH-JERR NOT = SPACES OR CH-STRLEN NOT = 9
+              EXIT PARAGRAPH
+           END-IF
+           IF CH-STR(1:9) NOT = "completed"
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "tool_calls" TO CH-KEY
+           MOVE 10 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-ANSWERED
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+           IF CH-TYPE = 2
+              CALL "JSON-ARRAY-COUNT" USING CH-CHILD CH-CNT
+              IF CH-CNT = 0
+                 MOVE 1 TO CH-ANSWERED
+              END-IF
+           END-IF
+           EXIT.
+
+       CH-SAY-PROPERTIES.
+           MOVE 0 TO CH-SAY-NOTE
+           MOVE 0 TO CH-SAY-FORLEAD
+           PERFORM CH-LOAD-RECORD
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CH-ROOT TO CH-NODE
+           MOVE "note" TO CH-KEY
+           MOVE 4 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD > 0
+              CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+              IF CH-TYPE NOT = 7
+                 MOVE 1 TO CH-SAY-NOTE
+              END-IF
+           END-IF
+           MOVE CH-ROOT TO CH-NODE
+           MOVE "by" TO CH-KEY
+           MOVE 2 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD > 0
+              CALL "JSON-GET-STRING" USING CH-CHILD CH-STR
+                1048576 CH-STRLEN CH-JERR
+              IF CH-JERR = SPACES AND CH-STRLEN = 4
+                 IF CH-STR(1:4) = "lead"
+                    MOVE 1 TO CH-SAY-FORLEAD
+                 END-IF
+              END-IF
+           END-IF
+           EXIT.
+
+       CH-CHANGED-HAS-FILES.
+           MOVE 0 TO CH-VALID-FLAG
+           PERFORM CH-LOAD-RECORD
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CH-ROOT TO CH-NODE
+           MOVE "files" TO CH-KEY
+           MOVE 5 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record files" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+           IF CH-TYPE NOT = 2
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record files" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-ARRAY-COUNT" USING CH-CHILD CH-CNT
+           IF CH-CNT > 0
+              MOVE 1 TO CH-VALID-FLAG
+           END-IF
+           EXIT.
+
+       CH-FIND-TARGET-TURN.
+           MOVE 0 TO CH-SAY-START CH-CUR-PUSHED CH-TST-TOP
+           MOVE 0 TO CH-CUR-FORLEAD CH-FOR-LEAD CH-ANSWERED
+           MOVE 0 TO CH-TARGET-FOUND
+           PERFORM VARYING CH-REC-I FROM 1 BY 1
+              UNTIL CH-REC-I > CH-REC-COUNT OR CH-FAIL = 1
+              CALL "JOURNAL-RECORD-KIND" USING CH-REC-I CH-REC-KIND
+              IF CH-REC-KIND = 5
+                 PERFORM CH-SET-ANSWERED
+              ELSE
+                 IF CH-REC-KIND = 3
+                    PERFORM CH-SAY-PROPERTIES
+                    IF CH-FAIL = 1
+                       EXIT PARAGRAPH
+                    END-IF
+                    IF CH-SAY-NOTE = 0 OR CH-ANSWERED = 1
+                       IF CH-CUR-PUSHED = 1 AND CH-TST-TOP > 0
+                          COMPUTE CH-TST-END(CH-TST-TOP) =
+                             CH-REC-I - 1
+                       END-IF
+                       MOVE CH-REC-I TO CH-SAY-START
+                       MOVE CH-SAY-FORLEAD TO CH-CUR-FORLEAD
+                       MOVE 0 TO CH-CUR-PUSHED
                     END-IF
                  ELSE
-                    IF CH-REC-KIND = 10
-                       IF CH-TST-TOP > 0
-                          SUBTRACT 1 FROM CH-TST-TOP
-                          MOVE 0 TO CH-CUR-PUSHED
+                    IF CH-REC-KIND = 7
+                       PERFORM CH-CHANGED-HAS-FILES
+                       IF CH-FAIL = 1
+                          EXIT PARAGRAPH
+                       END-IF
+                       IF CH-VALID-FLAG = 1 AND
+                          CH-CUR-PUSHED = 0
+                          IF CH-TST-TOP >= 64
+                             MOVE 1 TO CH-FAIL
+                             MOVE "resource_limit: too many turns"
+                               TO CH-ERR
+                             EXIT PARAGRAPH
+                          END-IF
+                          ADD 1 TO CH-TST-TOP
+                          MOVE CH-SAY-START TO CH-TST-START(CH-TST-TOP)
+                          MOVE 0 TO CH-TST-END(CH-TST-TOP)
+                          MOVE CH-CUR-FORLEAD
+                            TO CH-TST-FORLEAD(CH-TST-TOP)
+                          MOVE 1 TO CH-CUR-PUSHED
+                       END-IF
+                    ELSE
+                       IF CH-REC-KIND = 10
+                          IF CH-TST-TOP > 0
+                             SUBTRACT 1 FROM CH-TST-TOP
+                          END-IF
+                          MOVE 0 TO CH-CUR-PUSHED CH-SAY-START
+                          MOVE 0 TO CH-CUR-FORLEAD
                        END-IF
                     END-IF
                  END-IF
@@ -1252,11 +1596,17 @@
            IF CH-TST-TOP > 0
               MOVE CH-TST-START(CH-TST-TOP) TO CH-TARGET-START
               MOVE CH-TST-END(CH-TST-TOP) TO CH-TARGET-END
+              MOVE CH-TST-FORLEAD(CH-TST-TOP) TO CH-FOR-LEAD
               MOVE 1 TO CH-TARGET-FOUND
            END-IF
            EXIT.
 
        CH-READ-ASKED.
+           IF CH-TARGET-START = 0
+              MOVE SPACES TO CH-ASKED
+              MOVE 0 TO CH-ASKEDLEN
+              EXIT PARAGRAPH
+           END-IF
            MOVE CH-TARGET-START TO CH-REC-I
            PERFORM CH-LOAD-RECORD
            IF CH-FAIL = 1
@@ -1435,31 +1785,88 @@
            MOVE "before" TO CH-KEY
            MOVE 6 TO CH-KEYLEN
            CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
-           IF CH-CHILD > 0
-              PERFORM CH-PARSE-SAVED-FILE
-              IF CH-FAIL = 1
-                 EXIT PARAGRAPH
-              END-IF
-              MOVE CH-TMP-EXISTS TO CH-UB-EXISTS
-              MOVE CH-TMP-LEN TO CH-UB-LEN
-              MOVE CH-TMP-MODE TO CH-UB-MODE
-              MOVE CH-TMP-SHA TO CH-UB-SHA
-              MOVE CH-BLOB-STORED TO CH-UB-BLOB
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
            END-IF
+           PERFORM CH-PARSE-SAVED-FILE
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CH-TMP-EXISTS TO CH-UB-EXISTS
+           MOVE CH-TMP-LEN TO CH-UB-LEN
+           MOVE CH-TMP-MODE TO CH-UB-MODE
+           MOVE CH-TMP-SHA TO CH-UB-SHA
+           MOVE CH-BLOB-STORED TO CH-UB-BLOB
            MOVE CH-ITEM TO CH-NODE
            MOVE "after" TO CH-KEY
            MOVE 5 TO CH-KEYLEN
            CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
-           IF CH-CHILD > 0
-              PERFORM CH-PARSE-SAVED-FILE
-              IF CH-FAIL = 1
-                 EXIT PARAGRAPH
-              END-IF
-              MOVE CH-TMP-EXISTS TO CH-UA-EXISTS
-              MOVE CH-TMP-LEN TO CH-UA-LEN
-              MOVE CH-TMP-MODE TO CH-UA-MODE
-              MOVE CH-TMP-SHA TO CH-UA-SHA
-              MOVE CH-BLOB-STORED TO CH-UA-BLOB
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM CH-PARSE-SAVED-FILE
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CH-TMP-EXISTS TO CH-UA-EXISTS
+           MOVE CH-TMP-LEN TO CH-UA-LEN
+           MOVE CH-TMP-MODE TO CH-UA-MODE
+           MOVE CH-TMP-SHA TO CH-UA-SHA
+           MOVE CH-BLOB-STORED TO CH-UA-BLOB
+           MOVE CH-ITEM TO CH-NODE
+           MOVE "added" TO CH-KEY
+           MOVE 5 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-GET-INT" USING CH-CHILD CH-CH-VAL CH-CH-OK
+           IF CH-CH-OK NOT = 1 OR CH-CH-VAL < 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "removed" TO CH-KEY
+           MOVE 7 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-GET-INT" USING CH-CHILD CH-CH-VAL CH-CH-OK
+           IF CH-CH-OK NOT = 1 OR CH-CH-VAL < 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "patch" TO CH-KEY
+           MOVE 5 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+           IF CH-TYPE NOT = 3
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO CH-JERR
+           CALL "JSON-GET-STRING" USING CH-CHILD CH-STR
+             1048576 CH-STRLEN CH-JERR
+           IF CH-JERR NOT = SPACES
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid changed record" TO CH-ERR
+              EXIT PARAGRAPH
            END-IF
            PERFORM CH-MERGE-UNDO-CHANGE
            EXIT.
@@ -1516,18 +1923,40 @@
            CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
            IF CH-CHILD > 0
               CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
-              IF CH-TYPE = 3
-                 MOVE SPACES TO CH-JERR
-                 CALL "JSON-GET-STRING" USING CH-CHILD CH-TMP-SHA
-                   64 CH-STRLEN CH-JERR
-                 IF CH-JERR NOT = SPACES OR CH-STRLEN NOT = 64
-                    MOVE 1 TO CH-FAIL
-                    MOVE "invalid saved file blob" TO CH-ERR
-                    EXIT PARAGRAPH
-                 END-IF
-                 MOVE 1 TO CH-BLOB-STORED
+              IF CH-TYPE NOT = 3
+                 MOVE 1 TO CH-FAIL
+                 MOVE "invalid saved file blob" TO CH-ERR
+                 EXIT PARAGRAPH
               END-IF
+              MOVE SPACES TO CH-JERR
+              CALL "JSON-GET-STRING" USING CH-CHILD CH-TMP-SHA
+                64 CH-STRLEN CH-JERR
+              IF CH-JERR NOT = SPACES OR CH-STRLEN NOT = 64
+                 MOVE 1 TO CH-FAIL
+                 MOVE "invalid saved file blob" TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              PERFORM CH-VALIDATE-HEX64
+              IF CH-VALID-FLAG NOT = 1
+                 MOVE 1 TO CH-FAIL
+                 MOVE "invalid saved file blob" TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE 1 TO CH-BLOB-STORED
            END-IF
+           EXIT.
+
+       CH-VALIDATE-HEX64.
+           MOVE 1 TO CH-VALID-FLAG
+           PERFORM VARYING CH-HEX-I FROM 1 BY 1 UNTIL CH-HEX-I > 64
+              MOVE CH-TMP-SHA(CH-HEX-I:1) TO CH-HEX-CH
+              IF CH-HEX-CH NOT >= "0" OR CH-HEX-CH NOT <= "9"
+                 IF CH-HEX-CH NOT >= "a" OR CH-HEX-CH NOT <= "f"
+                    MOVE 0 TO CH-VALID-FLAG
+                    EXIT PERFORM
+                 END-IF
+              END-IF
+           END-PERFORM
            EXIT.
 
        CH-MERGE-UNDO-CHANGE.
@@ -1537,6 +1966,17 @@
               IF CH-CH-PATH(CH-J)(1:CH-CH-LEN(CH-J)) =
                  CH-PATH(1:CH-PATHLEN)
                  MOVE 1 TO CH-DIFF-FOUND
+                 IF CH-CH-A-EXISTS(CH-J) NOT = CH-UB-EXISTS
+                    MOVE 1 TO CH-UNDO-DOUBT
+                 ELSE
+                    IF CH-CH-A-EXISTS(CH-J) = 1
+                       IF CH-CH-A-SIZE(CH-J) NOT = CH-UB-LEN OR
+                          CH-CH-A-MODE(CH-J) NOT = CH-UB-MODE OR
+                          CH-CH-A-SHA(CH-J) NOT = CH-UB-SHA
+                          MOVE 1 TO CH-UNDO-DOUBT
+                       END-IF
+                    END-IF
+                 END-IF
                  IF CH-UA-EXISTS = 1
                     MOVE CH-UA-LEN TO CH-CH-A-SIZE(CH-J)
                     MOVE CH-UA-MODE TO CH-CH-A-MODE(CH-J)
@@ -1583,12 +2023,112 @@
            END-IF
            EXIT.
 
+       CH-VALIDATE-UNDO-PATH.
+           MOVE 0 TO CH-PATH-ROOT-FOUND
+           IF CH-PATHLEN < 1 OR CH-PATH(1:1) NOT = "/"
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid change path in journal" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           IF CH-PATHLEN > 1 AND
+              CH-PATH(CH-PATHLEN:1) = "/"
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid change path in journal" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM CH-PATH-HAS-DOTDOT
+           IF CH-VALID-FLAG = 1
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid change path in journal" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE 2 TO CH-UP-I
+           PERFORM UNTIL CH-UP-I > CH-PATHLEN
+              IF CH-PATH(CH-UP-I:1) = "/" AND
+                 CH-PATH(CH-UP-I - 1:1) = "/"
+                 MOVE 1 TO CH-FAIL
+                 MOVE "invalid change path in journal" TO CH-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              ADD 1 TO CH-UP-I
+           END-PERFORM
+           CALL "SANDBOX-PATH-HIDDEN" USING CH-PATH CH-PATHLEN
+             CH-HIDDEN
+           IF CH-HIDDEN = 1
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid change path in journal" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM VARYING CH-UP-J FROM 1 BY 1
+              UNTIL CH-UP-J > CH-WRITES-COUNT OR
+              CH-PATH-ROOT-FOUND = 1
+              IF CH-WR-LEN(CH-UP-J) = 1 AND
+                 CH-WR-PATH(CH-UP-J)(1:1) = "/"
+                 MOVE 1 TO CH-PATH-ROOT-FOUND
+              ELSE
+                 IF CH-PATHLEN = CH-WR-LEN(CH-UP-J) AND
+                    CH-PATH(1:CH-PATHLEN) =
+                    CH-WR-PATH(CH-UP-J)(1:CH-WR-LEN(CH-UP-J))
+                    MOVE 1 TO CH-PATH-ROOT-FOUND
+                 ELSE
+                    IF CH-PATHLEN > CH-WR-LEN(CH-UP-J) AND
+                       CH-PATH(1:CH-WR-LEN(CH-UP-J)) =
+                       CH-WR-PATH(CH-UP-J)(1:CH-WR-LEN(CH-UP-J))
+                       IF CH-PATH(CH-WR-LEN(CH-UP-J) + 1:1) = "/"
+                          MOVE 1 TO CH-PATH-ROOT-FOUND
+                       END-IF
+                    END-IF
+                 END-IF
+              END-IF
+           END-PERFORM
+           IF CH-PATH-ROOT-FOUND = 0
+              MOVE 1 TO CH-FAIL
+              MOVE "change path is outside recorded writable roots"
+                TO CH-ERR
+           END-IF
+           EXIT.
+
+       CH-PATH-HAS-DOTDOT.
+           MOVE 0 TO CH-VALID-FLAG
+           MOVE 1 TO CH-UP-I
+           PERFORM UNTIL CH-UP-I > CH-PATHLEN
+              IF CH-PATH(CH-UP-I:1) = "/"
+                 ADD 1 TO CH-UP-I
+              ELSE
+                 MOVE CH-UP-I TO CH-UP-J
+                 PERFORM UNTIL CH-UP-I > CH-PATHLEN OR
+                    CH-PATH(CH-UP-I:1) = "/"
+                    ADD 1 TO CH-UP-I
+                 END-PERFORM
+                 COMPUTE CH-UP-K = CH-UP-I - CH-UP-J
+                 IF CH-UP-K = 1 OR CH-UP-K = 2
+                    IF CH-PATH(CH-UP-J:CH-UP-K) = "." OR
+                       CH-PATH(CH-UP-J:CH-UP-K) = ".."
+                       MOVE 1 TO CH-VALID-FLAG
+                       EXIT PARAGRAPH
+                    END-IF
+                 END-IF
+              END-IF
+           END-PERFORM
+           EXIT.
+
        CH-UNDO-PREFLIGHT.
+           IF CH-UNDO-DOUBT = 1
+              MOVE 1 TO CH-FAIL
+              MOVE "undo is not possible: a file was modified between "
+                TO CH-ERR
+              MOVE "two commands that changed it" TO CH-ERR(51:34)
+              EXIT PARAGRAPH
+           END-IF
            MOVE 0 TO CH-UNDO-ANY
            PERFORM VARYING CH-I FROM 1 BY 1
               UNTIL CH-I > CH-CHANGE-COUNT OR CH-FAIL = 1
               MOVE CH-CH-PATH(CH-I) TO CH-PATH
               MOVE CH-CH-LEN(CH-I) TO CH-PATHLEN
+              PERFORM CH-VALIDATE-UNDO-PATH
+              IF CH-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
               PERFORM CH-META-FILE
               IF CH-FAIL = 1
                  EXIT PARAGRAPH
@@ -1688,7 +2228,21 @@
               IF CH-ND(CH-I) = 1
                  MOVE CH-CH-PATH(CH-I) TO CH-PATH
                  MOVE CH-CH-LEN(CH-I) TO CH-PATHLEN
-                 CALL "sp_remove_path" USING CH-PATH CH-PATHLEN
+                 PERFORM CH-META-FILE
+                 IF CH-FAIL = 1
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF CH-META-EXISTS NOT = 1 OR
+                    CH-CH-A-EXISTS(CH-I) NOT = 1 OR
+                    CH-META-LEN NOT = CH-CH-A-SIZE(CH-I) OR
+                    CH-META-MODE NOT = CH-CH-A-MODE(CH-I) OR
+                    CH-META-SHA NOT = CH-CH-A-SHA(CH-I)
+                    MOVE 1 TO CH-FAIL
+                    MOVE "a file was modified while undo was running"
+                      TO CH-ERR
+                    EXIT PARAGRAPH
+                 END-IF
+                 CALL "sp_remove_path_safe" USING CH-PATH CH-PATHLEN
                    RETURNING CH-RC
                  IF CH-RC NOT = 0
                     MOVE 1 TO CH-FAIL
