@@ -1043,6 +1043,7 @@ fn stats_distinguish_reported_from_unavailable_figures() {
     fs::create_dir_all(&spent).unwrap();
     let old = json!({
         "d": {"day": "2026-12-01", "model": "m", "through": "p", "billing": null, "on_a_plan": true},
+        "e": null,
     })
     .to_string();
     for file in ["0.json", "1.json"] {
@@ -1058,7 +1059,7 @@ fn stats_distinguish_reported_from_unavailable_figures() {
             && missing[0]
                 .as_str()
                 .unwrap()
-                .contains("wrote the usage records of 2 in an unsupported format"),
+                .contains("probably of another version of Skein: 4;"),
         "{missing:?}"
     );
     for file in ["0.json", "1.json"] {

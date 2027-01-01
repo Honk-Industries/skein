@@ -262,38 +262,48 @@ fn spent() -> Result<PathBuf, String> {
     Ok(state_folder()?.join("spent"))
 }
 
-/// Count a request once, even if it exists in several threads, and prefer a copy with a result.
+/// Count a request once, even if it exists in several threads, and prefer the most complete copy.
 /// `None`: the request was never sent.
 fn count(all: &mut Calls, id: String, call: Option<Call>) {
-    let has_result = |call: &Option<Call>| call.as_ref().is_none_or(|call| call.billing.is_some());
-    if all
-        .get(&id)
-        .is_none_or(|old| !has_result(old) && has_result(&call))
-    {
+    // A known charge matters more than token counts. No two kinds of copies are equal, so the order
+    // of the copies has no effect. A request that was never sent has neither, and a copy that
+    // contains one of them wins.
+    let known = |call: &Option<Call>| {
+        let Some(call) = call else { return 2 };
+        match (&call.billing, call.usage.is_some()) {
+            (None, _) => 0,
+            (Some(BillingOutcome::Unknown { .. }), false) => 1,
+            (Some(BillingOutcome::Unknown { .. }), true) => 3,
+            (Some(_), false) => 4,
+            (Some(_), true) => 5,
+        }
+    };
+    if all.get(&id).is_none_or(|old| known(old) < known(&call)) {
         all.insert(id, call);
     }
 }
 
-fn read_spent(file: &Path) -> Result<Calls, String> {
-    let text = fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
-    // Valid JSON with another structure comes from another version of Skein. Guessing the missing
-    // facts would make the usage reports inaccurate.
-    let value: Value =
-        serde_json::from_slice(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+/// Why a file of usage records could not be read.
+enum SpentError {
+    /// The file has an unsupported structure and contains this many records.
+    Unsupported(usize),
+    Failed(String),
+}
+
+fn read_spent(file: &Path) -> Result<Calls, SpentError> {
+    let failed = |why: String| SpentError::Failed(format!("{}: {why}", file.display()));
+    let text = fs::read(file).map_err(|e| failed(e.to_string()))?;
+    // Valid JSON with another structure probably comes from another version of Skein. Guessing the
+    // missing facts would make the usage reports inaccurate.
+    let value: Value = serde_json::from_slice(&text).map_err(|e| failed(e.to_string()))?;
+    let records = value
+        .as_object()
+        .ok_or_else(|| failed("expected a JSON object with usage records".to_string()))?
+        .len();
     serde_json::from_value::<Calls>(value)
         .ok()
-        .filter(|all| {
-            all.values()
-                .flatten()
-                .all(|call| day(&call.day).is_some())
-        })
-        .ok_or_else(|| {
-            format!(
-                "{}: another version of Skein wrote {} in an unsupported format; the file is unchanged",
-                journal::UNSUPPORTED,
-                file.display()
-            )
-        })
+        .filter(|all| all.values().flatten().all(|call| day(&call.day).is_some()))
+        .ok_or(SpentError::Unsupported(records))
 }
 
 /// Save the usage of a thread before it is deleted. A copy with the same ID may contain other
@@ -303,7 +313,14 @@ pub fn keep(thread: &Thread, is_subagent: bool) -> Result<(), String> {
     let file = dir.join(format!("{}.json", thread.id()));
     let error = |e: std::io::Error| format!("failed to save its usage: {}: {e}", file.display());
     let mut all = if file.exists() {
-        read_spent(&file)?
+        read_spent(&file).map_err(|e| match e {
+            SpentError::Unsupported(_) => format!(
+                "{}: {} is in an unsupported format, probably of another version of Skein; the file is unchanged",
+                journal::UNSUPPORTED,
+                file.display()
+            ),
+            SpentError::Failed(why) => why,
+        })?
     } else {
         Calls::new()
     };
@@ -399,13 +416,13 @@ fn deleted(all: &mut Calls) -> Vec<String> {
                     count(all, id, call);
                 }
             }
-            Err(e) if code(&e) == Some(journal::UNSUPPORTED) => unsupported += 1,
-            Err(e) => missing.push(e),
+            Err(SpentError::Unsupported(records)) => unsupported += records,
+            Err(SpentError::Failed(why)) => missing.push(why),
         },
     );
     if unsupported > 0 {
         missing.push(format!(
-            "another version of Skein wrote the usage records of {unsupported} in an unsupported format; skein stats --delete-records deletes all usage records"
+            "usage records in an unsupported format, probably of another version of Skein: {unsupported}; skein stats --delete-records deletes all usage records"
         ));
     }
     missing
@@ -594,24 +611,40 @@ mod tests {
         count(
             &mut all,
             "x".to_string(),
-            Some(call("complete", unknown, Some(usage()))),
+            Some(call("complete", unknown.clone(), Some(usage()))),
         );
         assert_eq!(all["x"].as_ref().unwrap().model, "complete");
         // An equally complete copy does not replace the earlier one.
         count(
             &mut all,
             "x".to_string(),
-            Some(call("tie", settled.clone(), Some(usage()))),
+            Some(call("tie", unknown.clone(), Some(usage()))),
         );
         assert_eq!(all["x"].as_ref().unwrap().model, "complete");
-        // A later copy that is more complete replaces an earlier one.
-        count(&mut all, "y".to_string(), Some(call("old", None, None)));
-        count(
-            &mut all,
-            "y".to_string(),
-            Some(call("new", settled, Some(usage()))),
-        );
-        assert_eq!(all["y"].as_ref().unwrap().model, "new");
+        // Every pair, in either order, gives the more complete copy.
+        let copies = [
+            Some(call("no result", None, None)),
+            Some(call("unknown", unknown.clone(), None)),
+            None,
+            Some(call("unknown with usage", unknown, Some(usage()))),
+            Some(call("settled", settled.clone(), None)),
+            Some(call("settled with usage", settled, Some(usage()))),
+        ];
+        for (i, less) in copies.iter().enumerate() {
+            for more in &copies[i + 1..] {
+                for pair in [[less, more], [more, less]] {
+                    let mut all = Calls::new();
+                    for copy in pair {
+                        let copy = copy
+                            .as_ref()
+                            .map(|c| call(&c.model, c.billing.clone(), c.usage));
+                        count(&mut all, "y".to_string(), copy);
+                    }
+                    let model = |call: &Option<Call>| call.as_ref().map(|c| c.model.clone());
+                    assert_eq!(model(&all["y"]), model(more), "against {:?}", model(less));
+                }
+            }
+        }
     }
 
     #[test]
