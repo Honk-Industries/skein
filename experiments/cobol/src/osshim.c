@@ -654,6 +654,157 @@ int sp_write_file_new(const char *path, int *path_len, const char *buf, int *len
     return rc;
 }
 
+/* lstat metadata for change snapshots: kind 1 regular, 2 dir, 3 symlink, 4 other. */
+int sp_stat_meta(const char *path, int *path_len, int *exists, int *kind,
+                 long long *len, int *mode) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    struct stat st;
+    int rc = lstat(p, &st);
+    int e = errno;
+    free(p);
+    *exists = 0; *kind = 0; *len = 0; *mode = 0;
+    if (rc != 0) return (e == ENOENT || e == ENOTDIR) ? 0 : e;
+    *exists = 1;
+    if (S_ISREG(st.st_mode)) *kind = 1;
+    else if (S_ISDIR(st.st_mode)) *kind = 2;
+    else if (S_ISLNK(st.st_mode)) *kind = 3;
+    else *kind = 4;
+    *len = (long long)st.st_size;
+    *mode = (int)st.st_mode;
+    return 0;
+}
+
+int sp_sha256_file(const char *path, int *path_len, char *out_hex) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    free(p);
+    if (fd < 0) return errno;
+    struct stat st;
+    if (fstat(fd, &st) != 0) { int e = errno; close(fd); return e; }
+    if (!S_ISREG(st.st_mode)) { close(fd); return EINVAL; }
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buf[16384];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n > 0) { CC_SHA256_Update(&ctx, buf, (CC_LONG)n); continue; }
+        if (n == 0) break;
+        if (errno == EINTR) continue;
+        int e = errno; close(fd); return e;
+    }
+    close(fd);
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(digest, &ctx);
+    const char *hex = "0123456789abcdef";
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) {
+        out_hex[i * 2] = hex[digest[i] >> 4];
+        out_hex[i * 2 + 1] = hex[digest[i] & 15];
+    }
+    return 0;
+}
+
+int sp_read_symlink(const char *path, int *path_len, char *buf, int *max,
+                    int *len_out) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    ssize_t n = readlink(p, buf, (size_t)*max);
+    int e = errno;
+    free(p);
+    if (n < 0) return e;
+    if (n > *max) return ENOSPC;
+    *len_out = (int)n;
+    return 0;
+}
+
+int sp_remove_path(const char *path, int *path_len) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int rc = unlink(p) == 0 ? 0 : errno;
+    free(p);
+    return rc;
+}
+
+/* Atomically restore one file or symlink, rejecting symlinked parent directories. */
+int sp_write_temp_rename(const char *path, int *path_len, const char *data,
+                         int *data_len, int *mode) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    char *slash = strrchr(p, '/');
+    char *parent;
+    if (!slash) parent = strdup(".");
+    else if (slash == p) parent = strdup("/");
+    else {
+        size_t n = (size_t)(slash - p);
+        parent = malloc(n + 1);
+        if (parent) { memcpy(parent, p, n); parent[n] = 0; }
+    }
+    if (!parent) { free(p); return ENOMEM; }
+    char *real = realpath(parent, NULL);
+    if (!real) { int e = errno; free(parent); free(p); return e; }
+    if (strcmp(real, parent) != 0) {
+        free(real); free(parent); free(p); return ELOOP;
+    }
+    free(real);
+    size_t plen = strlen(parent) + 8 + 32 + 1;
+    char *tmp = malloc(plen);
+    if (!tmp) { free(parent); free(p); return ENOMEM; }
+    const char *hex = "0123456789abcdef";
+    int ok = 0;
+    int fd = -1;
+    for (int attempt = 0; attempt < 100 && !ok; attempt++) {
+        unsigned char bytes[16];
+        arc4random_buf(bytes, sizeof bytes);
+        int n = snprintf(tmp, plen, "%s/.skein-", parent);
+        for (int i = 0; i < 16; i++) {
+            tmp[n + i * 2] = hex[bytes[i] >> 4];
+            tmp[n + i * 2 + 1] = hex[bytes[i] & 15];
+        }
+        tmp[n + 32] = 0;
+        if (S_ISLNK((mode_t)*mode)) {
+            char *target = malloc((size_t)*data_len + 1);
+            if (!target) { free(tmp); free(parent); free(p); return ENOMEM; }
+            memcpy(target, data, (size_t)*data_len); target[*data_len] = 0;
+            int rc = symlink(target, tmp);
+            int e = errno;
+            free(target);
+            if (rc == 0) { ok = 1; break; }
+            if (e != EEXIST) { free(tmp); free(parent); free(p); return e; }
+        } else {
+            fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                      0600);
+            if (fd >= 0) { ok = 1; break; }
+            if (errno != EEXIST) {
+                int e = errno; free(tmp); free(parent); free(p); return e;
+            }
+        }
+    }
+    if (!ok) { free(tmp); free(parent); free(p); return EEXIST; }
+    int rc = 0;
+    if (fd >= 0) {
+        int total = 0;
+        while (total < *data_len) {
+            ssize_t w = write(fd, data + total, (size_t)(*data_len - total));
+            if (w > 0) { total += (int)w; continue; }
+            if (w < 0 && errno == EINTR) continue;
+            rc = w < 0 ? errno : EIO;
+            break;
+        }
+        if (rc == 0 && fchmod(fd, (mode_t)(*mode & 0777)) != 0) rc = errno;
+        if (close(fd) != 0 && rc == 0) rc = errno;
+    }
+    if (rc == 0 && rename(tmp, p) != 0) rc = errno;
+    if (rc != 0) unlink(tmp);
+    free(tmp); free(parent); free(p);
+    return rc;
+}
+
 int sp_unlink(const char *path, int *path_len) {
     char *p = malloc((size_t)*path_len + 1);
     if (!p) return ENOMEM;

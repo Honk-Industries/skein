@@ -87,6 +87,7 @@
        01 SB-ISDIR PIC S9(9) COMP-5.
        01 SB-EXISTS PIC S9(9) COMP-5.
        01 SB-WITHIN PIC S9(4) COMP-5.
+       01 SB-HIDDEN-I PIC S9(9) COMP-5.
        01 SB-C1 PIC X(4096).
        01 SB-C1LEN PIC S9(9) COMP-5.
        01 SB-C2 PIC X(4096).
@@ -528,7 +529,37 @@
        01 L-SYSTEM-US PIC S9(18) COMP-5.
        01 L-PEAK-RSS PIC S9(18) COMP-5.
        01 L-RSS-PRESENT PIC S9(4) COMP-5.
+       01 L-HIDDEN-PATH PIC X(4096).
+       01 L-HIDDEN-PATHLEN PIC S9(9) COMP-5.
+       01 L-HIDDEN-FLAG PIC S9(4) COMP-5.
        PROCEDURE DIVISION.
+       ENTRY "SANDBOX-PATH-HIDDEN" USING L-HIDDEN-PATH
+             L-HIDDEN-PATHLEN L-HIDDEN-FLAG.
+           MOVE 0 TO L-HIDDEN-FLAG
+           MOVE 1 TO SB-HIDDEN-I
+           PERFORM UNTIL SB-HIDDEN-I > L-HIDDEN-PATHLEN OR
+              L-HIDDEN-FLAG = 1
+              IF L-HIDDEN-PATH(SB-HIDDEN-I:1) = "/"
+                 ADD 1 TO SB-HIDDEN-I
+              ELSE
+                 MOVE 0 TO SB-NAMELEN
+                 PERFORM UNTIL SB-HIDDEN-I > L-HIDDEN-PATHLEN OR
+                    L-HIDDEN-PATH(SB-HIDDEN-I:1) = "/"
+                    IF SB-NAMELEN < 1024
+                       ADD 1 TO SB-NAMELEN
+                       MOVE L-HIDDEN-PATH(SB-HIDDEN-I:1)
+                         TO SB-NAME(SB-NAMELEN:1)
+                    END-IF
+                    ADD 1 TO SB-HIDDEN-I
+                 END-PERFORM
+                 PERFORM SB-IS-PROTECTED
+                 IF SB-PROTECTED = 1
+                    MOVE 1 TO L-HIDDEN-FLAG
+                 END-IF
+              END-IF
+           END-PERFORM
+           GOBACK.
+
        ENTRY "SANDBOX-OPEN" USING L-CFG L-CFGLEN L-CRED L-CREDLEN
              L-ERR.
            MOVE SPACES TO L-ERR SB-ERR

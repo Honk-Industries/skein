@@ -1,0 +1,40 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CHANGES-PROBE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 ARG PIC X(4096).
+       01 ARGLEN PIC S9(9) COMP-5.
+       01 EMPTY-DIR PIC X(4096).
+       01 ZERO-LEN PIC S9(9) COMP-5 VALUE 0.
+       01 RESULT-BUF PIC X(1048576).
+       01 RESULT-MAX PIC S9(9) COMP-5 VALUE 1048576.
+       01 RESULT-LEN PIC S9(9) COMP-5.
+       01 ERRBUF PIC X(512).
+       01 I PIC S9(9) COMP-5.
+       PROCEDURE DIVISION.
+           ACCEPT ARG FROM COMMAND-LINE
+           MOVE 0 TO ARGLEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              ARG(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO ARGLEN
+           IF ARGLEN = 0
+              DISPLAY "ERR missing thread directory"
+              STOP RUN
+           END-IF
+           MOVE SPACES TO ERRBUF RESULT-BUF
+           MOVE 0 TO RESULT-LEN
+           CALL "CHANGES-UNDO" USING
+             ARG ARGLEN EMPTY-DIR ZERO-LEN
+             RESULT-BUF RESULT-MAX RESULT-LEN ERRBUF
+           IF FUNCTION TRIM(ERRBUF) NOT = SPACES
+              DISPLAY "ERR " FUNCTION TRIM(ERRBUF)
+              STOP RUN
+           END-IF
+           DISPLAY "OK"
+           IF RESULT-LEN > 0
+              DISPLAY RESULT-BUF(1:RESULT-LEN)
+           END-IF
+           STOP RUN.
+       END PROGRAM CHANGES-PROBE.

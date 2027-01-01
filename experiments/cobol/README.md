@@ -28,6 +28,11 @@ Implemented and tested:
   `posix_spawn` supervision, process groups, nonblocking stdin/stdout/stderr,
   `poll` plus self-pipe event loop, cancellation, SIGTERM-to-SIGKILL
   escalation, role concurrency caps, wait limits, reaping and result assembly.
+- Lead-side change tracking and undo (`src/changes.cob`): bounded snapshots of
+  writable delegate batches, content-addressed blobs, Rust-compatible `Changed`
+  and `Undone` records, and preflight-checked restore/delete undo with
+  turn-by-turn grouping; secret/protected paths are excluded and Git
+  repositories fail closed.
 - Subagent worker engine and lead model loop (`src/worker.cob`): reads a
   subagent or lead job from stdin, resolves role/delegation policy, renders
   journal history, calls the COBOL provider client in-process with an exact

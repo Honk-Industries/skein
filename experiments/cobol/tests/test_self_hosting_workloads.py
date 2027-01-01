@@ -178,6 +178,7 @@ def build():
                 str(ROOT / "src/tool.cob"),
                 str(ROOT / "src/sandbox.cob"),
                 str(ROOT / "src/role_settings.cob"),
+                str(ROOT / "src/changes.cob"),
                 str(ROOT / "src/lead_policy.cob"),
                 str(ROOT / "src/delegate_prepare.cob"),
                 str(ROOT / "src/delegate_prompts.c"),

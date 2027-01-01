@@ -44,6 +44,7 @@ BUILD = ROOT / "build"
 ORCH = BUILD / "orchestrator"
 WORKER = BUILD / "worker"
 WORKER_PROD = BUILD / "worker_prod"
+CHANGES_PROBE = BUILD / "changes_probe"
 DIFF_DIR = ROOT / "diff"
 DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
 ARGS_PREFIX = 'invalid_tool_arguments: expected {"command":"..."}: '
@@ -121,6 +122,7 @@ def build():
         str(ROOT / "src/tool.cob"),
         str(ROOT / "src/sandbox.cob"),
         str(ROOT / "src/role_settings.cob"),
+        str(ROOT / "src/changes.cob"),
         str(ROOT / "src/lead_policy.cob"),
         str(ROOT / "src/delegate_prepare.cob"),
         str(ROOT / "src/delegate_prompts.c"),
@@ -168,6 +170,26 @@ def build():
             str(WORKER_PROD),
         ]
         + worker_sources,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        [
+            "cobc",
+            "-x",
+            "-fixed",
+            "-Wcolumn-overflow",
+            "-o",
+            str(CHANGES_PROBE),
+            str(ROOT / "tests/changes_probe.cob"),
+            str(ROOT / "src/changes.cob"),
+            str(ROOT / "src/sandbox.cob"),
+            str(ROOT / "src/journal_write.cob"),
+            str(ROOT / "src/journal.cob"),
+            str(ROOT / "src/json.cob"),
+            str(ROOT / "src/osshim.c"),
+        ],
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -8214,6 +8236,20 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             self.assertEqual(sub["state"], "finished")
             self.assertEqual(sub["requests"], 2)
             self.assertEqual(sub["cost"], "$0.000002")
+        changed = [
+            rec for rec in r["records"] if rec["kind"] == "changed"
+        ]
+        self.assertEqual(len(changed), 1, r["records"])
+        changed_names = {
+            Path(f["path"]).name for f in changed[0]["files"]
+        }
+        self.assertEqual(changed_names, {"hello.cob", "hello"})
+        tool_ids = [
+            rec["id"] for rec in r["records"]
+            if rec["kind"] == "intent"
+            and rec["effect"]["effect"] == "tool"
+        ]
+        self.assertEqual(changed[0]["id"], tool_ids[0])
         self.assert_request_checks(lead, 3)
         for name, task in (
             ("builder", builder_task),
@@ -8230,6 +8266,440 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             self.assert_request_checks(thread_dir, 2)
             self.assertEqual(len(Handler.seen_for(task)), 2)
         self.assertEqual(list(lead.glob("delegate-*.json")), [])
+
+
+    def make_changes_fixture(self, files, extra_roles=None):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "auto_delegate": True,
+                "delegate_roles": ["builder", "builder2"],
+                "view": self.view([work], [work], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 8,
+                    "max_tool_calls": 6,
+                    "max_wall_seconds": 60,
+                    "max_subagent_requests": 8,
+                },
+            },
+        )
+        for role in ("builder", "builder2"):
+            self.write_role(
+                config,
+                role,
+                {
+                    "routes": ["mock"],
+                    "view": self.view([work], [work], timeout_seconds=10),
+                    "limits": {
+                        "max_requests": 5,
+                        "max_tool_calls": 4,
+                        "max_wall_seconds": 30,
+                    },
+                },
+            )
+        for name, content in files.items():
+            path = work / name
+            if isinstance(content, tuple) and content[0] == "symlink":
+                path.symlink_to(content[1])
+            else:
+                path.write_text(content)
+        return lead, work, config
+
+    def delegate_script(self, lead_task, helpers):
+        scripts = {}
+        calls = []
+        for index, (name, role, task, command) in enumerate(helpers, 1):
+            calls.append(
+                tool_response(
+                    [
+                        (
+                            f"call_{index}",
+                            "delegate",
+                            json.dumps(
+                                {
+                                    "subagents": [
+                                        {
+                                            "name": name,
+                                            "task": task,
+                                            "role": role,
+                                            "model": "mock",
+                                            "changes": True,
+                                        }
+                                    ]
+                                }
+                            ),
+                        )
+                    ],
+                    cost="0.000001",
+                )
+            )
+            scripts[task] = [
+                tool_response(
+                    [exec_call(f"exec_{index}", command)],
+                    cost="0.000001",
+                ),
+                final(f"{name} done", cost="0.000001"),
+            ]
+        scripts[lead_task] = calls + [
+            final("lead done", cost="0.000001")
+        ]
+        return scripts
+
+    def run_changes_probe(self, lead):
+        out = subprocess.run(
+            [str(CHANGES_PROBE), str(lead)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        lines = out.stdout.splitlines()
+        self.assertTrue(lines, out.stdout)
+        if lines[0].startswith("ERR "):
+            return {"ok": False, "error": lines[0][4:]}
+        self.assertEqual(lines[0], "OK", out.stdout)
+        return {"ok": True, "messages": lines[1:]}
+
+    def test_lead_loop_changes_record_and_undo(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old-a\n", "c.txt": "old-c\n"}
+        )
+        task = "lead changes record and undo"
+        command = (
+            "printf 'new-a\\n' > a.txt && printf 'new-b\\n' > b.txt && "
+            "rm c.txt"
+        )
+        Handler.reset(
+            self.delegate_script(
+                task,
+                [("builder", "builder", "change files task", command)],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        self.assertEqual((work / "a.txt").read_text(), "new-a\n")
+        self.assertEqual((work / "b.txt").read_text(), "new-b\n")
+        self.assertFalse((work / "c.txt").exists())
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        changed = [
+            rec for rec in r["records"] if rec["kind"] == "changed"
+        ]
+        self.assertEqual(len(changed), 1, r["records"])
+        files = {Path(f["path"]).name: f for f in changed[0]["files"]}
+        self.assertEqual(set(files), {"a.txt", "b.txt", "c.txt"})
+        self.assertEqual(files["a.txt"]["before"]["blob"] is not None, True)
+        self.assertEqual(files["a.txt"]["after"]["blob"] is not None, True)
+        self.assertIsNone(files["b.txt"]["before"])
+        self.assertIsNotNone(files["b.txt"]["after"])
+        self.assertIsNotNone(files["c.txt"]["before"])
+        self.assertIsNone(files["c.txt"]["after"])
+        tool_ids = [
+            rec["id"] for rec in r["records"]
+            if rec["kind"] == "intent"
+            and rec["effect"]["effect"] == "tool"
+        ]
+        self.assertEqual(changed[0]["id"], tool_ids[0])
+        undo = self.run_changes_probe(lead)
+        self.assertTrue(undo["ok"], undo)
+        self.assertIn("removed: " + str(work / "b.txt"),
+                      "\n".join(undo["messages"]))
+        self.assertIn("restored: " + str(work / "a.txt"),
+                      "\n".join(undo["messages"]))
+        self.assertIn("restored: " + str(work / "c.txt"),
+                      "\n".join(undo["messages"]))
+        self.assertEqual((work / "a.txt").read_text(), "old-a\n")
+        self.assertFalse((work / "b.txt").exists())
+        self.assertEqual((work / "c.txt").read_text(), "old-c\n")
+        r2 = self.rust_read(lead)
+        self.assertTrue(r2["ok"], r2)
+        undone = [rec for rec in r2["records"] if rec["kind"] == "undone"]
+        self.assertEqual(len(undone), 1, r2["records"])
+        self.assertEqual(undone[0]["asked"], task)
+        self.assertEqual(undone[0]["commands"], tool_ids)
+        self.assertEqual(
+            {Path(p).name for p in undone[0]["files"]},
+            {"a.txt", "b.txt", "c.txt"},
+        )
+        again = self.run_changes_probe(lead)
+        self.assertFalse(again["ok"], again)
+        self.assertEqual(
+            again["error"],
+            "there are no changes left to undo in this thread",
+        )
+
+    def test_lead_loop_changes_undo_matches_rust_undo(self):
+        results = {}
+        for name in ("cobol", "rust"):
+            lead, work, config = self.make_changes_fixture(
+                {"a.txt": "old-a\n", "c.txt": "old-c\n"}
+            )
+            task = "lead changes differential undo"
+            command = (
+                "printf 'new-a\\n' > a.txt && printf 'new-b\\n' > b.txt && "
+                "rm c.txt"
+            )
+            Handler.reset(
+                self.delegate_script(
+                    task,
+                    [("builder", "builder", "change files task", command)],
+                )
+            )
+            out = self.run_worker(
+                self.lead_job(lead, work, config, task)
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            if name == "cobol":
+                undo = self.run_changes_probe(lead)
+                self.assertTrue(undo["ok"], undo)
+            else:
+                result = subprocess.run(
+                    [str(DIFF), "changes-undo", str(lead)],
+                    capture_output=True, text=True, check=True,
+                ).stdout
+                undo = json.loads(result)
+                self.assertTrue(undo["ok"], undo)
+            state = {
+                "files": sorted(p.name for p in work.iterdir()),
+                "a": (work / "a.txt").read_text(),
+                "c": (work / "c.txt").read_text(),
+            }
+            journal = self.rust_read(lead)
+            self.assertTrue(journal["ok"], journal)
+            undone = [
+                rec for rec in journal["records"]
+                if rec["kind"] == "undone"
+            ]
+            self.assertEqual(len(undone), 1, journal["records"])
+            state["asked"] = undone[0]["asked"]
+            state["commands"] = len(undone[0]["commands"])
+            state["file_names"] = sorted(
+                Path(p).name for p in undone[0]["files"]
+            )
+            results[name] = state
+        self.assertEqual(results["cobol"], results["rust"])
+
+    def test_lead_loop_changes_undo_refuses_modified_since(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old\n"}
+        )
+        task = "lead changes modified since"
+        Handler.reset(
+            self.delegate_script(
+                task,
+                [("builder", "builder", "change a", "printf 'new\\n' > a.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        (work / "a.txt").write_text("manual\n")
+        undo = self.run_changes_probe(lead)
+        self.assertFalse(undo["ok"], undo)
+        self.assertIn("modified since", undo["error"])
+        self.assertEqual((work / "a.txt").read_text(), "manual\n")
+        r = self.rust_read(lead)
+        self.assertFalse(any(rec["kind"] == "undone" for rec in r["records"]))
+
+    def test_lead_loop_changes_undo_missing_blob_fails(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old\n"}
+        )
+        task = "lead changes missing blob"
+        Handler.reset(
+            self.delegate_script(
+                task,
+                [("builder", "builder", "change a", "printf 'new\\n' > a.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = self.rust_read(lead)
+        changed = [
+            rec for rec in r["records"] if rec["kind"] == "changed"
+        ][0]
+        blob = next(
+            f["before"]["blob"]
+            for f in changed["files"]
+            if Path(f["path"]).name == "a.txt"
+        )
+        (lead / "blobs" / blob).unlink()
+        undo = self.run_changes_probe(lead)
+        self.assertFalse(undo["ok"], undo)
+        self.assertIn("cannot read existing content blob", undo["error"])
+        self.assertEqual((work / "a.txt").read_text(), "new\n")
+        r2 = self.rust_read(lead)
+        self.assertFalse(any(rec["kind"] == "undone" for rec in r2["records"]))
+
+    def test_lead_loop_changes_undo_merges_commands_and_symlink(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old-a\n", "link": ("symlink", "a.txt")}
+        )
+        task = "lead changes merge and symlink"
+        scripts = self.delegate_script(
+            task,
+            [
+                (
+                    "builder",
+                    "builder",
+                    "replace symlink",
+                    "rm link && printf 'regular\\n' > link",
+                ),
+                (
+                    "builder2",
+                    "builder2",
+                    "change a",
+                    "printf 'new-a\\n' > a.txt",
+                ),
+            ],
+        )
+        Handler.reset(scripts)
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue((work / "link").is_file())
+        self.assertFalse((work / "link").is_symlink())
+        r = self.rust_read(lead)
+        changed = [
+            rec for rec in r["records"] if rec["kind"] == "changed"
+        ]
+        self.assertEqual(len(changed), 2, r["records"])
+        undo = self.run_changes_probe(lead)
+        self.assertTrue(undo["ok"], undo)
+        self.assertTrue((work / "link").is_symlink())
+        self.assertEqual((work / "link").readlink(), Path("a.txt"))
+        self.assertEqual((work / "a.txt").read_text(), "old-a\n")
+        r2 = self.rust_read(lead)
+        undone = [
+            rec for rec in r2["records"] if rec["kind"] == "undone"
+        ]
+        self.assertEqual(len(undone), 1, r2["records"])
+        self.assertEqual(len(undone[0]["commands"]), 2)
+        self.assertEqual(
+            {Path(p).name for p in undone[0]["files"]},
+            {"a.txt", "link"},
+        )
+
+    def test_lead_loop_changes_undo_turn_by_turn(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old-a\n", "b.txt": "old-b\n"}
+        )
+        first = "lead changes first turn"
+        second = "lead changes second turn"
+        Handler.reset(
+            self.delegate_script(
+                first,
+                [("builder", "builder", "change a", "printf 'new-a\\n' > a.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, first))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        Handler.reset(
+            self.delegate_script(
+                second,
+                [("builder2", "builder2", "change b", "printf 'new-b\\n' > b.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, second))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        undo1 = self.run_changes_probe(lead)
+        self.assertTrue(undo1["ok"], undo1)
+        self.assertEqual((work / "a.txt").read_text(), "new-a\n")
+        self.assertEqual((work / "b.txt").read_text(), "old-b\n")
+        undo2 = self.run_changes_probe(lead)
+        self.assertTrue(undo2["ok"], undo2)
+        self.assertEqual((work / "a.txt").read_text(), "old-a\n")
+        self.assertEqual((work / "b.txt").read_text(), "old-b\n")
+        undo3 = self.run_changes_probe(lead)
+        self.assertFalse(undo3["ok"], undo3)
+
+
+    def test_lead_loop_changes_exclude_secrets_and_reject_git(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old\n"}
+        )
+        (work / ".env").write_text("verysecret\n")
+        task = "lead changes secret exclusion"
+        Handler.reset(
+            self.delegate_script(
+                task,
+                [("builder", "builder", "change a", "printf 'new\\n' > a.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = self.rust_read(lead)
+        changed = [
+            rec for rec in r["records"] if rec["kind"] == "changed"
+        ][0]
+        self.assertEqual(
+            {Path(f["path"]).name for f in changed["files"]},
+            {"a.txt"},
+        )
+        for blob in (lead / "blobs").iterdir():
+            self.assertNotIn("verysecret", blob.read_text())
+        undo = self.run_changes_probe(lead)
+        self.assertTrue(undo["ok"], undo)
+        self.assertEqual((work / "a.txt").read_text(), "old\n")
+
+        lead2, work2, config2 = self.make_changes_fixture(
+            {"a.txt": "old\n"}
+        )
+        (work2 / ".git").mkdir()
+        task2 = "lead changes git rejection"
+        Handler.reset(
+            {
+                task2: [
+                    tool_response(
+                        [
+                            (
+                                "call_git",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "builder",
+                                                "task": "git task",
+                                                "role": "builder",
+                                                "model": "mock",
+                                                "changes": True,
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead after git refusal", cost="0.000001"),
+                ]
+            }
+        )
+        out = self.run_worker(
+            self.lead_job(lead2, work2, config2, task2)
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(Handler.seen_for("git task"), [])
+        r2 = self.rust_read(lead2)
+        self.assertTrue(r2["ok"], r2)
+        tool = next(
+            rec["outcome"]
+            for rec in r2["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertIn(
+            "not_run: not_ported: git repository change tracking",
+            tool["error"],
+        )
+        self.assertFalse(any(rec["kind"] == "changed" for rec in r2["records"]))
 
 if __name__ == "__main__":
     unittest.main()

@@ -521,6 +521,10 @@
        01 WK-LEAD-NOTSENT-ROUNDS PIC S9(9) COMP-5.
        01 WK-DELEGATE-NOT-SENT PIC S9(4) COMP-5.
        01 WK-LEAD-ACCOUNTING-FAIL PIC S9(4) COMP-5.
+       01 WK-CHANGES-ACTIVE PIC S9(4) COMP-5.
+       01 WK-CHANGES-ERR PIC X(512).
+       01 WK-DP-ANY-CHANGES PIC S9(4) COMP-5.
+       01 WK-DP-I PIC S9(9) COMP-5.
        01 WK-OR-SCAN-I PIC S9(9) COMP-5.
        01 WK-OR-ELAPSED PIC S9(18) COMP-5.
        01 WK-OR-REMAIN PIC S9(18) COMP-5.
@@ -5841,6 +5845,27 @@
               PERFORM WK-TOOL-BUILD-REFUSAL
               EXIT PARAGRAPH
            END-IF
+           MOVE 0 TO WK-CHANGES-ACTIVE
+           PERFORM WK-DP-HAS-CHANGES
+           IF WK-DP-ANY-CHANGES = 1 AND WK-WITH-TOOLS = 1
+              MOVE SPACES TO WK-CHANGES-ERR
+              CALL "CHANGES-SNAPSHOT" USING
+                WK-THREAD-DIR WK-THREAD-DIRLEN
+                WK-VIEW WK-VIEWLEN WK-CHANGES-ERR
+              IF WK-CHANGES-ERR NOT = SPACES
+                 MOVE 0 TO WK-TOOL-RAN WK-TOOL-DURATION
+                 MOVE 0 TO WK-TOOL-USED-PRESENT
+                 MOVE SPACES TO WK-TOOL-ERROR
+                 STRING "not_run: " FUNCTION TRIM(WK-CHANGES-ERR)
+                   DELIMITED BY SIZE INTO WK-TOOL-ERROR
+                 END-STRING
+                 PERFORM WK-TOOL-TRIM-ERROR-LEN
+                 MOVE 1 TO WK-TOOL-ERR-PRESENT
+                 PERFORM WK-TOOL-BUILD-REFUSAL
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE 1 TO WK-CHANGES-ACTIVE
+           END-IF
            PERFORM WK-BUILD-OR-CONFIG
            IF WK-FAIL = 1
               EXIT PARAGRAPH
@@ -5851,6 +5876,7 @@
               EXIT PARAGRAPH
            END-IF
            IF WK-OR-TOOL-DONE = 1
+              MOVE 0 TO WK-CHANGES-ACTIVE
               EXIT PARAGRAPH
            END-IF
            CALL "sp_now_ms" USING WK-NOW-END RETURNING WK-RC
@@ -5860,6 +5886,60 @@
            END-IF
            MOVE 0 TO WK-TOOL-USED-PRESENT
            PERFORM WK-PARSE-OR-RESULT
+           IF WK-CHANGES-ACTIVE = 1
+              MOVE 0 TO WK-CHANGES-ACTIVE
+              MOVE SPACES TO WK-CHANGES-ERR
+              CALL "CHANGES-RECORD" USING
+                WK-THREAD-DIR WK-THREAD-DIRLEN
+                WK-VIEW WK-VIEWLEN
+                WK-TOOL-ID WK-TOOL-IDLEN WK-CHANGES-ERR
+              IF WK-CHANGES-ERR NOT = SPACES
+                 IF WK-TOOL-ERR-PRESENT = 0
+                    MOVE SPACES TO WK-TOOL-ERROR
+                    STRING "changes_not_kept: "
+                      FUNCTION TRIM(WK-CHANGES-ERR)
+                      DELIMITED BY SIZE INTO WK-TOOL-ERROR
+                    END-STRING
+                    PERFORM WK-TOOL-TRIM-ERROR-LEN
+                    MOVE 1 TO WK-TOOL-ERR-PRESENT
+                 END-IF
+              END-IF
+           END-IF
+           EXIT.
+
+       WK-DP-HAS-CHANGES.
+           MOVE 0 TO WK-DP-ANY-CHANGES
+           IF WK-DP-JOBSLEN <= 0
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO WK-JERR
+           CALL "JSON-PARSE" USING WK-DP-JOBS WK-DP-JOBSLEN
+             WK-JSON-ROOT WK-JERR WK-JERRPOS
+           IF WK-JSON-ROOT = 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING WK-JSON-ROOT WK-JSON-TYPE
+           IF WK-JSON-TYPE NOT = 2
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-ARRAY-COUNT" USING WK-JSON-ROOT WK-JSON-CNT
+           PERFORM VARYING WK-DP-I FROM 1 BY 1
+              UNTIL WK-DP-I > WK-JSON-CNT OR WK-DP-ANY-CHANGES = 1
+              CALL "JSON-ARRAY-AT" USING WK-JSON-ROOT WK-DP-I
+                WK-JSON-ITEM
+              MOVE WK-JSON-ITEM TO WK-JSON-NODE
+              MOVE "changes" TO WK-KEY
+              MOVE 7 TO WK-KEYLEN
+              CALL "JSON-FIND" USING WK-JSON-NODE WK-KEY WK-KEYLEN
+                WK-JSON-CHILD
+              IF WK-JSON-CHILD > 0
+                 CALL "JSON-GET-BOOL" USING WK-JSON-CHILD
+                   WK-BOOL-VAL WK-OK
+                 IF WK-OK = 1 AND WK-BOOL-VAL = 1
+                    MOVE 1 TO WK-DP-ANY-CHANGES
+                 END-IF
+              END-IF
+           END-PERFORM
            EXIT.
 
        WK-BUILD-OR-CONFIG.

@@ -13,11 +13,12 @@ streaming provider protocol handling, strict configuration validation, macOS
 Seatbelt command sandboxing, role resolution and inheritance, lead-side role
 settings and delegation policy, worker-side delegation policy, history
 rendering, sandboxed tool execution, a multi-turn COBOL worker engine with a
-genuine lead model loop, and a raw-mode terminal prototype.
+genuine lead model loop, bounded lead-side change snapshots and undo, and a
+raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
 shims in C, integrated against the current production Rust `skein` crate
-(version 0.5.2). It passes 288 automated tests, including differential tests
+(version 0.5.2). It passes 295 automated tests, including differential tests
 against the real Rust crate for journal reading/writing/recovery, ending
 derivation, subagent results, orchestration concurrency/cancellation/escalation,
 command sandbox confinement/validation/termination, configuration validation,
@@ -72,27 +73,28 @@ artifacts):
 | `src/provider.cob` | 2,850 | HTTP/1.1 chat and SSE/chunked protocol, strict validation, bounds, refused billing |
 | `src/config.cob` | 4,579 | Strict config/route parsing, validation, canonicalized JSON |
 | `src/role.cob` | 4,265 | Role precedence, discovery, parsing, inheritance and listing |
-| `src/sandbox.cob` | 3,581 | Seatbelt profiles, view validation, confined command runner, lead-loss watch |
+| `src/sandbox.cob` | 3,612 | Seatbelt profiles, view validation, confined command runner, lead-loss watch, hidden-path check |
+| `src/changes.cob` | 1,879 | Bounded change snapshots, content blobs, `Changed`/`Undone` records and undo |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **47,495** | |
-| `src/osshim.c` | 1,371 | POSIX syscall/spawn/poll/signal/file/role/sandbox/POSIX-record-lock/lead-watch/own-file/truncate/CommonCrypto shim |
+| **COBOL production total** | **49,485** | |
+| `src/osshim.c` | 1,522 | POSIX syscall/spawn/poll/signal/file/role/sandbox/POSIX-record-lock/lead-watch/own-file/truncate/change-metadata/CommonCrypto shim |
 | `src/netshim.c` | 303 | TCP and SecureTransport TLS shim with deadline/cancellation/lead-loss polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
 | `src/delegate_prompts.c` | 29 | Delegate tool prompt/description constant fragments |
-| **C shim total** | **1,974** | 4.0% of production source lines |
-| **Production total** | **49,469** | COBOL + C shim |
+| **C shim total** | **2,125** | 4.1% of production source lines |
+| **Production total** | **51,610** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
 | Area | Lines |
 | --- | ---: |
-| `tests/*.cob` probes | 2,056 |
+| `tests/*.cob` probes | 2,096 |
 | `tests/osshim_probe.c` | 136 |
-| `tests/test_*.py` | 19,418 |
-| `bench/*.py` + `bench/sha_baseline.cob` | 3,000 |
-| `diff/src/main.rs` differential harness | 1,601 |
-| **Test/harness total** | **26,211** |
+| `tests/test_*.py` | 19,890 |
+| `bench/*.py` + `bench/sha_baseline.cob` | 3,015 |
+| `diff/src/main.rs` differential harness | 1,639 |
+| **Test/harness total** | **26,776** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
@@ -244,10 +246,10 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   `docs/orchestrator-benchmark.md`.
 - Multi-turn worker against a deterministic loopback mock (five repetitions,
   median, macOS `/usr/bin/time -l` max RSS across the process and waited-for
-  children): direct COBOL worker one request 0.047 s and 207.2 MiB; direct
-  two-request tool loop 0.083 s and 207.5 MiB; COBOL lead plus one COBOL
-  worker 0.094 s and 207.5 MiB; COBOL lead plus two concurrent read-only COBOL
-  workers (four requests) 0.107 s and 207.5 MiB. The fixed
+  children): direct COBOL worker one request 0.045 s and 207.4 MiB; direct
+  two-request tool loop 0.083 s and 207.6 MiB; COBOL lead plus one COBOL
+  worker 0.094 s and 207.6 MiB; COBOL lead plus two concurrent read-only COBOL
+  workers (four requests) 0.106 s and 207.6 MiB. The fixed
   multi-megabyte buffers in the worker (JSON, provider, history,
   context-shortening, tool, sandbox, role policy, journal) dominate memory.
   Mock accounting was `$0.000001` per request (`$0.000002` per two-turn
@@ -258,17 +260,17 @@ amount of bounds bookkeeping, manual serialization, and test scaffolding.
   `docs/worker-benchmark.md`.
 - Mock self-hosting against the same loopback mock (five repetitions, median,
   real `cobc` compile/run inside the sandbox): single builder edit/compile/run
-  0.175 s and 207.7 MiB (2 requests, `$0.000002`); builder then read-only
-  reviewer 0.271 s and 207.7 MiB (4 requests, `$0.000004`); builder
-  failure-and-repair 0.226 s and 207.8 MiB (3 requests, `$0.000003`); builder
-  then two concurrent read-only reviewers 0.285 s and 207.7 MiB (6 requests,
+  0.283 s and 207.8 MiB (2 requests, `$0.000002`); builder then read-only
+  reviewer 0.393 s and 207.8 MiB (4 requests, `$0.000004`); builder
+  failure-and-repair 0.344 s and 207.9 MiB (3 requests, `$0.000003`); builder
+  then two concurrent read-only reviewers 0.417 s and 207.8 MiB (6 requests,
   `$0.000006`). Each sample asserts Rust `journal-read` clean/finished endings
   and `request-check` bodies before recording timing. See
   `docs/self-hosting-benchmark.md`.
 - Genuine lead-loop mock self-hosting (five repetitions, median, real `cobc`
   compile/run inside the sandbox): lead delegates one writable builder then
-  answers 0.454 s and 316.1 MiB (4 requests, `$0.000004`); lead delegates a
-  builder then two concurrent read-only reviewers 0.560 s and 316.1 MiB
+  answers 0.409 s and 334.9 MiB (4 requests, `$0.000004`); lead delegates a
+  builder then two concurrent read-only reviewers 0.584 s and 334.9 MiB
   (9 requests, `$0.000009`). Each sample verifies lead and helper journals,
   request hashes, lead tool receipts, and the compiled binary output. See
   `docs/lead-self-hosting-benchmark.md`.

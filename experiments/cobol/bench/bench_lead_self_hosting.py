@@ -56,6 +56,7 @@ WORKER_SOURCES = [
     "src/tool.cob",
     "src/sandbox.cob",
     "src/role_settings.cob",
+    "src/changes.cob",
     "src/lead_policy.cob",
     "src/delegate_prepare.cob",
     "src/delegate_prompts.c",

@@ -658,6 +658,44 @@ fn main() {
             };
             println!("{}", out);
         }
+        Some("changes-undo") => {
+            let dir = Path::new(&args[2]);
+            let role = journal::read(dir)
+                .ok()
+                .and_then(|(t, _)| t.role().map(str::to_string));
+            let out = match Journal::open_existing(dir, role.as_deref()) {
+                Err(e) => json!({"ok": false, "error": e}),
+                Ok(mut j) => match skein::changes::undo(&mut j, None) {
+                    Err(e) => json!({"ok": false, "error": e}),
+                    Ok((work, messages)) => {
+                        let files: Vec<serde_json::Value> = work
+                            .files
+                            .iter()
+                            .map(|f| {
+                                json!({
+                                    "path": f.path,
+                                    "before": f.before,
+                                    "after": f.after,
+                                    "added": f.added,
+                                    "removed": f.removed,
+                                    "patch": f.patch,
+                                })
+                            })
+                            .collect();
+                        json!({
+                            "ok": true,
+                            "asked": work.asked,
+                            "for_lead": work.for_lead,
+                            "commands": work.commands,
+                            "files": files,
+                            "undone": work.undone,
+                            "messages": messages,
+                        })
+                    }
+                },
+            };
+            println!("{}", out);
+        }
         Some("journal-recover") => {
             let dir = Path::new(&args[2]);
             let out = match journal::recover(dir) {

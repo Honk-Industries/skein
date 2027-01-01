@@ -31,7 +31,7 @@ uses fixed working-storage tables with explicit errors:
   entries, 64 paths per intersection, 1 MiB canonical view/system output.
 - Worker: role policy paths and names are bounded by the linkage sizes (route
   names over 256 bytes are rejected); fixed working storage makes a direct worker
-  process use roughly 207 MiB RSS and a lead-mode worker roughly 316 MiB RSS
+  process use roughly 208 MiB RSS and a lead-mode worker roughly 335 MiB RSS
   in the benchmarks. Lead-loop delegate
   configuration and prepared jobs share a 4 MiB bound; one temporary
   `delegate-<id>.json` configuration is written per delegate call and removed
@@ -94,6 +94,12 @@ wait fallback.
   across turns, enforces request/tool/time limits and cancellation, and writes
   Open, Terms, Say, Intent, Receipt and End records through the COBOL journal
   writer. The Rust reader and request reconstruction validate the journals.
+- Lead-side change tracking (`src/changes.cob`) records writable delegate
+  batches only, with a 512-file/1 MiB-per-file bound. It has no Git `ls-files`,
+  ignored/lost reporting, `NotCopied`, crash recovery/`doubt`, folder locks,
+  patch text or added/removed counts, or subagent-thread/`exec` change records;
+  secret/protected paths are excluded and Git repositories fail closed. See
+  `docs/change-tracking.md`.
 - The COBOL worker is not the full Rust worker engine. It supports `exec` and,
   in lead mode, the `delegate` tool (no MCP, custom, web, search, or clarify
   tools; non-lead workers reject `delegate` as unsupported, matching Rust).

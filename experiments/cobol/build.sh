@@ -35,6 +35,7 @@ cobc -x -fixed -Wcolumn-overflow -A "-Wno-deprecated-declarations" \
   -o build/worker src/worker.cob src/provider.cob src/history.cob \
   src/context_usage.cob src/tool.cob src/sandbox.cob \
   src/role_policy.cob src/role.cob src/role_settings.cob \
+  src/changes.cob \
   src/lead_policy.cob src/delegate_prepare.cob \
   src/delegate_prompts.c src/result.cob \
   src/config.cob src/role_prompts.c src/journal_write.cob \

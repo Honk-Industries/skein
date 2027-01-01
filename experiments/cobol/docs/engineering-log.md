@@ -842,3 +842,43 @@ Added a genuine lead-model-loop self-hosting acceptance test in
   (C shims 4.0%). Tests/harness: 2,056 COBOL probe lines + 136 C shim probe
   lines, 19,418 Python test lines, 3,000 benchmark lines, 1,601 Rust
   differential harness lines; total 26,211 lines.
+
+
+## Lead-side change snapshots and undo (2027-01-01)
+
+Added `src/changes.cob` (`CHANGES-SNAPSHOT`, `CHANGES-RECORD`, `CHANGES-UNDO`),
+narrow file metadata/restore helpers in `src/osshim.c`, a sandbox hidden-path
+check (`SANDBOX-PATH-HIDDEN`), worker lead-loop integration, a Rust differential
+`changes-undo` command, and `tests/changes_probe.cob`:
+
+- Lead delegate batches with any writable job snapshot the lead's canonical
+  writable directories before launch and record a Rust-compatible `Changed`
+  record after the result, before the tool receipt. Regular files and symlinks
+  are stored as verified content-addressed blobs under `<lead>/blobs/<sha256>`
+  with exact `SavedFile` fields; paths are sorted; secret/protected paths are
+  excluded through the existing sandbox rules; Git repositories fail closed.
+- Undo groups `Changed` records by `Say` turns, pops turns on `Undone`, merges
+  multiple commands in one turn (first before, last after), verifies all current
+  files and stored blobs before modifying anything, deletes added files,
+  restores modified/deleted files with temp-file rename and symlink support, and
+  appends `Undone` with sorted paths, opening words and command IDs. Repeated
+  undo works turn by turn.
+- Seven acceptance tests cover record/undo round trips, differential parity
+  with Rust `changes::undo`, modified-since refusal, missing-blob refusal,
+  multiple commands/symlink restore, turn-by-turn undo, and secret exclusion
+  plus Git fail-closed behavior. Bounded gaps (Git, `NotCopied`, crash recovery,
+  folder locks, patch/counts, subagent-thread and `exec` change records) are
+  recorded in `docs/change-tracking.md` and `docs/limitations.md`.
+- **295 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 83 worker
+  acceptance, 17 sandbox, 5 self-hosting, and the earlier suites.
+- Production source: 49,485 COBOL lines + 2,125 C lines = 51,610 lines
+  (C shims 4.1%). Tests/harness: 2,096 COBOL probe lines + 136 C shim probe
+  lines, 19,890 Python test lines, 3,015 benchmark lines, 1,639 Rust
+  differential harness lines; total 26,776 lines.
+- Benchmarks after linking change tracking: direct worker 0.045 s / 207.4 MiB
+  (one request) and 0.083 s / 207.6 MiB (two requests); lead + one worker
+  0.094 s / 207.6 MiB; lead + two workers 0.106 s / 207.6 MiB; genuine
+  lead-loop self-hosting builder-only 0.409 s / 334.9 MiB (4 requests,
+  `$0.000004`); builder then two reviewers 0.584 s / 334.9 MiB (9 requests,
+  `$0.000009`).

@@ -21,8 +21,8 @@ the process and its waited-for children.
 
 | Scenario | Requests | Tool calls | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `lead_delegate_builder_compile_run` | 4 | 1 | 0.454 | 316.1 | `$0.000004` |
-| `lead_delegate_builder_then_two_reviewers` | 9 | 3 | 0.560 | 316.1 | `$0.000009` |
+| `lead_delegate_builder_compile_run` | 4 | 1 | 0.409 | 334.9 | `$0.000004` |
+| `lead_delegate_builder_then_two_reviewers` | 9 | 3 | 0.584 | 334.9 | `$0.000009` |
 
 Raw repeated samples, including tool resource usage and file lists, are in
 `bench/results/lead_self_hosting_bench.json`.
@@ -39,6 +39,6 @@ Raw repeated samples, including tool resource usage and file lists, are in
   waited-for worker children are included in the macOS maximum.
 - Real `cobc` compilation and binary execution dominate wall time compared
   with shell-only mock loops. Adding the two-reviewer batch costs about
-  0.11 s over the builder-only lead turn.
+  0.18 s over the builder-only lead turn.
 - All mock accounting is deterministic test accounting; real paid model cost
   is zero.
