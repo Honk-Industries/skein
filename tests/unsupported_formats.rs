@@ -1,10 +1,11 @@
 //! Threads that another version of Skein wrote in a different format are rejected clearly, and
-//! their files stay unchanged.
+//! their files stay unchanged. Threads in the current format stay readable across versions.
 
 use serde_json::{json, Value};
 use skein::durability::{random_hex, sha256_hex};
 use skein::events::code;
-use skein::journal::{self, Journal, Record};
+use skein::frame::Tail;
+use skein::journal::{self, Effect, Journal, Record};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -255,11 +256,52 @@ fn a_single_record_in_an_unsupported_format_makes_the_whole_thread_unsupported()
         let dir = home.write(name, &changed);
         let error = journal::read(&dir).unwrap_err();
         assert_eq!(code(&error), Some(journal::UNSUPPORTED), "{name}: {error}");
-        let error = Journal::open_for(&dir, Some("look")).err().unwrap();
-        assert_eq!(code(&error), Some(journal::UNSUPPORTED), "{name}: {error}");
-        let error = journal::recover(&dir).unwrap_err();
-        assert_eq!(code(&error), Some(journal::UNSUPPORTED), "{name}: {error}");
+        // Without its lock file, opening the thread must not create one.
+        for has_lock in [true, false] {
+            if !has_lock {
+                fs::remove_file(dir.join("writer.lock")).unwrap();
+            }
+            let before = tree(&dir);
+            for error in [
+                Journal::open_for(&dir, Some("look")).err().unwrap(),
+                Journal::open_existing(&dir, Some("look")).err().unwrap(),
+                journal::recover(&dir).unwrap_err(),
+            ] {
+                assert_eq!(code(&error), Some(journal::UNSUPPORTED), "{name}: {error}");
+            }
+            assert_eq!(tree(&dir), before, "{name}: a file changed");
+        }
     }
+}
+
+// DESIGN.md JRN-01 JRN-04
+//
+// Version 0.6.0 wrote this thread against a loopback mock provider. If this test fails, the format
+// or the text that Skein adds to requests has changed, and every existing thread is affected. Make
+// such a change only on purpose: increase `PROMPT_VERSION` or the version of the format, and replace
+// the fixture.
+#[test]
+fn thread_of_version_0_6_0_stays_readable_and_rebuilds_its_requests() {
+    let home = Home::new();
+    let dir = home.thread("fixture");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/v0.6.0/journal.hlog");
+    fs::copy(source, dir.join("journal.hlog")).unwrap();
+    let (thread, tail) = journal::read(&dir).expect("version 0.6.0 wrote the current format");
+    assert_eq!(tail, Tail::Clean);
+    assert!(thread.terms().unwrap().access.reads.is_empty());
+    let mut requests = 0;
+    for (i, record) in thread.records.iter().enumerate() {
+        if let Record::Intent {
+            effect: Effect::Model(model),
+            ..
+        } = record
+        {
+            let body = journal::rebuild_request(&thread.records, i).unwrap();
+            assert_eq!(sha256_hex(&body), model.request_sha256, "record {i}");
+            requests += 1;
+        }
+    }
+    assert_eq!(requests, 3);
 }
 
 // DESIGN.md JRN-09 JRN-04
@@ -274,8 +316,5 @@ fn damage_is_not_reported_as_an_unsupported_format() {
     fs::write(&file, raw.replacen("\"/work\"", "\"/wore\"", 1)).unwrap();
     let (thread, tail) = journal::read(&dir).unwrap();
     assert_eq!(thread.records.len(), 1);
-    assert!(
-        matches!(tail, skein::frame::Tail::Corrupt { .. }),
-        "{tail:?}"
-    );
+    assert!(matches!(tail, Tail::Corrupt { .. }), "{tail:?}");
 }

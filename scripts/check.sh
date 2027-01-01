@@ -55,10 +55,14 @@ for test_name in access_diff_does_not_report_lower_limits_as_increases access_di
 	fi
 done
 unsupported_list=$(cargo test --offline --locked -p skein --test unsupported_formats -- --list)
-if ! printf '%s\n' "$unsupported_list" | grep -qx "commands_reject_a_thread_in_an_unsupported_format_and_leave_its_files_unchanged: test"; then
-	printf 'check.sh: required unsupported format test missing\n' >&2
-	exit 1
-fi
+for test in \
+	commands_reject_a_thread_in_an_unsupported_format_and_leave_its_files_unchanged \
+	thread_of_version_0_6_0_stays_readable_and_rebuilds_its_requests; do
+	if ! printf '%s\n' "$unsupported_list" | grep -qx "$test: test"; then
+		printf 'check.sh: required stored format test missing: %s\n' "$test" >&2
+		exit 1
+	fi
+done
 
 required_list=$(cargo test --offline --locked -p skein --test accounting_and_recovery -- --list)
 for test_name in \

@@ -1637,6 +1637,16 @@ pub fn exists(dir: &Path) -> bool {
     dir.join(FILE).is_file() || dir.join(FIRST_FORMAT_FILE).is_file()
 }
 
+/// Reject a thread in an unsupported format before opening it for writing, which creates a missing
+/// lock file. With the lock file, opening the thread changes nothing before the journal is read.
+fn reject_unsupported(dir: &Path) -> Result<(), String> {
+    reject_first_format(dir)?;
+    if dir.join(FILE).is_file() && !dir.join(LOCK).exists() {
+        read(dir)?;
+    }
+    Ok(())
+}
+
 /// Reject a directory that contains a thread in the first journal format.
 pub(crate) fn reject_first_format(dir: &Path) -> Result<(), String> {
     if !dir.join(FILE).exists() && dir.join(FIRST_FORMAT_FILE).exists() {
@@ -1710,7 +1720,7 @@ impl Journal {
         role: Option<&str>,
         forked_from: Option<Origin>,
     ) -> Result<Self, String> {
-        reject_first_format(dir)?;
+        reject_unsupported(dir)?;
         DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -1766,7 +1776,7 @@ impl Journal {
 
     /// Open an existing thread and complete any sync that was interrupted.
     pub fn open_existing(dir: &Path, role: Option<&str>) -> Result<Self, String> {
-        reject_first_format(dir)?;
+        reject_unsupported(dir)?;
         if !dir.join(FILE).is_file() || !dir.join(LOCK).is_file() {
             return Err("not a live thread: journal or writer lock is missing".to_string());
         }
@@ -2012,7 +2022,7 @@ impl Journal {
 
 /// Remove an incomplete last record. Returns the number of bytes removed.
 pub fn recover(dir: &Path) -> Result<u64, String> {
-    reject_first_format(dir)?;
+    reject_unsupported(dir)?;
     if !dir.join(FILE).is_file() {
         return Err(format!("no {FILE} in {}", dir.display()));
     }
