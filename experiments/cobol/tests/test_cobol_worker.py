@@ -152,6 +152,7 @@ def build():
             "-x",
             "-fixed",
             "-Wcolumn-overflow",
+            "-DSP_TEST_DIRECT=1",
             "-A",
             "-Wno-deprecated-declarations -DSP_TEST_CONNECT",
             "-Q",

@@ -183,6 +183,31 @@ def run_timed(cmd, timeout=30, input_text=None):
     }
 
 
+def make_lead_journal(lead, work, route):
+    canonical = str(Path(work).resolve())
+    spec = {
+        "dir": str(lead),
+        "role": "look",
+        "folder": canonical,
+        "reads": [canonical],
+        "writes": [canonical],
+        "route_name": route["name"],
+        "base_url": route["base_url"],
+        "model": route["model"],
+        "billing": route["billing"],
+        "say": "benchmark",
+    }
+    path = lead / "lead-spec.json"
+    path.write_text(json.dumps(spec))
+    p = subprocess.run(
+        [str(DIFF), "make-lead", str(path)],
+        env=dict(os.environ, HOME=str(lead)),
+        capture_output=True, text=True,
+    )
+    if p.returncode != 0 or not json.loads(p.stdout).get("ok"):
+        raise RuntimeError(f"make-lead failed: {p.stdout} {p.stderr}")
+
+
 def make_fixture(port, tasks):
     lead = Path(tempfile.mkdtemp(prefix="skein-cobol-bench-worker-"))
     work = lead / "work"
@@ -232,13 +257,13 @@ def make_fixture(port, tasks):
             "accept_unknown_cost": False,
             "by_user": True,
             "route_explicit": False,
-        "synthetic_direct": True,
             "folder": str(work),
             "timeout_ms": 3000,
             "config_dir": str(lead / "config"),
         }
         for task in tasks
     ]
+    make_lead_journal(lead, work, route)
     return lead, work, jobs
 
 

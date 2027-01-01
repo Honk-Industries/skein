@@ -43,6 +43,7 @@ ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
 ORCH = BUILD / "orchestrator"
 WORKER = BUILD / "worker"
+WORKER_PROD = BUILD / "worker_prod"
 DIFF_DIR = ROOT / "diff"
 DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
 ARGS_PREFIX = 'invalid_tool_arguments: expected {"command":"..."}: '
@@ -110,7 +111,49 @@ def build():
         stderr=subprocess.PIPE,
     )
     # SP_TEST_CONNECT is test-only: it maps SP_TEST_LOOPBACK_HOST to the
-    # loopback mock. The production build (build.sh) does not define it.
+    # loopback mock. SP_TEST_DIRECT enables the synthetic_direct test job
+    # flag. The production build (build.sh) defines neither.
+    worker_sources = [
+        str(ROOT / "src/worker.cob"),
+        str(ROOT / "src/provider.cob"),
+        str(ROOT / "src/history.cob"),
+        str(ROOT / "src/context_usage.cob"),
+        str(ROOT / "src/tool.cob"),
+        str(ROOT / "src/sandbox.cob"),
+        str(ROOT / "src/role_settings.cob"),
+        str(ROOT / "src/lead_policy.cob"),
+        str(ROOT / "src/delegate_prepare.cob"),
+        str(ROOT / "src/delegate_prompts.c"),
+        str(ROOT / "src/result.cob"),
+        str(ROOT / "src/role_policy.cob"),
+        str(ROOT / "src/role.cob"),
+        str(ROOT / "src/config.cob"),
+        str(ROOT / "src/role_prompts.c"),
+        str(ROOT / "src/journal_write.cob"),
+        str(ROOT / "src/journal.cob"),
+        str(ROOT / "src/json.cob"),
+        str(ROOT / "src/netshim.c"),
+        str(ROOT / "src/osshim.c"),
+    ]
+    subprocess.run(
+        [
+            "cobc",
+            "-x",
+            "-fixed",
+            "-Wcolumn-overflow",
+            "-DSP_TEST_DIRECT=1",
+            "-A",
+            "-Wno-deprecated-declarations -DSP_TEST_CONNECT",
+            "-Q",
+            "-framework Security -framework CoreFoundation",
+            "-o",
+            str(WORKER),
+        ]
+        + worker_sources,
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
     subprocess.run(
         [
             "cobc",
@@ -118,32 +161,13 @@ def build():
             "-fixed",
             "-Wcolumn-overflow",
             "-A",
-            "-Wno-deprecated-declarations -DSP_TEST_CONNECT",
+            "-Wno-deprecated-declarations",
             "-Q",
             "-framework Security -framework CoreFoundation",
             "-o",
-            str(WORKER),
-            str(ROOT / "src/worker.cob"),
-            str(ROOT / "src/provider.cob"),
-            str(ROOT / "src/history.cob"),
-            str(ROOT / "src/context_usage.cob"),
-            str(ROOT / "src/tool.cob"),
-            str(ROOT / "src/sandbox.cob"),
-            str(ROOT / "src/role_settings.cob"),
-            str(ROOT / "src/lead_policy.cob"),
-            str(ROOT / "src/delegate_prepare.cob"),
-            str(ROOT / "src/delegate_prompts.c"),
-            str(ROOT / "src/result.cob"),
-            str(ROOT / "src/role_policy.cob"),
-            str(ROOT / "src/role.cob"),
-            str(ROOT / "src/config.cob"),
-            str(ROOT / "src/role_prompts.c"),
-            str(ROOT / "src/journal_write.cob"),
-            str(ROOT / "src/journal.cob"),
-            str(ROOT / "src/json.cob"),
-            str(ROOT / "src/netshim.c"),
-            str(ROOT / "src/osshim.c"),
-        ],
+            str(WORKER_PROD),
+        ]
+        + worker_sources,
         check=True,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.PIPE,
@@ -7543,6 +7567,152 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(tool["error"],
                          "not_sent: cannot start orchestrator")
         self.assert_request_checks(lead, 2)
+
+
+    def test_production_worker_rejects_synthetic_direct(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=10),
+            },
+        )
+        task = "production worker must require lead journal"
+        job_obj = job(
+            lead,
+            "one",
+            task,
+            self.route(),
+            role="look",
+            lead_role="look",
+            config_dir=config,
+            by_user=False,
+        )
+        job_obj["synthetic_direct"] = True
+        Handler.reset({task: [final("should not run")]})
+        out = subprocess.run(
+            [str(WORKER_PROD)],
+            input=json.dumps(job_obj),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(out.returncode, 1, out)
+        self.assertIn(
+            "the lead has no recorded permissions",
+            json.loads(out.stderr.strip())["error"],
+        )
+        self.assertEqual(Handler.seen, [])
+
+    def test_lead_loop_result_failure_fails_closed(self):
+        for case in ("overflow", "malformed"):
+            with self.subTest(case=case):
+                lead, dirs = self.new_lead(("work",))
+                work = dirs["work"]
+                config = lead / "config"
+                self.write_config_route(config)
+                self.write_role(
+                    config,
+                    "lead",
+                    {
+                        "routes": ["mock"],
+                        "view": self.view(
+                            [work], [work], timeout_seconds=10
+                        ),
+                        "limits": {
+                            "max_requests": 5,
+                            "max_tool_calls": 4,
+                            "max_wall_seconds": 30,
+                            "max_subagent_requests": 5,
+                        },
+                    },
+                )
+                script = lead / f"fake-{case}.py"
+                if case == "overflow":
+                    payload = "x" * 1100000
+                    body = f"sys.stdout.write({payload!r})\n"
+                    expected_error = (
+                        "resource_limit: subagent result too large"
+                    )
+                else:
+                    body = "sys.stdout.write('not json')\n"
+                    expected_error = (
+                        "invalid_subagent_result: the orchestrator "
+                        "output could not be read"
+                    )
+                script.write_text(
+                    f"#!{sys.executable}\n"
+                    "import sys\n"
+                    + body
+                )
+                script.chmod(0o755)
+                task = f"post-spawn result failure {case}"
+                Handler.reset(
+                    {
+                        task: [
+                            tool_response(
+                                [
+                                    (
+                                        "call_delegate",
+                                        "delegate",
+                                        json.dumps(
+                                            {
+                                                "subagents": [
+                                                    {
+                                                        "name": "helper",
+                                                        "task": "work",
+                                                        "model": "mock",
+                                                    }
+                                                ]
+                                            }
+                                        ),
+                                    )
+                                ],
+                                cost="0.000001",
+                            )
+                        ]
+                    }
+                )
+                job_obj = self.lead_job(lead, work, config, task)
+                job_obj["orchestrator"] = str(script)
+                out = self.run_worker(job_obj)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertEqual(json.loads(out.stdout), {"ok": True})
+                r = self.rust_read(lead)
+                self.assertTrue(r["ok"], r)
+                tool = next(
+                    rec["outcome"]
+                    for rec in r["records"]
+                    if rec["kind"] == "receipt"
+                    and rec["outcome"]["outcome"] == "tool"
+                )
+                self.assertTrue(tool["ran"], tool)
+                self.assertEqual(tool["error"], expected_error)
+                self.assertEqual(
+                    json.loads(tool["content"]),
+                    {"error": expected_error},
+                )
+                end = r["records"][-1]
+                self.assertEqual(end["kind"], "end")
+                self.assertEqual(end["why"], "limit")
+                self.assertEqual(
+                    end["detail"],
+                    "subagent_accounting_unknown: the subagent result "
+                    "could not be accounted; no further delegation is "
+                    "allowed",
+                )
+                self.assertEqual(
+                    r["ending"]["why"],
+                    "the subagent result could not be accounted; no "
+                    "further delegation is allowed",
+                )
+                self.assertEqual(len(Handler.seen_for(task)), 1)
+                self.assert_request_checks(lead, 1)
 
 if __name__ == "__main__":
     unittest.main()

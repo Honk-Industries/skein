@@ -52,22 +52,25 @@ differentially tested against `skein::subagents::result` separately through the
 Rust harness `simulate-subagent`. Direct orchestrator tests use a synthetic job
 API; the genuine lead-loop tests use `DELEGATE-PREPARE-WORKER`, whose worker
 jobs are differentially checked against Rust `Lead::prepare` (the differential
-probe covers both `DELEGATE-PREPARE` and `DELEGATE-PREPARE-WORKER`). Synthetic
-direct-worker jobs set `synthetic_direct: true` to skip the lead-journal
-requirement; delegated jobs fail closed when the lead journal is missing or
-unreadable. Single-request or one-second synthetic jobs remain worker unit
-cases, not production-eligible job limits. Shared subagent request budgets and remaining-wall-derived deadlines are
+probe covers both `DELEGATE-PREPARE` and `DELEGATE-PREPARE-WORKER`). The
+production worker build does not parse `synthetic_direct`; only the test worker
+compiled with `SP_TEST_DIRECT=1` accepts `synthetic_direct: true` for direct
+orchestrator tests, while delegated jobs always require a readable lead
+journal. Single-request or one-second synthetic jobs remain worker unit cases,
+not production-eligible job limits. Shared subagent request budgets and remaining-wall-derived deadlines are
 modeled for the lead loop; lead-side change snapshots for writable subagents,
 view timeout/output clamping to the lead role view, stop thresholds, and stale
 delegate-config cleanup after a lead crash remain gaps. Lead continuation now
 validates recorded role, route, folder, view and journal tail before appending;
-delegated jobs require a readable lead journal, and force-kill escalation waits
-for the orchestrator's 40-second renewal window and kills its shared process
-group.
+delegated jobs require a readable lead journal, post-spawn result failures
+(overflow, malformed output, or missing accounting fields) stop the turn with a
+fail-closed accounting-unknown `End` instead of allowing further delegation,
+and force-kill escalation waits for the orchestrator's 40-second renewal window
+and kills its shared process group.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 70 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 72 deterministic, loopback-only
 tests:
 
 | Area | Tests |
@@ -88,7 +91,7 @@ tests:
 | Busy retry | `test_busy_retry_after_retries_then_finishes`, `test_local_and_metered_busy_not_retried`, `test_busy_retry_header_policy_not_retried`, `test_busy_retry_after_61_clears_again_in_with_error`, `test_busy_retry_limit_clears_again_in_on_fourth_receipt`, `test_worker_cancellation_during_busy_retry` |
 | Final-answer instruction | `test_answer_now_injects_final_instruction_on_last_request`, `test_answer_now_tool_refusal_and_request_limit_end`, `test_answer_now_spare_request_with_tool_choice_none`, `test_answer_now_spare_request_tool_calls_again_request_limit`, `test_answer_now_tool_refusal_wall_time_limit_detail`, `test_answer_now_by_wall_time_reserve` |
 | Context shortening | `test_automatic_context_shortening_shortens_older_tool_output`, `test_automatic_shortening_threshold_noop`, `test_automatic_shortening_saving_filter_noop`, `test_route_context_fields_validation` |
-| Genuine lead model loop | `test_lead_loop_delegates_and_continues`, `test_lead_loop_writable_specialist_intersection`, `test_lead_loop_delegate_not_offered`, `test_lead_loop_delegate_denied_and_malformed_continue`, `test_lead_loop_helper_cannot_delegate`, `test_lead_loop_shared_subagent_budget`, `test_lead_loop_continuation_restart`, `test_lead_loop_continuation_rejects_changed_settings`, `test_lead_loop_cancellation_stops_delegated_batch`, `test_lead_loop_cancellation_drains_large_result`, `test_lead_loop_lead_death_stops_helper`, `test_lead_loop_requires_lead_journal`, `test_lead_loop_spawn_failure_cleans_config`, `test_lead_loop_not_sent_round_limit` |
+| Genuine lead model loop | `test_lead_loop_delegates_and_continues`, `test_lead_loop_writable_specialist_intersection`, `test_lead_loop_delegate_not_offered`, `test_lead_loop_delegate_denied_and_malformed_continue`, `test_lead_loop_helper_cannot_delegate`, `test_lead_loop_shared_subagent_budget`, `test_lead_loop_continuation_restart`, `test_lead_loop_continuation_rejects_changed_settings`, `test_lead_loop_cancellation_stops_delegated_batch`, `test_lead_loop_cancellation_drains_large_result`, `test_lead_loop_lead_death_stops_helper`, `test_lead_loop_requires_lead_journal`, `test_lead_loop_spawn_failure_cleans_config`, `test_lead_loop_result_failure_fails_closed`, `test_lead_loop_not_sent_round_limit`, `test_production_worker_rejects_synthetic_direct` |
 
 `tests/test_self_hosting_workloads.py` adds 5 deterministic mock self-hosting
 workloads:

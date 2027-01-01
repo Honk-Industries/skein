@@ -4,9 +4,9 @@
     "worker_direct_single_request": {
       "samples": [
         {
-          "wall_s": 0.052650832978542894,
-          "time_real_s": 0.05,
-          "max_rss_bytes": 217317376,
+          "wall_s": 0.04873775001033209,
+          "time_real_s": 0.04,
+          "max_rss_bytes": 217284608,
           "rc": 0,
           "requests": 1,
           "costs": [
@@ -22,7 +22,7 @@
           "files": []
         },
         {
-          "wall_s": 0.045486124989110976,
+          "wall_s": 0.04694220799137838,
           "time_real_s": 0.04,
           "max_rss_bytes": 217317376,
           "rc": 0,
@@ -40,9 +40,9 @@
           "files": []
         },
         {
-          "wall_s": 0.04556233301991597,
+          "wall_s": 0.04592704199603759,
           "time_real_s": 0.04,
-          "max_rss_bytes": 217333760,
+          "max_rss_bytes": 217268224,
           "rc": 0,
           "requests": 1,
           "costs": [
@@ -58,9 +58,9 @@
           "files": []
         },
         {
-          "wall_s": 0.045573625015094876,
+          "wall_s": 0.04898408299777657,
           "time_real_s": 0.04,
-          "max_rss_bytes": 217317376,
+          "max_rss_bytes": 217300992,
           "rc": 0,
           "requests": 1,
           "costs": [
@@ -76,7 +76,7 @@
           "files": []
         },
         {
-          "wall_s": 0.044245957979001105,
+          "wall_s": 0.04589766697608866,
           "time_real_s": 0.04,
           "max_rss_bytes": 217300992,
           "rc": 0,
@@ -94,123 +94,15 @@
           "files": []
         }
       ],
-      "median_wall_s": 0.04556233301991597,
-      "median_rss_bytes": 217317376
+      "median_wall_s": 0.04694220799137838,
+      "median_rss_bytes": 217300992
     },
     "worker_direct_multi_turn": {
       "samples": [
         {
-          "wall_s": 0.0815211670123972,
-          "time_real_s": 0.07,
-          "max_rss_bytes": 217513984,
-          "rc": 0,
-          "requests": 2,
-          "costs": [
-            "$0.000001",
-            "$0.000001"
-          ],
-          "answers": [
-            "done-direct"
-          ],
-          "states": [
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3730,
-              "user_us": 8854
-            }
-          ],
-          "files": [
-            "out-direct.txt"
-          ]
-        },
-        {
-          "wall_s": 0.08228433300973848,
+          "wall_s": 0.08420208300231025,
           "time_real_s": 0.08,
-          "max_rss_bytes": 217513984,
-          "rc": 0,
-          "requests": 2,
-          "costs": [
-            "$0.000001",
-            "$0.000001"
-          ],
-          "answers": [
-            "done-direct"
-          ],
-          "states": [
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3738,
-              "user_us": 8841
-            }
-          ],
-          "files": [
-            "out-direct.txt"
-          ]
-        },
-        {
-          "wall_s": 0.08092691699857824,
-          "time_real_s": 0.07,
-          "max_rss_bytes": 217530368,
-          "rc": 0,
-          "requests": 2,
-          "costs": [
-            "$0.000001",
-            "$0.000001"
-          ],
-          "answers": [
-            "done-direct"
-          ],
-          "states": [
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3756,
-              "user_us": 8899
-            }
-          ],
-          "files": [
-            "out-direct.txt"
-          ]
-        },
-        {
-          "wall_s": 0.07947512497776188,
-          "time_real_s": 0.07,
           "max_rss_bytes": 217546752,
-          "rc": 0,
-          "requests": 2,
-          "costs": [
-            "$0.000001",
-            "$0.000001"
-          ],
-          "answers": [
-            "done-direct"
-          ],
-          "states": [
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3791,
-              "user_us": 8907
-            }
-          ],
-          "files": [
-            "out-direct.txt"
-          ]
-        },
-        {
-          "wall_s": 0.0805269580159802,
-          "time_real_s": 0.07,
-          "max_rss_bytes": 217530368,
           "rc": 0,
           "requests": 2,
           "costs": [
@@ -227,7 +119,115 @@
             {
               "peak_rss_bytes": 2605056,
               "system_us": 3739,
-              "user_us": 8820
+              "user_us": 8901
+            }
+          ],
+          "files": [
+            "out-direct.txt"
+          ]
+        },
+        {
+          "wall_s": 0.08313174999784678,
+          "time_real_s": 0.08,
+          "max_rss_bytes": 217563136,
+          "rc": 0,
+          "requests": 2,
+          "costs": [
+            "$0.000001",
+            "$0.000001"
+          ],
+          "answers": [
+            "done-direct"
+          ],
+          "states": [
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3784,
+              "user_us": 8852
+            }
+          ],
+          "files": [
+            "out-direct.txt"
+          ]
+        },
+        {
+          "wall_s": 0.08214391701039858,
+          "time_real_s": 0.08,
+          "max_rss_bytes": 217546752,
+          "rc": 0,
+          "requests": 2,
+          "costs": [
+            "$0.000001",
+            "$0.000001"
+          ],
+          "answers": [
+            "done-direct"
+          ],
+          "states": [
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3740,
+              "user_us": 8831
+            }
+          ],
+          "files": [
+            "out-direct.txt"
+          ]
+        },
+        {
+          "wall_s": 0.09105945800547488,
+          "time_real_s": 0.08,
+          "max_rss_bytes": 217546752,
+          "rc": 0,
+          "requests": 2,
+          "costs": [
+            "$0.000001",
+            "$0.000001"
+          ],
+          "answers": [
+            "done-direct"
+          ],
+          "states": [
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3763,
+              "user_us": 8854
+            }
+          ],
+          "files": [
+            "out-direct.txt"
+          ]
+        },
+        {
+          "wall_s": 0.08202254099887796,
+          "time_real_s": 0.07,
+          "max_rss_bytes": 217546752,
+          "rc": 0,
+          "requests": 2,
+          "costs": [
+            "$0.000001",
+            "$0.000001"
+          ],
+          "answers": [
+            "done-direct"
+          ],
+          "states": [
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3824,
+              "user_us": 8838
             }
           ],
           "files": [
@@ -235,65 +235,13 @@
           ]
         }
       ],
-      "median_wall_s": 0.08092691699857824,
-      "median_rss_bytes": 217530368
+      "median_wall_s": 0.08313174999784678,
+      "median_rss_bytes": 217546752
     },
     "lead_one_worker_multi_turn": {
       "samples": [
         {
-          "wall_s": 0.09323624998796731,
-          "time_real_s": 0.09,
-          "max_rss_bytes": 217563136,
-          "rc": 0,
-          "requests": 2,
-          "costs": [
-            "$0.000002"
-          ],
-          "answers": [
-            "done-solo"
-          ],
-          "states": [
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3859,
-              "user_us": 8845
-            }
-          ],
-          "files": [
-            "out-solo.txt"
-          ]
-        },
-        {
-          "wall_s": 0.0944735840021167,
-          "time_real_s": 0.09,
-          "max_rss_bytes": 217530368,
-          "rc": 0,
-          "requests": 2,
-          "costs": [
-            "$0.000002"
-          ],
-          "answers": [
-            "done-solo"
-          ],
-          "states": [
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3710,
-              "user_us": 8899
-            }
-          ],
-          "files": [
-            "out-solo.txt"
-          ]
-        },
-        {
-          "wall_s": 0.0929221659898758,
+          "wall_s": 0.09338737500365824,
           "time_real_s": 0.09,
           "max_rss_bytes": 217546752,
           "rc": 0,
@@ -310,8 +258,8 @@
           "tool_used": [
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3704,
-              "user_us": 8815
+              "system_us": 3747,
+              "user_us": 8861
             }
           ],
           "files": [
@@ -319,7 +267,7 @@
           ]
         },
         {
-          "wall_s": 0.09231199999339879,
+          "wall_s": 0.09368395898491144,
           "time_real_s": 0.09,
           "max_rss_bytes": 217530368,
           "rc": 0,
@@ -336,8 +284,8 @@
           "tool_used": [
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3735,
-              "user_us": 8852
+              "system_us": 3631,
+              "user_us": 8825
             }
           ],
           "files": [
@@ -345,7 +293,33 @@
           ]
         },
         {
-          "wall_s": 0.09400204199482687,
+          "wall_s": 0.09350879199337214,
+          "time_real_s": 0.09,
+          "max_rss_bytes": 217513984,
+          "rc": 0,
+          "requests": 2,
+          "costs": [
+            "$0.000002"
+          ],
+          "answers": [
+            "done-solo"
+          ],
+          "states": [
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3824,
+              "user_us": 8862
+            }
+          ],
+          "files": [
+            "out-solo.txt"
+          ]
+        },
+        {
+          "wall_s": 0.09346816700417548,
           "time_real_s": 0.09,
           "max_rss_bytes": 217530368,
           "rc": 0,
@@ -362,8 +336,34 @@
           "tool_used": [
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3780,
-              "user_us": 8880
+              "system_us": 3840,
+              "user_us": 8859
+            }
+          ],
+          "files": [
+            "out-solo.txt"
+          ]
+        },
+        {
+          "wall_s": 0.09906754098483361,
+          "time_real_s": 0.09,
+          "max_rss_bytes": 217563136,
+          "rc": 0,
+          "requests": 2,
+          "costs": [
+            "$0.000002"
+          ],
+          "answers": [
+            "done-solo"
+          ],
+          "states": [
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 4786,
+              "user_us": 9073
             }
           ],
           "files": [
@@ -371,77 +371,13 @@
           ]
         }
       ],
-      "median_wall_s": 0.09323624998796731,
+      "median_wall_s": 0.09350879199337214,
       "median_rss_bytes": 217530368
     },
     "lead_two_workers_multi_turn": {
       "samples": [
         {
-          "wall_s": 0.10677537499577738,
-          "time_real_s": 0.1,
-          "max_rss_bytes": 217530368,
-          "rc": 0,
-          "requests": 4,
-          "costs": [
-            "$0.000002",
-            "$0.000002"
-          ],
-          "answers": [
-            "done-ro-alpha",
-            "done-ro-beta"
-          ],
-          "states": [
-            "finished",
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3315,
-              "user_us": 8608
-            },
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3681,
-              "user_us": 8812
-            }
-          ],
-          "files": []
-        },
-        {
-          "wall_s": 0.10616354100056924,
-          "time_real_s": 0.1,
-          "max_rss_bytes": 217546752,
-          "rc": 0,
-          "requests": 4,
-          "costs": [
-            "$0.000002",
-            "$0.000002"
-          ],
-          "answers": [
-            "done-ro-alpha",
-            "done-ro-beta"
-          ],
-          "states": [
-            "finished",
-            "finished"
-          ],
-          "tool_used": [
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3502,
-              "user_us": 8564
-            },
-            {
-              "peak_rss_bytes": 2605056,
-              "system_us": 3718,
-              "user_us": 8942
-            }
-          ],
-          "files": []
-        },
-        {
-          "wall_s": 0.10699062500498258,
+          "wall_s": 0.10968724999111146,
           "time_real_s": 0.1,
           "max_rss_bytes": 217563136,
           "rc": 0,
@@ -461,19 +397,51 @@
           "tool_used": [
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3785,
-              "user_us": 8795
+              "system_us": 3687,
+              "user_us": 8881
             },
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3416,
-              "user_us": 8534
+              "system_us": 3353,
+              "user_us": 8604
             }
           ],
           "files": []
         },
         {
-          "wall_s": 0.1044164170161821,
+          "wall_s": 0.10677533299895003,
+          "time_real_s": 0.1,
+          "max_rss_bytes": 217513984,
+          "rc": 0,
+          "requests": 4,
+          "costs": [
+            "$0.000002",
+            "$0.000002"
+          ],
+          "answers": [
+            "done-ro-alpha",
+            "done-ro-beta"
+          ],
+          "states": [
+            "finished",
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3421,
+              "user_us": 8603
+            },
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3782,
+              "user_us": 8840
+            }
+          ],
+          "files": []
+        },
+        {
+          "wall_s": 0.10356579200015403,
           "time_real_s": 0.1,
           "max_rss_bytes": 217546752,
           "rc": 0,
@@ -493,21 +461,21 @@
           "tool_used": [
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3402,
-              "user_us": 8561
+              "system_us": 3676,
+              "user_us": 8812
             },
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3699,
-              "user_us": 8785
+              "system_us": 3352,
+              "user_us": 8553
             }
           ],
           "files": []
         },
         {
-          "wall_s": 0.10653470800025389,
+          "wall_s": 0.10295020800549537,
           "time_real_s": 0.1,
-          "max_rss_bytes": 217546752,
+          "max_rss_bytes": 217513984,
           "rc": 0,
           "requests": 4,
           "costs": [
@@ -525,20 +493,52 @@
           "tool_used": [
             {
               "peak_rss_bytes": 2605056,
-              "system_us": 3720,
-              "user_us": 8794
+              "system_us": 3799,
+              "user_us": 8778
             },
             {
-              "peak_rss_bytes": 2588672,
-              "system_us": 3469,
-              "user_us": 8549
+              "peak_rss_bytes": 2605056,
+              "system_us": 3333,
+              "user_us": 8508
+            }
+          ],
+          "files": []
+        },
+        {
+          "wall_s": 0.1086122079868801,
+          "time_real_s": 0.1,
+          "max_rss_bytes": 217530368,
+          "rc": 0,
+          "requests": 4,
+          "costs": [
+            "$0.000002",
+            "$0.000002"
+          ],
+          "answers": [
+            "done-ro-alpha",
+            "done-ro-beta"
+          ],
+          "states": [
+            "finished",
+            "finished"
+          ],
+          "tool_used": [
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3600,
+              "user_us": 8572
+            },
+            {
+              "peak_rss_bytes": 2605056,
+              "system_us": 3682,
+              "user_us": 8803
             }
           ],
           "files": []
         }
       ],
-      "median_wall_s": 0.10653470800025389,
-      "median_rss_bytes": 217546752
+      "median_wall_s": 0.10677533299895003,
+      "median_rss_bytes": 217530368
     }
   }
 }

@@ -520,6 +520,7 @@
        01 WK-TOOL-WALL-RAW-MS PIC S9(18) COMP-5.
        01 WK-LEAD-NOTSENT-ROUNDS PIC S9(9) COMP-5.
        01 WK-DELEGATE-NOT-SENT PIC S9(4) COMP-5.
+       01 WK-LEAD-ACCOUNTING-FAIL PIC S9(4) COMP-5.
        01 WK-OR-SCAN-I PIC S9(9) COMP-5.
        01 WK-OR-ELAPSED PIC S9(18) COMP-5.
        01 WK-OR-REMAIN PIC S9(18) COMP-5.
@@ -671,6 +672,7 @@
            MOVE 0 TO WK-WRITES-PRESENT
            MOVE 0 TO WK-LEAD-SUBREQ-USED WK-LEAD-SEARCH-USED
            MOVE 0 TO WK-LEAD-NOTSENT-ROUNDS WK-DELEGATE-NOT-SENT
+           MOVE 0 TO WK-LEAD-ACCOUNTING-FAIL
            PERFORM WK-SET-ANSWER-NOW
            PERFORM WK-READ-JOB
            IF WK-FAIL = 1
@@ -1561,6 +1563,7 @@
            IF WK-BOOL-PRESENT = 1
               MOVE WK-BOOL-VAL TO WK-ROUTE-EXPLICIT
            END-IF
+       >>IF SP_TEST_DIRECT = 1
            MOVE "synthetic_direct" TO WK-KEY
            MOVE 16 TO WK-KEYLEN
            PERFORM WK-OPT-BOOL
@@ -1570,6 +1573,7 @@
            IF WK-BOOL-PRESENT = 1
               MOVE WK-BOOL-VAL TO WK-SYNTHETIC-DIRECT
            END-IF
+       >>END-IF
            EXIT.
 
        WK-READ-LEAD-JOB.
@@ -2478,9 +2482,11 @@
               EXIT PARAGRAPH
            END-IF
            IF WK-LT-EXISTS NOT = 1
+       >>IF SP_TEST_DIRECT = 1
               IF WK-SYNTHETIC-DIRECT = 1
                  EXIT PARAGRAPH
               END-IF
+       >>END-IF
               MOVE 1 TO WK-FAIL
               MOVE "the lead has no recorded permissions" TO WK-ERRMSG
               EXIT PARAGRAPH
@@ -5401,21 +5407,36 @@
               IF WK-FAIL = 1
                  EXIT PERFORM
               END-IF
-              IF WK-DELEGATE-NOT-SENT = 1
-                 ADD 1 TO WK-LEAD-NOTSENT-ROUNDS
-                 IF WK-LEAD-NOTSENT-ROUNDS >= 8
-                    MOVE "limit" TO WK-END-WHY
-                    MOVE SPACES TO WK-END-DETAIL
-                    MOVE 1 TO WK-STRPTR
-                    STRING "subagent_not_sent_limit_exceeded: 8 "
-                      "failed subagent delegations in one turn "
-                      "(MAX_LOCAL_REJECTIONS)"
-                      DELIMITED BY SIZE INTO WK-END-DETAIL
-                      WITH POINTER WK-STRPTR
-                    END-STRING
-                    COMPUTE WK-END-DETAILLEN = WK-STRPTR - 1
-                    PERFORM WK-APPEND-END
-                    MOVE 1 TO WK-LOOP-DONE
+              IF WK-LEAD-ACCOUNTING-FAIL = 1
+                 MOVE "limit" TO WK-END-WHY
+                 MOVE SPACES TO WK-END-DETAIL
+                 MOVE 1 TO WK-STRPTR
+                 STRING "subagent_accounting_unknown: the subagent "
+                   "result could not be accounted; no further "
+                   "delegation is allowed"
+                   DELIMITED BY SIZE INTO WK-END-DETAIL
+                   WITH POINTER WK-STRPTR
+                 END-STRING
+                 COMPUTE WK-END-DETAILLEN = WK-STRPTR - 1
+                 PERFORM WK-APPEND-END
+                 MOVE 1 TO WK-LOOP-DONE
+              ELSE
+                 IF WK-DELEGATE-NOT-SENT = 1
+                    ADD 1 TO WK-LEAD-NOTSENT-ROUNDS
+                    IF WK-LEAD-NOTSENT-ROUNDS >= 8
+                       MOVE "limit" TO WK-END-WHY
+                       MOVE SPACES TO WK-END-DETAIL
+                       MOVE 1 TO WK-STRPTR
+                       STRING "subagent_not_sent_limit_exceeded: 8 "
+                         "failed subagent delegations in one turn "
+                         "(MAX_LOCAL_REJECTIONS)"
+                         DELIMITED BY SIZE INTO WK-END-DETAIL
+                         WITH POINTER WK-STRPTR
+                       END-STRING
+                       COMPUTE WK-END-DETAILLEN = WK-STRPTR - 1
+                       PERFORM WK-APPEND-END
+                       MOVE 1 TO WK-LOOP-DONE
+                    END-IF
                  END-IF
               END-IF
               PERFORM WK-CHECK-LEAD
@@ -5518,6 +5539,7 @@
            MOVE 0 TO WK-TOOL-USER-US WK-TOOL-SYSTEM-US
            MOVE 0 TO WK-TOOL-PEAK-RSS WK-TOOL-RSS-PRESENT
            MOVE 0 TO WK-DELEGATE-NOT-SENT
+           MOVE 0 TO WK-LEAD-ACCOUNTING-FAIL
            MOVE SPACES TO WK-TOOL-ERROR
            IF WK-TOOLCALLS-USED > WK-MAX-TOOLCALLS
               PERFORM WK-TOOL-REFUSE-LIMIT
@@ -6154,7 +6176,7 @@
            MOVE 0 TO WK-DELEGATE-NOT-SENT
            MOVE SPACES TO WK-TOOL-CONTENT WK-TOOL-ERROR
            IF WK-OR-OUT-OVER = 1
-              MOVE 1 TO WK-TOOL-RAN
+              MOVE 1 TO WK-TOOL-RAN WK-LEAD-ACCOUNTING-FAIL
               MOVE "resource_limit: subagent result too large"
                 TO WK-TOOL-ERROR
               PERFORM WK-TOOL-TRIM-ERROR-LEN
@@ -6164,6 +6186,7 @@
            END-IF
            IF WK-OR-OUTLEN = 0
               MOVE 0 TO WK-TOOL-RAN
+              MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
               MOVE SPACES TO WK-TOOL-CONTENT
               MOVE '{"subagents":[]}' TO WK-TOOL-CONTENT
               MOVE 16 TO WK-TOOL-CONTENTLEN
@@ -6182,15 +6205,7 @@
            CALL "JSON-PARSE" USING WK-OR-OUT WK-OR-OUTLEN
              WK-OR-RES-ROOT WK-OR-RES-JERR WK-OR-RES-JERRPOS
            IF WK-OR-RES-ROOT = 0
-              MOVE 0 TO WK-TOOL-RAN
-              MOVE SPACES TO WK-TOOL-CONTENT
-              MOVE '{"subagents":[]}' TO WK-TOOL-CONTENT
-              MOVE 16 TO WK-TOOL-CONTENTLEN
-              MOVE "not_sent: invalid subagent result"
-                TO WK-TOOL-ERROR
-              PERFORM WK-TOOL-TRIM-ERROR-LEN
-              MOVE 1 TO WK-TOOL-ERR-PRESENT
-              MOVE 1 TO WK-DELEGATE-NOT-SENT
+              PERFORM WK-OR-INVALID-RESULT
               EXIT PARAGRAPH
            END-IF
            MOVE "content" TO WK-OR-RES-KEY
@@ -6198,30 +6213,14 @@
            CALL "JSON-FIND" USING WK-OR-RES-ROOT WK-OR-RES-KEY
              WK-OR-RES-KEYLEN WK-OR-RES-CHILD
            IF WK-OR-RES-CHILD = 0
-              MOVE 0 TO WK-TOOL-RAN
-              MOVE SPACES TO WK-TOOL-CONTENT
-              MOVE '{"subagents":[]}' TO WK-TOOL-CONTENT
-              MOVE 16 TO WK-TOOL-CONTENTLEN
-              MOVE "not_sent: invalid subagent result"
-                TO WK-TOOL-ERROR
-              PERFORM WK-TOOL-TRIM-ERROR-LEN
-              MOVE 1 TO WK-TOOL-ERR-PRESENT
-              MOVE 1 TO WK-DELEGATE-NOT-SENT
+              PERFORM WK-OR-INVALID-RESULT
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-GET-STRING" USING WK-OR-RES-CHILD
              WK-TOOL-CONTENT WK-TOOL-CONTENTMAX
              WK-TOOL-CONTENTLEN WK-OR-RES-JERR
            IF WK-OR-RES-JERR NOT = SPACES
-              MOVE 0 TO WK-TOOL-RAN
-              MOVE SPACES TO WK-TOOL-CONTENT
-              MOVE '{"subagents":[]}' TO WK-TOOL-CONTENT
-              MOVE 16 TO WK-TOOL-CONTENTLEN
-              MOVE "not_sent: invalid subagent result"
-                TO WK-TOOL-ERROR
-              PERFORM WK-TOOL-TRIM-ERROR-LEN
-              MOVE 1 TO WK-TOOL-ERR-PRESENT
-              MOVE 1 TO WK-DELEGATE-NOT-SENT
+              PERFORM WK-OR-INVALID-RESULT
               EXIT PARAGRAPH
            END-IF
            PERFORM WK-OR-SCAN-NOT-SENT
@@ -6235,6 +6234,10 @@
                  CALL "JSON-GET-STRING" USING WK-OR-RES-CHILD
                    WK-TOOL-ERROR 8192 WK-TOOL-ERRORLEN
                    WK-OR-RES-JERR
+                 IF WK-OR-RES-JERR NOT = SPACES
+                    PERFORM WK-OR-INVALID-RESULT
+                    EXIT PARAGRAPH
+                 END-IF
                  IF WK-TOOL-ERRORLEN > 0
                     MOVE 1 TO WK-TOOL-ERR-PRESENT
                  END-IF
@@ -6255,24 +6258,50 @@
            MOVE 8 TO WK-OR-RES-KEYLEN
            CALL "JSON-FIND" USING WK-OR-RES-ROOT WK-OR-RES-KEY
              WK-OR-RES-KEYLEN WK-OR-RES-CHILD
-           IF WK-OR-RES-CHILD > 0
+           IF WK-OR-RES-CHILD = 0
+              MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
+           ELSE
               CALL "JSON-GET-INT" USING WK-OR-RES-CHILD
                 WK-OR-RES-VAL WK-OR-RES-OK
-              IF WK-OR-RES-OK = 1 AND WK-OR-RES-VAL > 0
-                 ADD WK-OR-RES-VAL TO WK-LEAD-SUBREQ-USED
+              IF WK-OR-RES-OK = 1 AND WK-OR-RES-VAL >= 0
+                 IF WK-OR-RES-VAL > 0
+                    ADD WK-OR-RES-VAL TO WK-LEAD-SUBREQ-USED
+                 END-IF
+              ELSE
+                 MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
               END-IF
            END-IF
            MOVE "searches" TO WK-OR-RES-KEY
            MOVE 8 TO WK-OR-RES-KEYLEN
            CALL "JSON-FIND" USING WK-OR-RES-ROOT WK-OR-RES-KEY
              WK-OR-RES-KEYLEN WK-OR-RES-CHILD
-           IF WK-OR-RES-CHILD > 0
+           IF WK-OR-RES-CHILD = 0
+              MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
+           ELSE
               CALL "JSON-GET-INT" USING WK-OR-RES-CHILD
                 WK-OR-RES-VAL WK-OR-RES-OK
-              IF WK-OR-RES-OK = 1 AND WK-OR-RES-VAL > 0
-                 ADD WK-OR-RES-VAL TO WK-LEAD-SEARCH-USED
+              IF WK-OR-RES-OK = 1 AND WK-OR-RES-VAL >= 0
+                 IF WK-OR-RES-VAL > 0
+                    ADD WK-OR-RES-VAL TO WK-LEAD-SEARCH-USED
+                 END-IF
+              ELSE
+                 MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
               END-IF
            END-IF
+           EXIT.
+
+       WK-OR-INVALID-RESULT.
+           MOVE 1 TO WK-TOOL-RAN WK-LEAD-ACCOUNTING-FAIL
+           MOVE 0 TO WK-DELEGATE-NOT-SENT
+           MOVE SPACES TO WK-TOOL-CONTENT WK-TOOL-ERROR
+           MOVE '{"subagents":[]}' TO WK-TOOL-CONTENT
+           MOVE 16 TO WK-TOOL-CONTENTLEN
+           MOVE "invalid_subagent_result: the orchestrator output "
+             TO WK-TOOL-ERROR
+           MOVE "could not be read" TO WK-TOOL-ERROR(50:17)
+           MOVE 66 TO WK-TOOL-ERRORLEN
+           MOVE 1 TO WK-TOOL-ERR-PRESENT
+           PERFORM WK-TOOL-BUILD-REFUSAL
            EXIT.
 
        WK-OR-SCAN-NOT-SENT.

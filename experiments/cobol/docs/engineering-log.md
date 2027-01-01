@@ -727,26 +727,26 @@ limit.
 
 State after this milestone:
 
-- **282 automated tests passing** (`python3 -B -m unittest discover -s tests
-  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 70 worker
+- **284 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 72 worker
   acceptance, 17 sandbox, 5 self-hosting, and the earlier suites.
-- Production source: 47,431 COBOL lines + 1,974 C lines = 49,405 lines
+- Production source: 47,460 COBOL lines + 1,974 C lines = 49,434 lines
   (C shims 4.0%). New COBOL modules are `role_settings.cob` (4,876),
   `delegate_prepare.cob` (3,497), and `lead_policy.cob` (796);
   `delegate_prompts.c` is 29 C lines.
-- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 18,729
-  Python test lines, 2,036 benchmark lines, 1,601 Rust differential harness
-  lines; total 24,558 lines.
+- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 18,901
+  Python test lines, 2,089 benchmark lines, 1,601 Rust differential harness
+  lines; total 24,783 lines.
 - Worker benchmark (five repetitions, median, mock provider): direct
-  one-request 0.046 s / 207.2 MiB; direct two-request tool loop 0.081 s /
-  207.5 MiB; lead + one worker 0.093 s / 207.5 MiB; lead + two read-only
+  one-request 0.047 s / 207.2 MiB; direct two-request tool loop 0.083 s /
+  207.5 MiB; lead + one worker 0.094 s / 207.5 MiB; lead + two read-only
   workers 0.107 s / 207.5 MiB. Mock cost `$0.000001` per request; real paid
   cost `$0`.
 - Mock self-hosting benchmark (five repetitions, median): single builder
-  0.174 s / 207.6 MiB (2 requests, `$0.000002`); builder then reviewer
-  0.269 s / 207.7 MiB (4 requests, `$0.000004`); failure-and-repair 0.227 s /
-  207.7 MiB (3 requests, `$0.000003`); builder then two concurrent read-only
-  reviewers 0.287 s / 207.7 MiB (6 requests, `$0.000006`).
+  0.175 s / 207.7 MiB (2 requests, `$0.000002`); builder then reviewer
+  0.271 s / 207.7 MiB (4 requests, `$0.000004`); failure-and-repair 0.226 s /
+  207.8 MiB (3 requests, `$0.000003`); builder then two concurrent read-only
+  reviewers 0.285 s / 207.7 MiB (6 requests, `$0.000006`).
 - Residual limitations: no lead-side change snapshots for writable subagents,
   no worker view timeout/output clamp to the lead role view, no spending
   thresholds, no stale delegate-config cleanup after a lead crash, online
@@ -779,3 +779,14 @@ defects or documentation gaps. All were fixed with regression tests:
 | Multiple `give` blocks appended the separator to the wrong buffer | Append the separator directly to the assembled `given` with bounds checks; differential test two blocks and exact blank-line separator. |
 | `"role": null` cleared the required `name` and `task` flags | Clear only the role flag; differential test null role. |
 | Documentation overstated runtime worker-job differential coverage | Extend the preparation probe to call `DELEGATE-PREPARE-WORKER` and differentially compare its jobs with Rust across single, multi, specialist, writable, and quoted cases. |
+
+
+### Re-review and final fixes
+
+Mistral 5 Flash re-reviewed `023c4f6`; 11 findings were resolved and two
+material findings remained, both fixed:
+
+| Finding | Fix |
+| --- | --- |
+| Post-spawn result overflow/malformed output bypassed shared request/search accounting and malformed output counted as not-sent | Validate requests/searches accounting fields, mark overflow/malformed/missing-content/empty output as `WK-LEAD-ACCOUNTING-FAIL`, record the tool error with `ran:true`, and stop the turn with a `subagent_accounting_unknown` limit `End` so no later delegation can exceed shared budgets; tests cover overflow and malformed output with no follow-up model request. |
+| Production worker accepted the `synthetic_direct` authorization bypass | Guard the job field and bypass with `>>IF SP_TEST_DIRECT = 1`; production `build.sh` does not define it, test builds define `SP_TEST_DIRECT=1`, benchmarks create real lead journals via Rust `make-lead`, and a test compiles a production worker and verifies it rejects `synthetic_direct` without a lead journal. |

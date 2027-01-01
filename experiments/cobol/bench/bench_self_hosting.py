@@ -15,6 +15,7 @@ are made.
 """
 
 import json
+import os
 import re
 import shutil
 import statistics
@@ -339,6 +340,31 @@ def view(read, write=None):
     return obj
 
 
+def make_lead_journal(lead, work, route):
+    canonical = str(Path(work).resolve())
+    spec = {
+        "dir": str(lead),
+        "role": "lead",
+        "folder": canonical,
+        "reads": [canonical],
+        "writes": [canonical],
+        "route_name": route["name"],
+        "base_url": route["base_url"],
+        "model": route["model"],
+        "billing": route["billing"],
+        "say": "benchmark",
+    }
+    path = lead / "lead-spec.json"
+    path.write_text(json.dumps(spec))
+    p = subprocess.run(
+        [str(DIFF), "make-lead", str(path)],
+        env=dict(os.environ, HOME=str(lead)),
+        capture_output=True, text=True,
+    )
+    if p.returncode != 0 or not json.loads(p.stdout).get("ok"):
+        raise RuntimeError(f"make-lead failed: {p.stdout} {p.stderr}")
+
+
 def make_fixture(port):
     lead = Path(tempfile.mkdtemp(prefix="skein-cobol-selfhost-bench-")).resolve()
     work = (lead / "work").resolve()
@@ -372,6 +398,7 @@ def make_fixture(port):
         "billing": "local",
         "stream": False,
     }
+    make_lead_journal(lead, work, route)
     return lead, work, config, route
 
 
@@ -398,7 +425,6 @@ def make_job(lead, work, config, route, spec):
         "accept_unknown_cost": False,
         "by_user": False,
         "route_explicit": False,
-        "synthetic_direct": True,
         "folder": str(work),
         "timeout_ms": 3000,
         "config_dir": str(config),
