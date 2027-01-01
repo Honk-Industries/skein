@@ -219,7 +219,19 @@ job's own limits.
   policy checks because production preparation (`Lead::prepare`) is private;
   it is not an independent full-policy oracle. The tool-exec differential
   helper similarly mirrors `engine::run_exec` around the real `View::run`.
-- Still not ported: `role::settings`/RunConfig assembly, route file loading
+- Lead-side settings assembly (`src/role_settings.cob`) is ported for local
+  and metered routes with local views: role validation, route selection and
+  suggestions, local/metered offers and readiness (missing-key and
+  unverifiable-offline cases), specialist offers/summaries/intersections,
+  view-key scanning, stop/view validation, and canonical RunConfig JSON
+  differentially tested against Rust `role::settings`. It fails closed with
+  `not_ported:` for web/search, clarify, MCP, custom tools, subscription or
+  Claude Code routes, and priced-route offer text; credential-file validation
+  for local/metered routes is not ported (such routes are excluded from offers
+  rather than assumed ready). Route parse diagnostics retain semantic wording
+  rather than serde line/column text.
+- Still not ported: full route file loading in the provider/lead loop (the
+  worker job still takes a direct route object),
   and selection/suggestions, subagent offers/specialists, route readiness and
   credential-key scanning, and UI/editing helpers. See
   `docs/role-resolution-plan.md`. Worker role policy uses supplied

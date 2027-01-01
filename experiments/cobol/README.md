@@ -70,6 +70,10 @@ Implemented and tested:
   destination/request/effort/subscription/Claude Code checks, view and limit
   bounds, price and stop validation, and canonicalized JSON output (nested
   `price`/`request` objects preserve raw input slices).
+- Lead role settings (`src/role_settings.cob`): `ROLE-SETTINGS` assembly of
+  local/metered route selection, view keys and validation, limits, stop,
+  offers, specialist summaries/intersections, and fail-closed unsupported
+  features, differentially tested against Rust `role::settings`.
 - Role resolution core (`src/role.cob`, `src/role_prompts.c`): user, project,
   and built-in precedence and project discovery, symlink-safe project role
   reads, strict role file parsing, one-level inheritance and merge, prompt

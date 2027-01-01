@@ -1094,6 +1094,126 @@ fn main() {
             });
             println!("{}", out);
         }
+        Some("role-settings") => {
+            let config = Path::new(&args[2]);
+            let role = &args[3];
+            let route_arg = args.get(4).map(String::as_str).filter(|s| !s.is_empty());
+            let here = Path::new(&args[5]);
+            let out = match skein::role::settings(config, role, route_arg, here) {
+                Err(e) => json!({"ok": false, "error": e}),
+                Ok((cfg, route_name)) => {
+                    let r = &cfg.route;
+                    let route = json!({
+                        "base_url": r.base_url,
+                        "model": r.model,
+                        "billing": r.billing,
+                        "claude_code": r.claude_code,
+                        "expected_response_model": r.expected_response_model,
+                        "provider_only": r.provider_only,
+                        "expected_response_provider": r.expected_response_provider,
+                        "credential_file": r.credential_file,
+                        "credits_blocked_on": r.credits_blocked_on,
+                        "reasoning_effort": r.reasoning_effort,
+                        "efforts": r.efforts,
+                        "service_tier": r.service_tier,
+                        "max_tokens": r.max_tokens,
+                        "stream": r.stream,
+                        "disable_provider_cache": r.disable_provider_cache,
+                        "prompt_cache": r.prompt_cache,
+                        "request": r.request,
+                        "timeout_seconds": r.timeout_seconds,
+                        "context_tokens": r.context_tokens,
+                        "shorten_at": r.shorten_at,
+                        "good_for": r.good_for,
+                        "price": r.price.as_ref().map(|p| serde_json::to_value(p).unwrap()),
+                    });
+                    let view = cfg.view.as_ref().map(|v| json!({
+                        "read": v.read,
+                        "write": v.write,
+                        "timeout_seconds": v.timeout_seconds,
+                        "max_output_bytes": v.max_output_bytes,
+                    }));
+                    let view_keys: Vec<String> = cfg
+                        .view
+                        .as_ref()
+                        .map(|v| v.keys.clone())
+                        .unwrap_or_default();
+                    let limits = cfg.limits.as_ref().map(|l| json!({
+                        "max_requests": l.max_requests,
+                        "max_tool_calls": l.max_tool_calls,
+                        "max_wall_seconds": l.max_wall_seconds,
+                        "max_subagent_requests": l.max_subagent_requests,
+                        "max_searches": l.max_searches,
+                        "max_subagent_concurrency": l.max_subagent_concurrency,
+                    }));
+                    let stop = cfg.stop.as_ref().map(|s| json!({
+                        "warn_usd": s.warn_usd,
+                        "stop_usd": s.stop_usd,
+                    }));
+                    let subagents: Vec<serde_json::Value> = cfg
+                        .subagents
+                        .iter()
+                        .map(|o| json!({"route": o.route, "words": o.words}))
+                        .collect();
+                    let specialists: Vec<serde_json::Value> = cfg
+                        .specialists
+                        .iter()
+                        .map(|s| json!({
+                            "role": s.role,
+                            "summary": s.summary,
+                            "routes": s.routes,
+                            "preferred_route": s.preferred_route,
+                            "preferred_effort": s.preferred_effort,
+                            "can_read": s.can_read,
+                            "can_write": s.can_write,
+                            "web": s.web,
+                            "search": s.search,
+                            "max_requests": s.max_requests,
+                            "max_tool_calls": s.max_tool_calls,
+                            "max_wall_seconds": s.max_wall_seconds,
+                            "max_concurrency": s.max_concurrency,
+                        }))
+                        .collect();
+                    let origin = cfg.origin.as_ref().map(|o| json!({
+                        "from": serde_json::to_value(o.from).unwrap(),
+                        "like": o.like,
+                    }));
+                    let excluded: Vec<serde_json::Value> = cfg
+                        .excluded_subagent_routes
+                        .iter()
+                        .map(|(route, reason)| json!([route, reason]))
+                        .collect();
+                    json!({
+                        "ok": true,
+                        "route_name": route_name,
+                        "config": {
+                            "route_name": route_name,
+                            "route": route,
+                            "system_prompt": cfg.system_prompt,
+                            "view": view,
+                            "view_keys": view_keys,
+                            "limits": limits,
+                            "stop": stop,
+                            "subagents": subagents,
+                            "specialists": specialists,
+                            "delegate_roles": cfg.delegate_roles,
+                            "auto_delegate": cfg.auto_delegate,
+                            "delegation": cfg.delegation.map(|d| d.as_str()),
+                            "allow_project_roles": cfg.allow_project_roles,
+                            "web": cfg.web,
+                            "search": null,
+                            "clarify": cfg.clarify,
+                            "mcp": cfg.mcp,
+                            "custom_tools": cfg.custom_tools,
+                            "tool_guidance_enabled": cfg.tool_guidance_enabled,
+                            "origin": origin,
+                            "excluded_subagent_routes": excluded,
+                        }
+                    })
+                }
+            };
+            println!("{}", out);
+        }
         Some("chat-request") => {
             let raw = std::fs::read_to_string(&args[2]).unwrap();
             let profile: serde_json::Value = serde_json::from_str(&raw).unwrap();

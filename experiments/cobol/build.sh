@@ -52,6 +52,9 @@ cobc -x -fixed -Wcolumn-overflow -o build/role_probe \
 cobc -x -fixed -Wcolumn-overflow -o build/role_policy_probe \
   tests/role_policy_probe.cob src/role_policy.cob src/role.cob \
   src/config.cob src/json.cob src/osshim.c src/role_prompts.c
+cobc -x -fixed -Wcolumn-overflow -o build/role_settings_probe \
+  tests/role_settings_probe.cob src/role_settings.cob src/role.cob \
+  src/config.cob src/json.cob src/osshim.c src/role_prompts.c
 
 cargo build --offline --manifest-path diff/Cargo.toml
 cargo build --offline --release --manifest-path diff/Cargo.toml

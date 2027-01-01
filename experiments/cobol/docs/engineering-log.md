@@ -614,3 +614,26 @@ State after this milestone:
 - Cumulative development-session spend snapshot at 2026-12-31T13:09:20Z:
   initial $2.173135 + native worker/role $0.438728 + multi-turn/lifecycle/
   recovery/context/self-hosting $5.662628 = **$8.274491**.
+
+## Lead role settings milestone (2027-01-01)
+
+Added `src/role_settings.cob` (`ROLE-SETTINGS`) implementing lead-side
+`role::settings` assembly on top of `ROLE-OPEN`, `CONFIG-ROUTE-PARSE-EFFORT`
+and `CONFIG-STOP-VALIDATE`:
+
+- Role validation: preferred route membership, `delegate_roles` names,
+  project-scoped `allow_project_roles` entries, explicit `subagents` route
+  membership, route selection with suggestions, and route/stop/view validation.
+- Route loading through `CONFIG-ROUTE-PARSE-EFFORT` (role effort applied only
+  when listed), local/metered offers with readiness checks, view key scanning,
+  canonical view intersection, and specialist offers with summaries, route
+  briefs, access descriptions, and limit intersection.
+- Added `ROLE-LAST-OPTION-PRESENCE` so settings can preserve whether stop and
+  limits were explicitly configured. Differential Rust `role-settings` command
+  and 8 differential tests compare the full canonical settings JSON.
+
+Fail-closed gaps recorded in this milestone: web/search subagents, clarify,
+MCP/custom tools, subscription/Claude Code routes, priced-route offer text, and
+credential-file validation (local/metered routes with credential files are
+excluded from offers rather than guessed ready). Route-file parse diagnostics
+retain the existing semantic-wording limitation.

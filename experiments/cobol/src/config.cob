@@ -267,6 +267,12 @@
        LINKAGE SECTION.
        01 L-JSON PIC X(4194304).
        01 L-LEN PIC S9(9) COMP-5.
+       01 L-EFFORT PIC X(64).
+       01 L-EFFORTLEN PIC S9(9) COMP-5.
+       01 L-STOP-WARN PIC X(64).
+       01 L-STOP-WARNLEN PIC S9(9) COMP-5.
+       01 L-STOP-USD PIC X(64).
+       01 L-STOP-USDLEN PIC S9(9) COMP-5.
        01 L-CANON PIC X(4194304).
        01 L-CANONMAX PIC S9(9) COMP-5.
        01 L-CANONLEN PIC S9(9) COMP-5.
@@ -335,41 +341,45 @@
              L-CANONMAX L-CANONLEN L-ERR.
            MOVE SPACES TO L-ERR
            MOVE 0 TO L-CANONLEN CF-FAIL
-           PERFORM CF-RESET-ROUTE
-           MOVE L-JSON(1:L-LEN) TO CF-JSON(1:L-LEN)
-           MOVE L-LEN TO CF-JSONLEN
-           CALL "JSON-PARSE" USING CF-JSON CF-JSONLEN CF-ROOT
-             CF-JERR CF-JERRPOS
-           IF CF-ROOT = 0
-              MOVE SPACES TO CF-ERR
-              STRING
-                "invalid config schema: invalid JSON" DELIMITED BY SIZE
-                INTO CF-ERR
-              END-STRING
-              MOVE CF-ERR TO L-ERR
-              GOBACK
-           END-IF
-           CALL "JSON-TYPE" USING CF-ROOT CF-TYPE
-           IF CF-TYPE NOT = 1
-              MOVE SPACES TO CF-ERR
-              STRING
-                "invalid config schema: expecte" DELIMITED BY SIZE
-                "d an object" DELIMITED BY SIZE
-                INTO CF-ERR
-              END-STRING
-              MOVE CF-ERR TO L-ERR
-              GOBACK
-           END-IF
-           MOVE CF-ROOT TO CF-ROUTE-NODE
-           PERFORM CF-PARSE-ROUTE
+           PERFORM CF-DO-ROUTE-PARSE
            IF CF-FAIL = 1
               MOVE CF-ERR TO L-ERR
               GOBACK
            END-IF
-           PERFORM CF-VALIDATE-ROUTE
+           IF CF-OUTLEN > L-CANONMAX
+              MOVE SPACES TO L-ERR
+              STRING "resource_limit: canonical route too large"
+                INTO L-ERR
+              END-STRING
+              GOBACK
+           END-IF
+           MOVE CF-OUT(1:CF-OUTLEN) TO L-CANON(1:CF-OUTLEN)
+           MOVE CF-OUTLEN TO L-CANONLEN
+           GOBACK.
+
+       ENTRY "CONFIG-ROUTE-PARSE-EFFORT" USING L-JSON L-LEN
+             L-EFFORT L-EFFORTLEN L-CANON L-CANONMAX L-CANONLEN
+             L-ERR.
+           MOVE SPACES TO L-ERR
+           MOVE 0 TO L-CANONLEN CF-FAIL
+           PERFORM CF-DO-ROUTE-PARSE
            IF CF-FAIL = 1
               MOVE CF-ERR TO L-ERR
               GOBACK
+           END-IF
+      * Apply a role's preferred effort only when the route lists it.
+           IF L-EFFORTLEN > 0 AND L-EFFORTLEN <= 64
+              PERFORM VARYING CF-J FROM 1 BY 1
+                 UNTIL CF-J > CF-R-EFFORTS-COUNT OR CF-FAIL = 1
+                 IF CF-R-EF-LEN(CF-J) = L-EFFORTLEN AND
+                    CF-R-EF-TEXT(CF-J)(1:CF-R-EF-LEN(CF-J)) =
+                    L-EFFORT(1:L-EFFORTLEN)
+                    MOVE 1 TO CF-R-EFFORT-PRESENT
+                    MOVE L-EFFORTLEN TO CF-R-EFFORTLEN
+                    MOVE L-EFFORT(1:L-EFFORTLEN)
+                      TO CF-R-EFFORT(1:L-EFFORTLEN)
+                 END-IF
+              END-PERFORM
            END-IF
            PERFORM CF-OUT-RESET
            PERFORM CF-BUILD-ROUTE-JSON
@@ -387,6 +397,81 @@
            MOVE CF-OUT(1:CF-OUTLEN) TO L-CANON(1:CF-OUTLEN)
            MOVE CF-OUTLEN TO L-CANONLEN
            GOBACK.
+
+       ENTRY "CONFIG-STOP-VALIDATE" USING L-STOP-WARN L-STOP-WARNLEN
+             L-STOP-USD L-STOP-USDLEN L-ERR.
+           MOVE SPACES TO L-ERR
+           MOVE 0 TO CF-FAIL
+           MOVE L-STOP-WARN(1:L-STOP-WARNLEN)
+             TO CF-USD-TEXT(1:L-STOP-WARNLEN)
+           MOVE L-STOP-WARNLEN TO CF-USD-TEXTLEN
+           PERFORM CF-USD-PARSE
+           IF CF-USD-OK NOT = 1
+              MOVE CF-USD-ERR TO L-ERR
+              GOBACK
+           END-IF
+           MOVE CF-PICOS TO CF-WARN-PICOS
+           MOVE L-STOP-USD(1:L-STOP-USDLEN)
+             TO CF-USD-TEXT(1:L-STOP-USDLEN)
+           MOVE L-STOP-USDLEN TO CF-USD-TEXTLEN
+           PERFORM CF-USD-PARSE
+           IF CF-USD-OK NOT = 1
+              MOVE CF-USD-ERR TO L-ERR
+              GOBACK
+           END-IF
+           MOVE CF-PICOS TO CF-STOPCFG-PICOS
+           IF CF-STOPCFG-PICOS = 0 OR
+              CF-WARN-PICOS > CF-STOPCFG-PICOS
+              MOVE SPACES TO L-ERR
+              STRING
+                "stop.stop_usd must be positive" DELIMITED BY SIZE
+                " and at least as high as stop." DELIMITED BY SIZE
+                "warn_usd" DELIMITED BY SIZE
+                INTO L-ERR
+              END-STRING
+           END-IF
+           GOBACK.
+
+       CF-DO-ROUTE-PARSE.
+           MOVE 0 TO CF-FAIL
+           MOVE SPACES TO CF-ERR
+           PERFORM CF-RESET-ROUTE
+           MOVE L-JSON(1:L-LEN) TO CF-JSON(1:L-LEN)
+           MOVE L-LEN TO CF-JSONLEN
+           CALL "JSON-PARSE" USING CF-JSON CF-JSONLEN CF-ROOT
+             CF-JERR CF-JERRPOS
+           IF CF-ROOT = 0
+              MOVE SPACES TO CF-ERR
+              STRING
+                "invalid config schema: invalid JSON" DELIMITED BY SIZE
+                INTO CF-ERR
+              END-STRING
+              MOVE 1 TO CF-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-TYPE" USING CF-ROOT CF-TYPE
+           IF CF-TYPE NOT = 1
+              MOVE SPACES TO CF-ERR
+              STRING
+                "invalid config schema: expecte" DELIMITED BY SIZE
+                "d an object" DELIMITED BY SIZE
+                INTO CF-ERR
+              END-STRING
+              MOVE 1 TO CF-FAIL
+              EXIT PARAGRAPH
+           END-IF
+           MOVE CF-ROOT TO CF-ROUTE-NODE
+           PERFORM CF-PARSE-ROUTE
+           IF CF-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM CF-VALIDATE-ROUTE
+           IF CF-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM CF-OUT-RESET
+           PERFORM CF-BUILD-ROUTE-JSON
+           EXIT.
 
        CF-RESET-ROUTE.
            MOVE 0 TO CF-R-BASE-PRESENT CF-R-MODEL-PRESENT
