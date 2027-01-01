@@ -118,7 +118,7 @@ fn project_prompt_sets_a_prompt_only() {
     let notes = home.cfg("notes");
     assert_eq!(notes.system_prompt.as_deref(), Some("As CHANGES.md does."));
     assert!(
-        notes.view.unwrap().write.is_empty(),
+        notes.view.is_none_or(|view| view.write.is_empty()),
         "a project supplies only a prompt"
     );
     let listed = home.skein(&["role"]);
@@ -311,7 +311,11 @@ fn preset_role_defaults_and_old_format_rejection() {
         "an empty role uses the first configured route"
     );
     assert_eq!(cfg.limits.unwrap().max_requests, 20);
-    assert!(cfg.view.is_some(), "an empty role has look's read access");
+    assert_eq!(
+        cfg.view.is_some(),
+        cfg!(target_os = "macos"),
+        "an empty role has look's read access where commands are supported"
+    );
     for old in [
         json!({"like": "look"}),
         json!({"routes": ["plain"]}),
@@ -417,9 +421,14 @@ fn role_editor_creates_role_only_when_template_changed() {
 #[test]
 fn thread_does_not_continue_in_a_different_role_with_same_name() {
     let home = Home::new();
+    let files = if cfg!(target_os = "macos") {
+        "read"
+    } else {
+        "none"
+    };
     home.user_config(
         "roles/review.json",
-        &json!({"model": "plain", "files": "read", "system_prompt": "Review."}).to_string(),
+        &json!({"model": "plain", "files": files, "system_prompt": "Review."}).to_string(),
     );
     home.skein(&["ask", "-r", "review", "-n", "x", "q"]);
     fs::remove_file(home.0.join(".config/skein/roles/review.json")).unwrap();
@@ -512,6 +521,13 @@ fn role_name_cannot_forge_list_output() {
         "a role name must not be executed"
     );
     let out = String::from_utf8(home.skein(&["role", "edit"]).stdout).unwrap();
+    if !cfg!(target_os = "macos") {
+        assert!(
+            out.contains("Only roles with \"files\": \"none\" can be used"),
+            "{out}"
+        );
+        return;
+    }
     assert!(out.contains("can change"), "{out}");
     let out = String::from_utf8(
         home.command(&["role", "look"])
@@ -722,8 +738,15 @@ fn role_setting_can_be_reset() {
         .skein(&["role", "-s", "files=", "look"])
         .status
         .success());
-    assert!(home.cfg("look").view.is_some(), "{}", file("look"));
-    assert_eq!(setting("look", "files")["is"], "can read this directory");
+    assert_eq!(
+        home.cfg("look").view.is_some(),
+        cfg!(target_os = "macos"),
+        "{}",
+        file("look")
+    );
+    if cfg!(target_os = "macos") {
+        assert_eq!(setting("look", "files")["is"], "can read this directory");
+    }
     let choice = |key: &str, value: &str| -> Value {
         let all = setting("mine", key)["choices"].as_array().unwrap().clone();
         all.into_iter().find(|c| c["value"] == value).unwrap()["sets"].clone()
@@ -738,8 +761,11 @@ fn role_setting_can_be_reset() {
         ])
         .status
         .success());
-    assert_eq!(choice("subagents", "plain"), "none");
-    assert_eq!(choice("subagents", "auto"), "auto");
+    // A role without file or web access cannot start subagents, so the setting is not displayed.
+    if cfg!(target_os = "macos") {
+        assert_eq!(choice("subagents", "plain"), "none");
+        assert_eq!(choice("subagents", "auto"), "auto");
+    }
     for (on, off) in [
         ("web=on", "web="),
         ("clarify=on", "clarify="),
@@ -853,11 +879,7 @@ fn role_details_mark_settings_that_extend_permissions() {
             + &gains(&look, "web", "off"),
         ""
     );
-    if cfg!(target_os = "macos") {
-        assert!(gains(&look, "web", "on").contains("public pages"));
-    } else {
-        assert_eq!(gains(&look, "web", "on"), "");
-    }
+    assert!(gains(&look, "web", "on").contains("public pages"));
     assert_eq!(gains(&page("edit"), "files", "read"), "");
     assert!(gains(&look, "requests", "20").contains("20 requests instead of 10"));
     assert_eq!(gains(&look, "commands", "20"), "");
@@ -913,11 +935,7 @@ fn role_details_mark_settings_that_extend_permissions() {
         all.contains("read this directory") && !all.contains("public pages"),
         "{all}"
     );
-    if cfg!(target_os = "macos") {
-        assert!(gains(&page("talk"), "web", "on").contains("public pages"));
-    } else {
-        assert_eq!(gains(&page("talk"), "web", "on"), "");
-    }
+    assert!(gains(&page("talk"), "web", "on").contains("public pages"));
     let service = json!({"service": "parallel", "url": "https://api.parallel.ai/v1/search", "mode": "basic",
         "price_usd": "0.005", "checked_on": "2026-12-26", "credential_file": "/k"});
     home.user_config("search/one.json", &service.to_string());
@@ -926,11 +944,7 @@ fn role_details_mark_settings_that_extend_permissions() {
         "roles/seeks.json",
         &json!({"model": "plain", "files": "read", "web": true, "search": "two"}).to_string(),
     );
-    if cfg!(target_os = "macos") {
-        assert!(gains(&page("seeks"), "search", "one").contains("can search with"));
-    } else {
-        assert_eq!(gains(&page("seeks"), "search", "one"), "");
-    }
+    assert!(gains(&page("seeks"), "search", "one").contains("can search with"));
     assert_eq!(look["followers"], json!([]));
 }
 
@@ -1071,7 +1085,9 @@ fn editing_project_prompt_does_not_copy_settings() {
     assert!(o.status.success(), "{}", err(&o));
     let cfg = home.cfg("notes");
     assert!(
-        cfg.view.unwrap().write.is_empty() && !cfg.web && cfg.limits.unwrap().max_requests == 20
+        cfg.view.is_none_or(|view| view.write.is_empty())
+            && !cfg.web
+            && cfg.limits.unwrap().max_requests == 20
     );
     assert_eq!(cfg.system_prompt.unwrap(), "Take notes.All.");
     assert!(!home.0.join(".config/skein/roles/notes.json").exists());
@@ -1328,7 +1344,8 @@ fn json_settings_can_be_edited_directly() {
     fs::remove_file(&kept).unwrap();
     let look = read("look.json").unwrap();
     home.user_config("roles/look.json", "{");
-    let o = edit(&format!("f() {{ echo '{look}' > \"$1\"; }}; f"), &["look"]);
+    let reads = r#"{"model": "plain", "files": "read"}"#;
+    let o = edit(&format!("f() {{ echo '{reads}' > \"$1\"; }}; f"), &["look"]);
     assert!(
         err(&o).contains("additional permissions")
             && err(&o).contains("commands can read this directory"),
@@ -1696,9 +1713,14 @@ fn human_role_output_has_clear_columns_and_concise_list_lines() {
             "list line too long: {line:?}"
         );
     }
+    let reach = if cfg!(target_os = "macos") {
+        "can read this directory"
+    } else {
+        "not here: commands require macOS"
+    };
     assert!(
         list.lines()
-            .any(|line| line.starts_with("look ") && line.contains("can read this directory")),
+            .any(|line| line.starts_with("look ") && line.contains(reach)),
         "{list}"
     );
 }
@@ -1824,8 +1846,9 @@ fn model_setting_is_independent_of_role() {
         err(&out)
     );
     // Any configured route can be chosen for a thread, independently of its role.
-    let _ = home.skein(&["ask", "-r", "look", "-m", "plain", "-n", "x", "q"]);
-    assert_eq!(home.terms("look", "x").route.name, "plain");
+    assert_eq!(home.cfg("talk").route.model, home.cfg("edit").route.model);
+    let _ = home.skein(&["ask", "-r", "talk", "-m", "plain", "-n", "x", "q"]);
+    assert_eq!(home.terms("talk", "x").route.name, "plain");
 }
 
 #[test]
@@ -2093,16 +2116,18 @@ fn preset_role_format_sets_access_and_old_format_is_kept_unchanged() {
         })
         .to_string(),
     );
-    let _ = home.skein(&["ask", "-r", "preset", "-n", "x", "q"]);
-    let role = home.terms("preset", "x");
-    assert_eq!(role.access.limits.max_requests, 7);
-    assert_eq!(role.access.limits.max_tool_calls, 9);
-    assert_eq!(role.access.limits.max_wall_seconds, 120);
-    assert_eq!(role.access.command_seconds, 30);
-    assert!(role.access.reads.iter().any(|p| p.ends_with("/work")));
-    assert!(role.access.reads.iter().any(|p| p == "/usr/share"));
-    assert!(role.access.writes.is_empty());
-    assert!(role.access.subagent_web);
+    if cfg!(target_os = "macos") {
+        let _ = home.skein(&["ask", "-r", "preset", "-n", "x", "q"]);
+        let role = home.terms("preset", "x");
+        assert_eq!(role.access.limits.max_requests, 7);
+        assert_eq!(role.access.limits.max_tool_calls, 9);
+        assert_eq!(role.access.limits.max_wall_seconds, 120);
+        assert_eq!(role.access.command_seconds, 30);
+        assert!(role.access.reads.iter().any(|p| p.ends_with("/work")));
+        assert!(role.access.reads.iter().any(|p| p == "/usr/share"));
+        assert!(role.access.writes.is_empty());
+        assert!(role.access.subagent_web);
+    }
     home.user_config(
         "roles/old.json",
         &json!({

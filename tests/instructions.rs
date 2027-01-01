@@ -103,6 +103,7 @@ fn request_json(seen: &Arc<Mutex<Vec<Value>>>, index: usize) -> String {
 }
 
 // DESIGN.md PERM-01 PERM-02
+#[cfg(target_os = "macos")]
 #[test]
 fn instructions_are_complete_ordered_journaled_and_reproducible() {
     let (url, seen) = support::serve_json(vec![says("one"), says("two")]);
@@ -230,6 +231,11 @@ fn instructions_follow_authorization_and_disclosure() {
         "{body}"
     );
 
+    // The other threads read files, which requires macOS.
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+
     // A thread that reads only its own directory does not load an ancestor outside its view.
     let read = home.skein(&["ask", "-n", "read", "hello"]);
     assert!(read.status.success(), "{read:?}");
@@ -328,6 +334,7 @@ fn online_subagents_do_not_receive_instructions() {
 }
 
 // DESIGN.md PERM-01 PERM-05
+#[cfg(target_os = "macos")]
 #[test]
 fn instruction_content_cannot_grant_authority() {
     let (url, seen) = support::serve_json(vec![tool_call("echo hacked > a.txt"), says("done")]);
@@ -354,6 +361,7 @@ fn instruction_content_cannot_grant_authority() {
 }
 
 // DESIGN.md CMD-04
+#[cfg(target_os = "macos")]
 #[test]
 fn instruction_files_are_protected_from_commands() {
     let (url, _) = support::serve_json(vec![tool_call("echo hacked > AGENTS.md"), says("done")]);
@@ -369,6 +377,7 @@ fn instruction_files_are_protected_from_commands() {
 }
 
 // DESIGN.md JRN-01
+#[cfg(target_os = "macos")]
 #[test]
 fn unchanged_instructions_are_journaled_once_and_not_duplicated() {
     let (url, seen) = support::serve_json(vec![tool_call("echo hi"), says("done"), says("again")]);
