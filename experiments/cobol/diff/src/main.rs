@@ -1215,6 +1215,183 @@ fn main() {
             };
             println!("{}", out);
         }
+        Some("delegate-schema") => {
+            let config = Path::new(&args[2]);
+            let role = &args[3];
+            let route_arg = args.get(4).map(String::as_str).filter(|s| !s.is_empty());
+            let here = Path::new(&args[5]);
+            let out = match skein::role::settings(config, role, route_arg, here) {
+                Err(e) => json!({"ok": false, "error": e}),
+                Ok((cfg, _)) => json!({
+                    "ok": true,
+                    "schema": skein::subagents::tool_schema(&cfg),
+                }),
+            };
+            println!("{}", out);
+        }
+        Some("delegate-prepare") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let spec: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let config = Path::new(spec["config"].as_str().unwrap());
+            let role = spec["role"].as_str().unwrap();
+            let route_arg = spec["route"].as_str().filter(|s| !s.is_empty());
+            let here = Path::new(spec["here"].as_str().unwrap());
+            let lead = Path::new(spec["lead"].as_str().unwrap());
+            let out = match skein::role::settings(config, role, route_arg, here) {
+                Err(e) => json!({"ok": false, "error": e}),
+                Ok((cfg, _)) => match journal::read(lead) {
+                    Err(e) => json!({"ok": false, "error": e}),
+                    Ok((thread, _)) => {
+                        let lead_ctx = skein::subagents::Lead {
+                            cfg: &cfg,
+                            thread: &thread,
+                            dir: lead,
+                            requests: spec["requests"].as_u64().unwrap_or(0) as u32,
+                            searches: spec["searches"].as_u64().unwrap_or(0) as u32,
+                            left: Duration::from_millis(
+                                spec["left_ms"].as_u64().unwrap_or(0),
+                            ),
+                            accept_unknown_cost: spec["accept_unknown_cost"]
+                                .as_bool()
+                                .unwrap_or(false),
+                            by_user: spec["by_user"].as_bool().unwrap_or(false),
+                        };
+                        let arguments = spec["arguments"].as_str().unwrap_or("");
+                        match lead_ctx.prepare(arguments) {
+                            Err(e) => json!({"ok": false, "error": e}),
+                            Ok(jobs) => {
+                                let jobs: Vec<serde_json::Value> = jobs
+                                    .iter()
+                                    .map(|j| {
+                                        json!({
+                                            "lead": j.lead,
+                                            "role": j.role,
+                                            "lead_role": j.lead_role,
+                                            "given": j.given,
+                                            "name": j.name,
+                                            "task": j.task,
+                                            "route": j.route,
+                                            "effort": j.effort,
+                                            "changes": j.changes,
+                                            "web": j.web,
+                                            "offers": j.offers,
+                                            "search": j.search,
+                                            "searches": j.searches,
+                                            "requests": j.requests,
+                                            "tool_calls": j.tool_calls,
+                                            "max_concurrency": j.max_concurrency,
+                                            "seconds": j.seconds,
+                                            "accept_unknown_cost": j.accept_unknown_cost,
+                                            "by_user": j.by_user,
+                                            "route_explicit": j.route_explicit,
+                                        })
+                                    })
+                                    .collect();
+                                json!({"ok": true, "jobs": jobs})
+                            }
+                        }
+                    }
+                },
+            };
+            println!("{}", out);
+        }
+        Some("make-lead") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let spec: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let dir = Path::new(spec["dir"].as_str().unwrap());
+            let role = spec["role"].as_str().unwrap();
+            let mut j = Journal::open_for(dir, Some(role)).unwrap();
+            let terms: skein::terms::Terms = serde_json::from_value(json!({
+                "folder": spec["folder"].as_str().unwrap(),
+                "reads": spec["reads"],
+                "writes": spec["writes"],
+                "route": {
+                    "name": spec["route_name"].as_str().unwrap(),
+                    "base_url": spec["base_url"].as_str().unwrap(),
+                    "model": spec["model"].as_str().unwrap(),
+                    "billing": spec["billing"].as_str().unwrap(),
+                }
+            })).unwrap();
+            j.append(Record::Terms(terms)).unwrap();
+            if let Some(say) = spec.get("say").and_then(|v| v.as_str()) {
+                j.append(Record::Say {
+                    text: say.to_string(),
+                    by: None,
+                    piped: spec.get("piped").and_then(|v| v.as_str()).map(str::to_string),
+                    pictures: vec![],
+                    note: None,
+                    with: vec![],
+                    offers: vec![],
+                    after: None,
+                }).unwrap();
+            }
+            drop(j);
+            println!("{}", json!({"ok": true}));
+        }
+        Some("make-subagent") => {
+            let raw = std::fs::read_to_string(&args[2]).unwrap();
+            let spec: serde_json::Value = serde_json::from_str(&raw).unwrap();
+            let dir = Path::new(spec["dir"].as_str().unwrap());
+            let role = spec["role"].as_str().unwrap();
+            let mut j = Journal::open_for(dir, Some(role)).unwrap();
+            let terms: skein::terms::Terms = serde_json::from_value(json!({
+                "folder": spec["folder"].as_str().unwrap(),
+                "reads": spec["reads"],
+                "writes": spec["writes"],
+                "route": {
+                    "name": spec["route_name"].as_str().unwrap(),
+                    "base_url": spec["base_url"].as_str().unwrap(),
+                    "model": spec["model"].as_str().unwrap(),
+                    "billing": spec["billing"].as_str().unwrap(),
+                }
+            })).unwrap();
+            j.append(Record::Terms(terms)).unwrap();
+            j.append(Record::Say {
+                text: spec["task"].as_str().unwrap_or("task").to_string(),
+                by: Some(Speaker::Lead),
+                piped: None,
+                pictures: vec![],
+                note: None,
+                with: vec![],
+                offers: vec![],
+                after: None,
+            }).unwrap();
+            j.append(Record::Intent {
+                id: "m1".into(),
+                effect: Effect::Model(serde_json::from_value(json!({
+                    "base_url": "http://127.0.0.1:9/v1",
+                    "system": null,
+                    "params": {"model": "mock"},
+                    "request_sha256": "abc",
+                    "reserved": 0
+                })).unwrap()),
+            }).unwrap();
+            let reply = ModelReply {
+                status: ReplyStatus::Completed,
+                http_status: Some(200),
+                response_provider: None,
+                response_model: None,
+                response_effort: None,
+                response_tier: None,
+                response_id: None,
+                prompt_tokens: Some(1),
+                cached_tokens: None,
+                cache_write_tokens: None,
+                completion_tokens: Some(1),
+                reasoning_tokens: None,
+                billing: BillingOutcome::VerifiedZero { reason: "local".into() },
+                text: spec["answer"].as_str().unwrap_or("done").into(),
+                tool_calls: vec![],
+                items: vec![],
+                request_id: None,
+                again_in: None,
+                raw: "{}".into(),
+                error: None,
+            };
+            j.append(Record::Receipt { id: "m1".into(), duration_ms: 1, outcome: Outcome::Model(Box::new(reply)) }).unwrap();
+            drop(j);
+            println!("{}", json!({"ok": true}));
+        }
         Some("chat-request") => {
             let raw = std::fs::read_to_string(&args[2]).unwrap();
             let profile: serde_json::Value = serde_json::from_str(&raw).unwrap();

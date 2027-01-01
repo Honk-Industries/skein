@@ -658,3 +658,28 @@ push with regression tests (`tests/test_role_settings.py` now 11 tests):
 | Documentation claimed full settings parity and contradicted README/limitations | Docs narrowed to projected settings and explicit fail-closed gaps. |
 | Specialist summary/brief appends truncated silently on overflow; search existence-check errors skipped scanning | Brief/summary appends fail with `resource_limit`; search scan fails closed on any `sp_file_exists` error; regression test added. |
 
+
+
+## Lead delegate policy milestone (2027-01-01)
+
+Added `src/lead_policy.cob` (`DELEGATE-SCHEMA`) and
+`src/delegate_prepare.cob` (`DELEGATE-PREPARE`) with `src/delegate_prompts.c`
+constant prompt fragments:
+
+- `DELEGATE-SCHEMA` reproduces `subagents::tool_schema` byte-for-byte for the
+  supported local-view configuration, including offers, specialist role
+  descriptions, model/role enums, writable `changes`, required fields, and
+  delegation-style guidance.
+- `DELEGATE-PREPARE` validates `delegate` arguments, enforces count/name/task
+  rules, writable-alone and read-only rules, role delegation policy,
+  project-role opt-in, route authorization/intersection, limit/time/request
+  budgets, continuation role/route/write-access checks, `give` quoting
+  (user/stdin/subagent with tag escaping), and emits normalized jobs matching
+  Rust `Lead::prepare`.
+- Added Rust differential commands `delegate-schema`, `delegate-prepare`,
+  `make-lead`, and `make-subagent`, plus `tests/delegate_probe.cob`,
+  `tests/delegate_prepare_probe.cob`, and 11 differential tests in
+  `tests/test_delegate.py` (schema plus positive/negative preparation,
+  malformed calls, specialist policy, continuation, give, budgets, and time).
+- Fail-closed gaps: online web/search subagents, search service comparison,
+  and full serde wording for malformed-argument type errors.

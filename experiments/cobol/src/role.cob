@@ -688,6 +688,23 @@
               MOVE R-OUTLEN TO L-JSONLEN
            END-IF
            GOBACK.
+       ENTRY "ROLE-PROJECT-ROOT" USING L-HERE L-HERELEN L-JSON
+             L-JSONMAX L-JSONLEN L-ERR.
+           MOVE SPACES TO L-ERR L-JSON
+           MOVE 0 TO L-JSONLEN
+           MOVE L-HERE(1:L-HERELEN) TO R-HERE(1:L-HERELEN)
+           MOVE L-HERELEN TO R-HERELEN
+           PERFORM R-PROJECT-ROLES
+           IF R-PROJ-FOUND = 1 AND R-PROJ-ROLEN > 13
+              COMPUTE R-N = R-PROJ-ROLEN - 13
+              IF R-N <= L-JSONMAX
+                 MOVE R-PROJ-ROLES(1:R-N) TO L-JSON(1:R-N)
+                 MOVE R-N TO L-JSONLEN
+              ELSE
+                 MOVE "resource_limit: project root too long" TO L-ERR
+              END-IF
+           END-IF
+           GOBACK.
        ENTRY "ROLE-LAST-OPTION-PRESENCE" USING L-LAST-STOP-PRESENT
              L-LAST-LIMITS-PRESENT.
            MOVE 0 TO L-LAST-STOP-PRESENT L-LAST-LIMITS-PRESENT
