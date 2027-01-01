@@ -78,6 +78,7 @@ def full_job(lead, name, task, role="look", seconds=60, max_concurrency=None):
         "accept_unknown_cost": False,
         "by_user": True,
         "route_explicit": False,
+        "synthetic_direct": True,
     }
 
 

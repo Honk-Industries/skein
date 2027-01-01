@@ -411,6 +411,7 @@ def job(
         "accept_unknown_cost": False,
         "by_user": by_user,
         "route_explicit": False,
+        "synthetic_direct": True,
         "folder": str(folder or lead),
         "timeout_ms": timeout_ms,
         "config_dir": str(config_dir) if config_dir is not None else None,

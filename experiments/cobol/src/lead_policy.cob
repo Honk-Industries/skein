@@ -13,7 +13,7 @@
        01 DP-OUTMAX PIC S9(9) COMP-5 VALUE 4194304.
        01 DP-DESC PIC X(65536).
        01 DP-DESCLEN PIC S9(9) COMP-5.
-       01 DP-LIT PIC X(2048).
+       01 DP-LIT PIC X(16384).
        01 DP-LITLEN PIC S9(9) COMP-5.
        01 DP-TMP PIC X(65536).
        01 DP-TMPLEN PIC S9(9) COMP-5.
@@ -354,13 +354,31 @@
               PERFORM DP-EMIT-PROP-CHANGES
            END-IF
            PERFORM DP-EMIT-PROP-EFFORT
+           IF DP-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM DP-EMIT-PROP-GIVE
+           IF DP-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM DP-EMIT-PROP-MODEL
+           IF DP-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM DP-EMIT-PROP-NAME
+           IF DP-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            IF DP-HAS-SPECIALISTS = 1
               PERFORM DP-EMIT-PROP-ROLE
+              IF DP-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            PERFORM DP-EMIT-PROP-TASK
+           IF DP-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE '},"required":["name","task"' TO DP-LIT
            PERFORM DP-OUT-LIT
            IF DP-HAS-MODEL = 1
@@ -562,6 +580,12 @@
               END-STRING
               COMPUTE DP-LITLEN = DP-PTR - 1
               PERFORM DP-TMP-APPEND-LIT
+              IF DP-OF-WORDSLEN(DP-I) > 16384
+                 MOVE 1 TO DP-FAIL
+                 MOVE "resource_limit: delegate description too large"
+                   TO DP-ERR
+                 EXIT PARAGRAPH
+              END-IF
               MOVE SPACES TO DP-LIT
               IF DP-OF-WORDSLEN(DP-I) > 0
                  MOVE DP-OF-WORDS(DP-I)(1:DP-OF-WORDSLEN(DP-I))
@@ -569,6 +593,9 @@
               END-IF
               MOVE DP-OF-WORDSLEN(DP-I) TO DP-LITLEN
               PERFORM DP-TMP-APPEND-LIT
+              IF DP-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-PERFORM
            IF DP-TMPLEN > 0
               MOVE DP-TMP(1:DP-TMPLEN) TO DP-STR(1:DP-TMPLEN)
@@ -617,6 +644,12 @@
               END-STRING
               COMPUTE DP-LITLEN = DP-PTR - 1
               PERFORM DP-TMP-APPEND-LIT
+              IF DP-SP-SUMMARYLEN(DP-I) > 16384
+                 MOVE 1 TO DP-FAIL
+                 MOVE "resource_limit: delegate description too large"
+                   TO DP-ERR
+                 EXIT PARAGRAPH
+              END-IF
               MOVE SPACES TO DP-LIT
               IF DP-SP-SUMMARYLEN(DP-I) > 0
                  MOVE DP-SP-SUMMARY(DP-I)
@@ -625,6 +658,9 @@
               END-IF
               MOVE DP-SP-SUMMARYLEN(DP-I) TO DP-LITLEN
               PERFORM DP-TMP-APPEND-LIT
+              IF DP-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-PERFORM
            IF DP-TMPLEN > 0
               MOVE DP-TMP(1:DP-TMPLEN) TO DP-STR(1:DP-TMPLEN)

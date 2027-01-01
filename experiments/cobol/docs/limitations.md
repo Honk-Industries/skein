@@ -97,9 +97,11 @@ wait fallback.
   in lead mode, the `delegate` tool (no MCP, custom, web, search, or clarify
   tools; non-lead workers reject `delegate` as unsupported, matching Rust).
   Non-lead workers intersect canonical view paths with the lead's recorded
-  journal terms and fail closed when no shared readable or writable directory
-  remains; synthetic direct-worker jobs with no lead journal skip the
-  intersection. The lead loop does not record lead-side change snapshots for
+  journal terms and fail closed when the lead journal is missing/unreadable or
+  no shared readable or writable directory remains. Only direct-worker test jobs
+  explicitly marked `synthetic_direct: true` skip the lead-journal requirement.
+  Lead continuation validates recorded role, route, folder, view equality and
+  journal tail before appending. The lead loop does not record lead-side change snapshots for
   writable subagents, does not clamp worker view timeout/output bounds to the
   lead role view, and does not enforce spending thresholds. It computes
   context usage and automatically appends `Shortened` records before model

@@ -630,6 +630,30 @@ int sp_write_file(const char *path, int *path_len, const char *buf, int *len, in
     return close(fd) == 0 ? 0 : errno;
 }
 
+/* Create a new file without following symlinks or replacing an existing file. */
+int sp_write_file_new(const char *path, int *path_len, const char *buf, int *len, int *mode) {
+    char *p = malloc((size_t)*path_len + 1);
+    if (!p) return ENOMEM;
+    memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
+    int fd = open(p, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, (mode_t)*mode);
+    if (fd < 0) { int e = errno; free(p); return e; }
+    int total = 0;
+    while (total < *len) {
+        ssize_t n = write(fd, buf + total, (size_t)(*len - total));
+        if (n > 0) { total += (int)n; continue; }
+        if (n < 0 && errno == EINTR) continue;
+        int e = errno;
+        close(fd);
+        unlink(p);
+        free(p);
+        return e;
+    }
+    int rc = close(fd) == 0 ? 0 : errno;
+    if (rc != 0) unlink(p);
+    free(p);
+    return rc;
+}
+
 int sp_unlink(const char *path, int *path_len) {
     char *p = malloc((size_t)*path_len + 1);
     if (!p) return ENOMEM;

@@ -15,6 +15,8 @@ int sp_flock_hold(const char *path, int *path_len, int *fd_out, int *err_out);
 int sp_flock_release(int *fd);
 int sp_flock_exclusive(const char *path, int *path_len, int *fd_out,
                        int *err_out);
+int sp_write_file_new(const char *path, int *path_len, const char *buf,
+                      int *len, int *mode);
 
 static int read_stdin_cmd(int max) {
     char *buf = calloc((size_t)(max > 0 ? max : 1), 1);
@@ -102,6 +104,15 @@ static int fork_lock_cmd(const char *path) {
     return 0;
 }
 
+static int write_new_cmd(const char *path, const char *data) {
+    int plen = (int)strlen(path);
+    int len = (int)strlen(data);
+    int mode = 0600;
+    int rc = sp_write_file_new(path, &plen, data, &len, &mode);
+    printf("WRITE %d\n", rc);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "read-stdin") == 0) {
         return read_stdin_cmd(atoi(argv[2]));
@@ -115,7 +126,11 @@ int main(int argc, char **argv) {
     if (argc >= 3 && strcmp(argv[1], "fork-lock") == 0) {
         return fork_lock_cmd(argv[2]);
     }
+    if (argc >= 4 && strcmp(argv[1], "write-new") == 0) {
+        return write_new_cmd(argv[2], argv[3]);
+    }
     fprintf(stderr, "usage: osshim_probe read-stdin MAX | flock-hold PATH | "
-                    "flock-sequence PATH_A PATH_B | fork-lock PATH\n");
+                    "flock-sequence PATH_A PATH_B | fork-lock PATH | "
+                    "write-new PATH DATA\n");
     return 2;
 }

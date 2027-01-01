@@ -232,6 +232,7 @@ def make_fixture(port, tasks):
             "accept_unknown_cost": False,
             "by_user": True,
             "route_explicit": False,
+        "synthetic_direct": True,
             "folder": str(work),
             "timeout_ms": 3000,
             "config_dir": str(lead / "config"),

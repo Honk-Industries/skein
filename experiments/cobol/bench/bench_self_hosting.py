@@ -398,6 +398,7 @@ def make_job(lead, work, config, route, spec):
         "accept_unknown_cost": False,
         "by_user": False,
         "route_explicit": False,
+        "synthetic_direct": True,
         "folder": str(work),
         "timeout_ms": 3000,
         "config_dir": str(config),

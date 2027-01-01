@@ -727,26 +727,26 @@ limit.
 
 State after this milestone:
 
-- **269 automated tests passing** (`python3 -B -m unittest discover -s tests
-  -p 'test_*.py' -q`): 12 role-settings, 11 delegate differential, 66 worker
-  acceptance, 5 self-hosting, and the earlier suites.
-- Production source: 47,124 COBOL lines + 1,950 C lines = 49,074 lines
+- **282 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 70 worker
+  acceptance, 17 sandbox, 5 self-hosting, and the earlier suites.
+- Production source: 47,431 COBOL lines + 1,974 C lines = 49,405 lines
   (C shims 4.0%). New COBOL modules are `role_settings.cob` (4,876),
-  `delegate_prepare.cob` (3,386), and `lead_policy.cob` (760);
+  `delegate_prepare.cob` (3,497), and `lead_policy.cob` (796);
   `delegate_prompts.c` is 29 C lines.
-- Tests/harness: 2,042 COBOL probe lines + 121 C shim probe lines, 18,143
+- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 18,729
   Python test lines, 2,036 benchmark lines, 1,601 Rust differential harness
-  lines; total 23,943 lines.
+  lines; total 24,558 lines.
 - Worker benchmark (five repetitions, median, mock provider): direct
-  one-request 0.046 s / 207.2 MiB; direct two-request tool loop 0.082 s /
-  207.4 MiB; lead + one worker 0.093 s / 207.4 MiB; lead + two read-only
-  workers 0.109 s / 207.4 MiB. Mock cost `$0.000001` per request; real paid
+  one-request 0.046 s / 207.2 MiB; direct two-request tool loop 0.081 s /
+  207.5 MiB; lead + one worker 0.093 s / 207.5 MiB; lead + two read-only
+  workers 0.107 s / 207.5 MiB. Mock cost `$0.000001` per request; real paid
   cost `$0`.
 - Mock self-hosting benchmark (five repetitions, median): single builder
-  0.180 s / 207.6 MiB (2 requests, `$0.000002`); builder then reviewer
-  0.275 s / 207.6 MiB (4 requests, `$0.000004`); failure-and-repair 0.230 s /
+  0.174 s / 207.6 MiB (2 requests, `$0.000002`); builder then reviewer
+  0.269 s / 207.7 MiB (4 requests, `$0.000004`); failure-and-repair 0.227 s /
   207.7 MiB (3 requests, `$0.000003`); builder then two concurrent read-only
-  reviewers 0.291 s / 207.6 MiB (6 requests, `$0.000006`).
+  reviewers 0.287 s / 207.7 MiB (6 requests, `$0.000006`).
 - Residual limitations: no lead-side change snapshots for writable subagents,
   no worker view timeout/output clamp to the lead role view, no spending
   thresholds, no stale delegate-config cleanup after a lead crash, online
@@ -757,3 +757,25 @@ State after this milestone:
   previous $8.274491 + lead-loop milestone $1.791006 = **$10.065497** (includes
   the current session and its Mistral 5 Flash review subagents; local mock
   provider requests cost $0).
+
+
+### Independent Mistral 5 Flash review and fixes
+
+Mistral 5 Flash reviewed `11e3753` and `0406f40` and found 13 material
+defects or documentation gaps. All were fixed with regression tests:
+
+| Finding | Fix |
+| --- | --- |
+| Fields after `give` were skipped because the nested give index overwrote the object-field count | Separate object-field count and give-index variables; differential tests place permission-bearing fields after `give` for both `DELEGATE-PREPARE` and `DELEGATE-PREPARE-WORKER`. |
+| More than eight subagents were truncated to eight instead of rejected | Reject counts outside 1..=8 before parsing any assignment; test 9 assignments in both preparation paths. |
+| Delegate schema copies could overflow the 2048-byte literal buffer | Enlarge the literal buffer to 16384 with explicit length checks and fail-closed propagation; test long specialist summary and offer text against Rust schema output. |
+| Quoted `give` wrapper could overflow the 1 MiB output buffer | Check `tmp + 2*tag + attr + 7 <= 1048576` before emitting the wrapper; test a near-1 MiB user quote fails closed. |
+| Missing/unreadable lead journals skipped view intersection | Require a readable lead journal and terms for delegated workers; only explicit `synthetic_direct` test jobs bypass the requirement; test missing journal fails before journal append. |
+| Lead restart skipped continuation validation | Run `WK-LOAD-CONTINUATION`/`WK-APPLY-CONTINUATION` in lead mode with exact recorded role, route, view equality and corrupt-tail checks; tests cover role, route, view and torn-tail changes before `Say`. |
+| Lead force-kill could strand workers and lose shared accounting | Let the orchestrator run its full 40-second renewal escalation window (45-second lead SIGKILL threshold), keep workers in the orchestrator process group so group SIGKILL terminates them, and preserve normal cancellation results; test cancellation accounts for the helper request. |
+| Cancellation drained only 8 KiB and could corrupt the result | Drain stdout/stderr until EOF after exit, remove premature single read, and track output overflow explicitly; test cancellation with a 20 KiB helper result. |
+| Delegate config used truncating write and leaked on early errors | Add exclusive `O_EXCL|O_NOFOLLOW` `sp_write_file_new`, centralize fd/config cleanup on every path, test exclusive/no-follow shim behavior and spawn-failure config cleanup. |
+| Specialist explicit-route intersection ignored the lead's full route list | Load the lead role's full routes when `route_explicit` is set and intersect against them; differential test explicit metered route. |
+| Multiple `give` blocks appended the separator to the wrong buffer | Append the separator directly to the assembled `given` with bounds checks; differential test two blocks and exact blank-line separator. |
+| `"role": null` cleared the required `name` and `task` flags | Clear only the role flag; differential test null role. |
+| Documentation overstated runtime worker-job differential coverage | Extend the preparation probe to call `DELEGATE-PREPARE-WORKER` and differentially compare its jobs with Rust across single, multi, specialist, writable, and quoted cases. |

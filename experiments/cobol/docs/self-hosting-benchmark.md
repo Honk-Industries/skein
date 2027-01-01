@@ -17,10 +17,10 @@ multi-batch samples).
 
 | Scenario | Requests | Tool calls | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `single_builder_edit_compile_run` | 2 | 1 | 0.180 | 207.6 | `$0.000002` |
-| `builder_then_reviewer` | 4 | 2 | 0.275 | 207.6 | `$0.000004` |
-| `builder_failure_and_repair` | 3 | 2 | 0.230 | 207.7 | `$0.000003` |
-| `builder_then_two_readonly_reviewers` | 6 | 3 | 0.291 | 207.6 | `$0.000006` |
+| `single_builder_edit_compile_run` | 2 | 1 | 0.174 | 207.6 | `$0.000002` |
+| `builder_then_reviewer` | 4 | 2 | 0.269 | 207.7 | `$0.000004` |
+| `builder_failure_and_repair` | 3 | 2 | 0.227 | 207.7 | `$0.000003` |
+| `builder_then_two_readonly_reviewers` | 6 | 3 | 0.287 | 207.7 | `$0.000006` |
 
 Raw repeated samples, including tool resource usage and file lists, are in
 `bench/results/self_hosting_bench.json`.
@@ -28,7 +28,7 @@ Raw repeated samples, including tool resource usage and file lists, are in
 ## Observations
 
 - Sandboxed `cobc` compilation and execution dominate wall time compared with
-  the plain mock tool-loop benchmark (about 0.18 s for one builder
+  the plain mock tool-loop benchmark (about 0.17 s for one builder
   edit/compile/run versus 0.10 s for a shell-only two-turn worker loop).
 - Worker fixed working-storage buffers dominate max RSS at about 207 MiB.
   Inside the sandbox, the builder's compile-and-run tool peaks around 40 MiB,

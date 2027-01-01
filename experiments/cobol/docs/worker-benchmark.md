@@ -19,9 +19,9 @@ repetitions and records the median.
 | Scenario | Requests | Median wall (s) | Median RSS (MiB) | Mock cost |
 | --- | ---: | ---: | ---: | ---: |
 | `worker_direct_single_request` | 1 | 0.046 | 207.2 | `$0.000001` |
-| `worker_direct_multi_turn` | 2 | 0.082 | 207.4 | `$0.000001` per request |
-| `lead_one_worker_multi_turn` | 2 | 0.093 | 207.4 | `$0.000002` |
-| `lead_two_workers_multi_turn` | 4 | 0.109 | 207.4 | `$0.000002` per worker (`$0.000004` total) |
+| `worker_direct_multi_turn` | 2 | 0.081 | 207.5 | `$0.000001` per request |
+| `lead_one_worker_multi_turn` | 2 | 0.093 | 207.5 | `$0.000002` |
+| `lead_two_workers_multi_turn` | 4 | 0.107 | 207.5 | `$0.000002` per worker (`$0.000004` total) |
 
 Raw repeated samples, including tool resource usage and output file lists, are
 in `bench/results/worker_bench.json`.
@@ -34,8 +34,8 @@ in `bench/results/worker_bench.json`.
   role-policy buffers are all fixed-size GnuCOBOL tables. This is the largest
   resource cost of the experiment and is expected for the current design.
 - Adding the second model request and one sandboxed tool call to a direct
-  worker costs about 36 ms over the one-request baseline (0.046 s to 0.082 s);
-  a COBOL lead adds about 11 ms for orchestration. Two read-only workers
+  worker costs about 35 ms over the one-request baseline (0.046 s to 0.081 s);
+  a COBOL lead adds about 12 ms for orchestration. Two read-only workers
   complete in roughly the time of one.
 - The script asserts each sample's exit code, expected request count, states,
   answers, and mock costs before including it in the medians.

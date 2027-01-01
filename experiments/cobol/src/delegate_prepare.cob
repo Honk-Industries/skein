@@ -351,6 +351,20 @@
        01 LP-WORKER-MODE PIC S9(4) COMP-5.
        01 LP-WORKER-PID PIC S9(9) COMP-5.
        01 LP-GIVEN-LEN PIC S9(9) COMP-5.
+       01 LP-ARG-FIELD-COUNT PIC S9(9) COMP-5.
+       01 LP-GIVE-J PIC S9(9) COMP-5.
+       01 LP-GIVE-CNT PIC S9(9) COMP-5.
+       01 LP-PARENT-ROLE-JSON PIC X(1048576).
+       01 LP-PARENT-ROLE-JSONLEN PIC S9(9) COMP-5.
+       01 LP-PR-COUNT PIC S9(9) COMP-5.
+       01 LP-RI-J PIC S9(9) COMP-5.
+       01 LP-AED-J PIC S9(9) COMP-5.
+       01 LP-AER-J PIC S9(9) COMP-5.
+       01 LP-PRM-J PIC S9(9) COMP-5.
+       01 LP-PR-TABLE.
+          05 LP-PR OCCURS 64.
+             10 LP-PR-TEXT PIC X(256).
+             10 LP-PR-LEN PIC S9(9) COMP-5.
 
        LINKAGE SECTION.
        01 L-SETTINGS PIC X(4194304).
@@ -824,8 +838,10 @@
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-ARRAY-COUNT" USING LP-ARGS-NODE LP-CNT
-           IF LP-CNT > 8
-              MOVE 8 TO LP-CNT
+           IF LP-CNT = 0 OR LP-CNT > 8
+              MOVE 1 TO LP-FAIL
+              MOVE "specify between 1 and 8 subagents" TO LP-ERRBUF
+              EXIT PARAGRAPH
            END-IF
            MOVE LP-CNT TO LP-ARG-COUNT
            PERFORM VARYING LP-I FROM 1 BY 1 UNTIL LP-I > LP-CNT
@@ -858,8 +874,9 @@
            MOVE 0 TO LP-A-ROLELEN(LP-I)
            MOVE 0 TO LP-A-MODELLEN(LP-I)
            MOVE 0 TO LP-A-EFFORTLEN(LP-I)
-           CALL "JSON-OBJECT-COUNT" USING LP-ITEM LP-K
-           PERFORM VARYING LP-J FROM 1 BY 1 UNTIL LP-J > LP-K
+           CALL "JSON-OBJECT-COUNT" USING LP-ITEM LP-ARG-FIELD-COUNT
+           PERFORM VARYING LP-J FROM 1 BY 1
+              UNTIL LP-J > LP-ARG-FIELD-COUNT
               CALL "JSON-OBJECT-AT" USING LP-ITEM LP-J LP-CHILD
               CALL "JSON-GET-KEY" USING LP-CHILD LP-KEY 256
                 LP-KEYLEN LP-JERR
@@ -910,9 +927,7 @@
                     END-IF
                  WHEN LP-KEYLEN = 4 AND LP-KEY(1:4) = "role"
                     IF LP-TYPE = 7
-                       MOVE 0 TO LP-A-NAME-PRESENT(LP-I)
-           MOVE 0 TO LP-A-TASK-PRESENT(LP-I)
-           MOVE 0 TO LP-A-ROLE-PRESENT(LP-I)
+                       MOVE 0 TO LP-A-ROLE-PRESENT(LP-I)
                     ELSE
                        IF LP-TYPE NOT = 3
                           PERFORM LP-ARG-TYPE-ERR
@@ -982,18 +997,18 @@
                        END-STRING
                        EXIT PERFORM
                     END-IF
-                    CALL "JSON-ARRAY-COUNT" USING LP-CHILD LP-CNT
-                    IF LP-CNT > 16
+                    CALL "JSON-ARRAY-COUNT" USING LP-CHILD LP-GIVE-CNT
+                    IF LP-GIVE-CNT > 16
                        MOVE 1 TO LP-FAIL
                        MOVE "resource_limit: too many give entries"
                          TO LP-ERRBUF
                        EXIT PERFORM
                     END-IF
                     MOVE LP-CHILD TO LP-GIVE-NODE
-                    MOVE LP-CNT TO LP-A-GIVE-COUNT(LP-I)
-                    PERFORM VARYING LP-K FROM 1 BY 1
-                       UNTIL LP-K > LP-CNT
-                       CALL "JSON-ARRAY-AT" USING LP-GIVE-NODE LP-K
+                    MOVE LP-GIVE-CNT TO LP-A-GIVE-COUNT(LP-I)
+                    PERFORM VARYING LP-GIVE-J FROM 1 BY 1
+                       UNTIL LP-GIVE-J > LP-GIVE-CNT
+                       CALL "JSON-ARRAY-AT" USING LP-GIVE-NODE LP-GIVE-J
                          LP-CHILD
                        CALL "JSON-GET-STRING" USING LP-CHILD LP-STR
                          1048576 LP-STRLEN LP-JERR
@@ -1001,7 +1016,7 @@
                           PERFORM LP-ARG-STRING-ERR
                           EXIT PERFORM
                        END-IF
-                       COMPUTE LP-N = (LP-I - 1) * 16 + LP-K
+                       COMPUTE LP-N = (LP-I - 1) * 16 + LP-GIVE-J
                        MOVE LP-STRLEN TO LP-GV-LEN(LP-N)
                        IF LP-STRLEN > 0
                           MOVE LP-STR(1:LP-STRLEN)
@@ -2083,6 +2098,10 @@
               EXIT PARAGRAPH
            END-IF
       * Route intersection.
+           PERFORM LP-LOAD-PARENT-ROUTES
+           IF LP-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            MOVE 0 TO LP-ELIG-COUNT
            MOVE 0 TO LP-DEFAULT-ROUTE-PRESENT
            IF LP-SP-PREF-PRESENT = 1
@@ -2101,11 +2120,11 @@
            IF LP-DEFAULT-ROUTE-PRESENT = 1
               PERFORM LP-ADD-ELIGIBLE-DEFAULT
            END-IF
-           PERFORM VARYING LP-J FROM 1 BY 1
-              UNTIL LP-J > LP-SP-ROUTE-COUNT
-              MOVE LP-SR-TEXT(LP-J)(1:LP-SR-LEN(LP-J))
-                TO LP-TEMP-ROUTE(1:LP-SR-LEN(LP-J))
-              MOVE LP-SR-LEN(LP-J) TO LP-TEMP-ROUTELEN
+           PERFORM VARYING LP-RI-J FROM 1 BY 1
+              UNTIL LP-RI-J > LP-SP-ROUTE-COUNT
+              MOVE LP-SR-TEXT(LP-RI-J)(1:LP-SR-LEN(LP-RI-J))
+                TO LP-TEMP-ROUTE(1:LP-SR-LEN(LP-RI-J))
+              MOVE LP-SR-LEN(LP-RI-J) TO LP-TEMP-ROUTELEN
               PERFORM LP-ADD-ELIGIBLE-ROUTE
            END-PERFORM
            IF LP-ELIG-COUNT = 0
@@ -2234,11 +2253,18 @@
            IF LP-DEFAULT-ROUTELEN < 1 OR LP-DEFAULT-ROUTELEN > 256
               EXIT PARAGRAPH
            END-IF
+           MOVE LP-DEFAULT-ROUTELEN TO LP-TEMP-ROUTELEN
+           MOVE LP-DEFAULT-ROUTE(1:LP-DEFAULT-ROUTELEN)
+             TO LP-TEMP-ROUTE(1:LP-DEFAULT-ROUTELEN)
+           PERFORM LP-PARENT-ROUTE-MATCH
+           IF LP-OK = 0
+              EXIT PARAGRAPH
+           END-IF
            MOVE 0 TO LP-OK
-           PERFORM VARYING LP-J FROM 1 BY 1
-              UNTIL LP-J > LP-OFFER-COUNT OR LP-OK = 1
-              IF LP-OF-ROUTELEN(LP-J) = LP-DEFAULT-ROUTELEN AND
-                 LP-OF-ROUTE(LP-J)(1:LP-OF-ROUTELEN(LP-J)) =
+           PERFORM VARYING LP-AED-J FROM 1 BY 1
+              UNTIL LP-AED-J > LP-SP-ROUTE-COUNT OR LP-OK = 1
+              IF LP-SR-LEN(LP-AED-J) = LP-DEFAULT-ROUTELEN AND
+                 LP-SR-TEXT(LP-AED-J)(1:LP-SR-LEN(LP-AED-J)) =
                  LP-DEFAULT-ROUTE(1:LP-DEFAULT-ROUTELEN)
                  MOVE 1 TO LP-OK
               END-IF
@@ -2247,15 +2273,15 @@
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO LP-OK
-           PERFORM VARYING LP-J FROM 1 BY 1
-              UNTIL LP-J > LP-SP-ROUTE-COUNT OR LP-OK = 1
-              IF LP-SR-LEN(LP-J) = LP-DEFAULT-ROUTELEN AND
-                 LP-SR-TEXT(LP-J)(1:LP-SR-LEN(LP-J)) =
+           PERFORM VARYING LP-AED-J FROM 1 BY 1
+              UNTIL LP-AED-J > LP-ELIG-COUNT OR LP-OK = 1
+              IF LP-EL-LEN(LP-AED-J) = LP-DEFAULT-ROUTELEN AND
+                 LP-EL-TEXT(LP-AED-J)(1:LP-EL-LEN(LP-AED-J)) =
                  LP-DEFAULT-ROUTE(1:LP-DEFAULT-ROUTELEN)
                  MOVE 1 TO LP-OK
               END-IF
            END-PERFORM
-           IF LP-OK = 0
+           IF LP-OK = 1 OR LP-ELIG-COUNT >= 64
               EXIT PARAGRAPH
            END-IF
            ADD 1 TO LP-ELIG-COUNT
@@ -2268,23 +2294,15 @@
            IF LP-TEMP-ROUTELEN < 1 OR LP-TEMP-ROUTELEN > 256
               EXIT PARAGRAPH
            END-IF
-           MOVE 0 TO LP-OK
-           PERFORM VARYING LP-J FROM 1 BY 1
-              UNTIL LP-J > LP-OFFER-COUNT OR LP-OK = 1
-              IF LP-OF-ROUTELEN(LP-J) = LP-TEMP-ROUTELEN AND
-                 LP-OF-ROUTE(LP-J)(1:LP-OF-ROUTELEN(LP-J)) =
-                 LP-TEMP-ROUTE(1:LP-TEMP-ROUTELEN)
-                 MOVE 1 TO LP-OK
-              END-IF
-           END-PERFORM
+           PERFORM LP-PARENT-ROUTE-MATCH
            IF LP-OK = 0
               EXIT PARAGRAPH
            END-IF
            MOVE 0 TO LP-OK
-           PERFORM VARYING LP-J FROM 1 BY 1
-              UNTIL LP-J > LP-ELIG-COUNT OR LP-OK = 1
-              IF LP-EL-LEN(LP-J) = LP-TEMP-ROUTELEN AND
-                 LP-EL-TEXT(LP-J)(1:LP-EL-LEN(LP-J)) =
+           PERFORM VARYING LP-AER-J FROM 1 BY 1
+              UNTIL LP-AER-J > LP-ELIG-COUNT OR LP-OK = 1
+              IF LP-EL-LEN(LP-AER-J) = LP-TEMP-ROUTELEN AND
+                 LP-EL-TEXT(LP-AER-J)(1:LP-EL-LEN(LP-AER-J)) =
                  LP-TEMP-ROUTE(1:LP-TEMP-ROUTELEN)
                  MOVE 1 TO LP-OK
               END-IF
@@ -2295,6 +2313,92 @@
               MOVE LP-TEMP-ROUTE(1:LP-TEMP-ROUTELEN)
                 TO LP-EL-TEXT(LP-ELIG-COUNT)(1:LP-TEMP-ROUTELEN)
            END-IF.
+
+       LP-PARENT-ROUTE-MATCH.
+           MOVE 0 TO LP-OK
+           IF LP-TEMP-ROUTELEN < 1 OR LP-TEMP-ROUTELEN > 256
+              EXIT PARAGRAPH
+           END-IF
+           IF LP-JOB-ROUTE-EXPLICIT = 1
+              PERFORM VARYING LP-PRM-J FROM 1 BY 1
+                 UNTIL LP-PRM-J > LP-PR-COUNT OR LP-OK = 1
+                 IF LP-PR-LEN(LP-PRM-J) = LP-TEMP-ROUTELEN AND
+                    LP-PR-TEXT(LP-PRM-J)(1:LP-PR-LEN(LP-PRM-J)) =
+                    LP-TEMP-ROUTE(1:LP-TEMP-ROUTELEN)
+                    MOVE 1 TO LP-OK
+                 END-IF
+              END-PERFORM
+           ELSE
+              PERFORM VARYING LP-PRM-J FROM 1 BY 1
+                 UNTIL LP-PRM-J > LP-OFFER-COUNT OR LP-OK = 1
+                 IF LP-OF-ROUTELEN(LP-PRM-J) = LP-TEMP-ROUTELEN AND
+                    LP-OF-ROUTE(LP-PRM-J)
+                      (1:LP-OF-ROUTELEN(LP-PRM-J)) =
+                    LP-TEMP-ROUTE(1:LP-TEMP-ROUTELEN)
+                    MOVE 1 TO LP-OK
+                 END-IF
+              END-PERFORM
+           END-IF
+           EXIT.
+
+       LP-LOAD-PARENT-ROUTES.
+           MOVE 0 TO LP-PR-COUNT
+           IF LP-JOB-ROUTE-EXPLICIT NOT = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF LP-CONFIG-DIRLEN = 0
+              MOVE 1 TO LP-FAIL
+              MOVE "configuration directory is unavailable" TO LP-ERRBUF
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO LP-ROLE-ERR LP-ROLE-JSON
+           MOVE 0 TO LP-ROLE-JSONLEN
+           CALL "ROLE-OPEN" USING LP-CONFIG-DIR LP-CONFIG-DIRLEN
+             LP-LEAD-ROLE LP-LEAD-ROLELEN LP-FOLDER LP-FOLDERLEN
+             LP-ROLE-JSON 1048576 LP-ROLE-JSONLEN LP-ROLE-ERR
+           IF LP-ROLE-ERR NOT = SPACES
+              MOVE 1 TO LP-FAIL
+              MOVE LP-ROLE-ERR TO LP-ERRBUF
+              EXIT PARAGRAPH
+           END-IF
+           MOVE SPACES TO LP-JERR
+           CALL "JSON-PARSE" USING LP-ROLE-JSON LP-ROLE-JSONLEN
+             LP-ROOT LP-JERR LP-JERRPOS
+           IF LP-ROOT = 0
+              MOVE 1 TO LP-FAIL
+              MOVE "invalid canonical role JSON" TO LP-ERRBUF
+              EXIT PARAGRAPH
+           END-IF
+           MOVE "routes" TO LP-KEY
+           MOVE 6 TO LP-KEYLEN
+           PERFORM LP-FIND-SET
+           IF LP-CHILD <= 0
+              EXIT PARAGRAPH
+           END-IF
+           CALL "JSON-ARRAY-COUNT" USING LP-CHILD LP-CNT
+           IF LP-CNT > 64
+              MOVE 1 TO LP-FAIL
+              MOVE "resource_limit: lead role has too many routes"
+                TO LP-ERRBUF
+              EXIT PARAGRAPH
+           END-IF
+           MOVE LP-CHILD TO LP-CHILD2
+           PERFORM VARYING LP-J FROM 1 BY 1 UNTIL LP-J > LP-CNT
+              CALL "JSON-ARRAY-AT" USING LP-CHILD2 LP-J LP-ITEM
+              CALL "JSON-GET-STRING" USING LP-ITEM LP-STR
+                1048576 LP-STRLEN LP-JERR
+              IF LP-JERR NOT = SPACES OR LP-STRLEN > 256
+                 MOVE 1 TO LP-FAIL
+                 MOVE "invalid canonical role route" TO LP-ERRBUF
+                 EXIT PARAGRAPH
+              END-IF
+              ADD 1 TO LP-PR-COUNT
+              MOVE LP-STRLEN TO LP-PR-LEN(LP-PR-COUNT)
+              IF LP-STRLEN > 0
+                 MOVE LP-STR(1:LP-STRLEN)
+                   TO LP-PR-TEXT(LP-PR-COUNT)(1:LP-STRLEN)
+              END-IF
+           END-PERFORM.
 
        LP-PARENT-ROUTE-ALLOWED.
            MOVE 0 TO LP-PARENT-ROUTE-PRESENT
@@ -2815,15 +2919,15 @@
            END-IF.
 
        LP-GIVEN-APPEND-LIT.
-           IF LP-GPARTLEN + LP-LITLEN > 1048576
+           IF LP-GIVENLEN + LP-LITLEN > 1048576
               MOVE 1 TO LP-FAIL
               MOVE "resource_limit: quoted material too large"
                 TO LP-ERRBUF
               EXIT PARAGRAPH
            END-IF
            MOVE LP-LIT(1:LP-LITLEN)
-             TO LP-GPART(LP-GPARTLEN + 1:LP-LITLEN)
-           ADD LP-LITLEN TO LP-GPARTLEN.
+             TO LP-GIVEN(LP-GIVENLEN + 1:LP-LITLEN)
+           ADD LP-LITLEN TO LP-GIVENLEN.
 
        LP-GIVEN-APPEND-PART.
            IF LP-GIVENLEN + LP-GPARTLEN > 1048576
@@ -2911,6 +3015,13 @@
               ADD 1 TO LP-ENC-PHASE
            END-PERFORM
            IF LP-ENC-ERR = 1
+              MOVE 1 TO LP-FAIL
+              MOVE "resource_limit: quoted material too large"
+                TO LP-ERRBUF
+              EXIT PARAGRAPH
+           END-IF
+           IF LP-ENC-TMPLEN + 2 * LP-ENC-TAGLEN +
+              LP-ENC-ATTRLEN + 7 > 1048576
               MOVE 1 TO LP-FAIL
               MOVE "resource_limit: quoted material too large"
                 TO LP-ERRBUF

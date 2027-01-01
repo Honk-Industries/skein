@@ -318,6 +318,77 @@ class DelegateSchemaTests(unittest.TestCase):
             self.assertIn(contains, c["error"])
         return c, r
 
+    def prepare_worker_both(self, role, lead, arguments, **kw):
+        spec = {
+            "config": str(self.fx.config), "role": role,
+            "route": kw.get("route", ""), "here": str(self.fx.here),
+            "lead": str(lead), "requests": kw.get("requests", 10),
+            "searches": kw.get("searches", 10),
+            "left_ms": kw.get("left_ms", 60000),
+            "accept_unknown_cost": kw.get("accept", False),
+            "by_user": kw.get("by_user", False),
+            "arguments": arguments,
+        }
+        path = self.fx.tmp / "prepare-spec-worker.json"
+        path.write_text(json.dumps(spec))
+        env = dict(os.environ, HOME=str(self.fx.tmp))
+        env["DELEGATE_PREPARE_WORKER"] = "1"
+        c = subprocess.run(
+            [str(BUILD / "delegate_prepare_probe"), str(path)],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(c.returncode, 0, c.stderr)
+        lines = c.stdout.splitlines()
+        self.assertTrue(lines, c.stdout)
+        if lines[0].startswith("OK"):
+            cobol = {"ok": True,
+                     "jobs": json.loads("\n".join(lines[1:])) if len(lines) > 1 else []}
+        else:
+            self.assertTrue(lines[0].startswith("ERR "), c.stdout)
+            cobol = {"ok": False, "error": lines[0][4:]}
+        r = subprocess.run(
+            [str(DIFF), "delegate-prepare", str(path)],
+            env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return cobol, json.loads(r.stdout)
+
+    def worker_projection(self, jobs, folder):
+        out = []
+        for j in jobs:
+            out.append({
+                "lead": j["lead"], "role": j["role"],
+                "lead_role": j["lead_role"], "name": j["name"],
+                "task": j["task"], "given": j["given"],
+                "route_name": j["route"], "effort": j["effort"],
+                "changes": j["changes"], "web": j["web"],
+                "offers": j["offers"], "search": j["search"],
+                "searches": j["searches"], "requests": j["requests"],
+                "tool_calls": j["tool_calls"],
+                "max_concurrency": j["max_concurrency"],
+                "seconds": j["seconds"],
+                "accept_unknown_cost": j["accept_unknown_cost"],
+                "by_user": j["by_user"],
+                "route_explicit": j["route_explicit"],
+                "folder": str(folder),
+                "config_dir": str(self.fx.config),
+            })
+        return out
+
+    def both_prepare_worker(self, role, lead, arguments, folder=None, **kw):
+        c, r = self.prepare_worker_both(role, lead, arguments, **kw)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(c["ok"], c)
+        jobs = c["jobs"]
+        self.assertTrue(all(isinstance(j["pid"], int) and j["pid"] > 0
+                            for j in jobs), jobs)
+        for j in jobs:
+            j.pop("pid")
+        self.assertEqual(
+            jobs,
+            self.worker_projection(r["jobs"], folder or self.fx.here),
+            f"cobol={jobs}\nrust={r['jobs']}",
+        )
+        return jobs
+
     def test_prepare_single_job_and_model_choice(self):
         work = self.fx.dir("work")
         self.fx.route("local")
@@ -542,6 +613,180 @@ class DelegateSchemaTests(unittest.TestCase):
             exact="this role allows 1 request per turn (max_requests), "
                   "but a subagent requires at least 2")
 
+
+
+    def test_worker_job_emission_matches_rust(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.role("lead", {
+            "routes": ["local"],
+            "delegate_roles": ["builder"],
+            "auto_delegate": True,
+            "view": {"read": [str(work)], "write": [str(work)]},
+        })
+        self.fx.role("builder", {
+            "routes": ["local"],
+            "view": {"read": [str(work)], "write": [str(work)]},
+        })
+        lead = self.make_lead("lead", work, [work], [work],
+                              say="Build it", piped="input text")
+        cases = [
+            json.dumps({"subagents": [{
+                "name": "a", "task": "A", "model": "local"}]}),
+            json.dumps({"subagents": [
+                {"name": "a", "task": "A", "model": "local"},
+                {"name": "b", "task": "B", "model": "local"}]}),
+            json.dumps({"subagents": [{
+                "name": "bld", "task": "Build", "role": "builder",
+                "model": "local", "changes": True}]}),
+            json.dumps({"subagents": [{
+                "name": "q", "task": "Quote", "model": "local",
+                "give": ["user"]}]}),
+        ]
+        for args in cases:
+            with self.subTest(args=args):
+                self.both_prepare_worker("lead", lead, args, folder=work,
+                                         requests=10)
+
+    def test_prepare_field_order_around_give(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.role("lead", {
+            "routes": ["local"],
+            "delegate_roles": ["builder"],
+            "auto_delegate": True,
+            "view": {"read": [str(work)], "write": [str(work)]},
+        })
+        self.fx.role("builder", {
+            "routes": ["local"],
+            "view": {"read": [str(work)], "write": [str(work)]},
+        })
+        lead = self.make_lead("lead", work, [work], [work], say="Build it")
+        args = json.dumps({"subagents": [{
+            "name": "bld", "task": "Build", "give": ["user"],
+            "role": "builder", "changes": True, "model": "local"}]})
+        jobs = self.both_prepare("lead", lead, args)
+        self.assertEqual(jobs[0]["role"], "builder")
+        self.assertTrue(jobs[0]["changes"])
+        self.assertEqual(jobs[0]["route"], "local")
+        self.assertIn("<user>\nBuild it\n</user>", jobs[0]["given"])
+        wjobs = self.both_prepare_worker("lead", lead, args, folder=work)
+        self.assertEqual(wjobs[0]["role"], "builder")
+        self.assertTrue(wjobs[0]["changes"])
+        self.assertEqual(wjobs[0]["route_name"], "local")
+
+    def test_prepare_over_eight_subagents_rejected(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.role("lead", {
+            "routes": ["local"], "view": {"read": [str(work)]}})
+        lead = self.make_lead("lead", work, [work], [])
+        assignments = [
+            {"name": f"s{i}", "task": f"T{i}", "model": "local"}
+            for i in range(9)
+        ]
+        args = json.dumps({"subagents": assignments})
+        self.assert_prepare_error(
+            "lead", lead, args,
+            exact="specify between 1 and 8 subagents")
+        c, r = self.prepare_worker_both("lead", lead, args)
+        self.assertFalse(r["ok"])
+        self.assertFalse(c["ok"])
+        self.assertEqual(c["error"], r["error"])
+
+    def test_schema_long_offer_and_specialist_summary(self):
+        work = self.fx.dir("work")
+        long_good = "g" * 1024
+        long_about = "a" * 3000
+        self.fx.route("local", good_for=long_good)
+        self.fx.role("lead", {
+            "routes": ["local"],
+            "delegate_roles": ["spec"],
+            "auto_delegate": True,
+            "view": {"read": [str(work)]},
+        })
+        self.fx.role("spec", {
+            "routes": ["local"],
+            "about": long_about,
+            "view": {"read": [str(work)]},
+        })
+        schema = self.both("lead")
+        model_desc = schema["function"]["parameters"]["properties"][
+            "subagents"]["items"]["properties"]["model"]["description"]
+        role_desc = schema["function"]["parameters"]["properties"][
+            "subagents"]["items"]["properties"]["role"]["description"]
+        self.assertIn(long_good, model_desc)
+        self.assertIn(long_about, role_desc)
+
+    def test_prepare_multiple_give_blocks_separator(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.role("lead", {
+            "routes": ["local"], "view": {"read": [str(work)]}})
+        lead = self.make_lead("lead", work, [work], [], say="Build it")
+        self.make_subagent(lead, "done", "lead", work, [work], [],
+                           task="old", answer="finished answer")
+        args = json.dumps({"subagents": [{
+            "name": "next", "task": "Use both",
+            "give": ["user", "done"]}]})
+        jobs = self.both_prepare("lead", lead, args)
+        self.assertIn(
+            "</user>\n\n<subagent name=\"done\">\nfinished answer"
+            "\n</subagent>",
+            jobs[0]["given"],
+        )
+        self.assertTrue(jobs[0]["given"].endswith("</subagent>"))
+
+    def test_prepare_role_null_keeps_name_task(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.role("lead", {
+            "routes": ["local"], "view": {"read": [str(work)]}})
+        lead = self.make_lead("lead", work, [work], [])
+        args = json.dumps({"subagents": [{
+            "name": "a", "task": "A", "role": None}]})
+        jobs = self.both_prepare("lead", lead, args)
+        self.assertEqual(jobs[0]["name"], "a")
+        self.assertEqual(jobs[0]["role"], "lead")
+
+    def test_prepare_explicit_route_specialist_uses_lead_routes(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.route("paid", base_url="https://example.com/v1",
+                      billing="metered",
+                      credential_file=str(self.fx.tmp / "missing.key"))
+        self.fx.role("lead", {
+            "routes": ["local", "paid"],
+            "delegate_roles": ["builder"],
+            "auto_delegate": True,
+            "view": {"read": [str(work)]},
+        })
+        self.fx.role("builder", {
+            "routes": ["local", "paid"],
+            "view": {"read": [str(work)]},
+        })
+        lead = self.make_lead("lead", work, [work], [])
+        args = json.dumps({"subagents": [{
+            "name": "b", "task": "B", "role": "builder",
+            "model": "paid"}]})
+        jobs = self.both_prepare("lead", lead, args, by_user=True)
+        self.assertEqual(jobs[0]["route"], "paid")
+        self.assertEqual(jobs[0]["role"], "builder")
+        self.assertTrue(jobs[0]["route_explicit"])
+
+    def test_prepare_large_give_rejected_by_cobol(self):
+        work = self.fx.dir("work")
+        self.fx.route("local")
+        self.fx.role("lead", {
+            "routes": ["local"], "view": {"read": [str(work)]}})
+        lead = self.make_lead("lead", work, [work], [],
+                              say="x" * 1048570)
+        args = json.dumps({"subagents": [{
+            "name": "a", "task": "A", "give": ["user"]}]})
+        c, r = self.prepare_both("lead", lead, args)
+        self.assertFalse(c["ok"], c)
+        self.assertIn("resource_limit: quoted material too large",
+                      c["error"])
 
 if __name__ == "__main__":
     unittest.main()

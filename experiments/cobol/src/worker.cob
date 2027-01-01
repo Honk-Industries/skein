@@ -381,6 +381,7 @@
        01 WK-CT-TOTAL PIC S9(18) COMP-5.
        01 WK-CT-SAVED PIC S9(18) COMP-5.
        01 WK-LEAD-MODE PIC S9(4) COMP-5 VALUE 0.
+       01 WK-SYNTHETIC-DIRECT PIC S9(4) COMP-5 VALUE 0.
        01 WK-LEAD-SETTINGS PIC X(4194304).
        01 WK-LEAD-SETTINGS-LEN PIC S9(9) COMP-5.
        01 WK-LEAD-SETTINGS-MAX PIC S9(9) COMP-5 VALUE 4194304.
@@ -510,6 +511,10 @@
        01 WK-OR-SIG PIC S9(9) COMP-5.
        01 WK-ANCESTOR PIC S9(9) COMP-5.
        01 WK-OR-TOOL-DONE PIC S9(4) COMP-5.
+       01 WK-OR-KILLED PIC S9(4) COMP-5.
+       01 WK-OR-NEGPID PIC S9(9) COMP-5.
+       01 WK-OR-OUT-OVER PIC S9(4) COMP-5.
+       01 WK-CLV-I PIC S9(9) COMP-5.
        01 WK-OR-TMP-PATH PIC X(4096).
        01 WK-OR-TMP-PATHLEN PIC S9(9) COMP-5.
        01 WK-TOOL-WALL-RAW-MS PIC S9(18) COMP-5.
@@ -1556,6 +1561,15 @@
            IF WK-BOOL-PRESENT = 1
               MOVE WK-BOOL-VAL TO WK-ROUTE-EXPLICIT
            END-IF
+           MOVE "synthetic_direct" TO WK-KEY
+           MOVE 16 TO WK-KEYLEN
+           PERFORM WK-OPT-BOOL
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-BOOL-PRESENT = 1
+              MOVE WK-BOOL-VAL TO WK-SYNTHETIC-DIRECT
+           END-IF
            EXIT.
 
        WK-READ-LEAD-JOB.
@@ -1761,6 +1775,19 @@
            PERFORM WK-CHECK-EXISTS
            IF WK-FAIL = 1
               EXIT PARAGRAPH
+           END-IF
+           MOVE 0 TO WK-CONT-FLAG
+           IF WK-EXISTS = 1
+              PERFORM WK-LOAD-CONTINUATION
+              IF WK-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-CONT-FLAG = 1
+                 PERFORM WK-APPLY-CONTINUATION
+                 IF WK-FAIL = 1
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
            END-IF
            IF WK-WITH-TOOLS = 1
               PERFORM WK-OPEN-SANDBOX
@@ -2445,7 +2472,17 @@
            COMPUTE WK-LT-PATHLEN = WK-LEADLEN + 13
            CALL "sp_file_exists" USING WK-LT-PATH WK-LT-PATHLEN
              WK-LT-EXISTS RETURNING WK-LT-RC
-           IF WK-LT-RC NOT = 0 OR WK-LT-EXISTS NOT = 1
+           IF WK-LT-RC NOT = 0
+              MOVE 1 TO WK-FAIL
+              MOVE "cannot check the lead journal" TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-LT-EXISTS NOT = 1
+              IF WK-SYNTHETIC-DIRECT = 1
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE 1 TO WK-FAIL
+              MOVE "the lead has no recorded permissions" TO WK-ERRMSG
               EXIT PARAGRAPH
            END-IF
            MOVE SPACES TO WK-LT-ERR
@@ -3747,6 +3784,9 @@
            EXIT.
 
        WK-CONT-CHECK-WRITES.
+           IF WK-LEAD-MODE = 1
+              EXIT PARAGRAPH
+           END-IF
            IF WK-CONT-WRITE-COUNT > 0
               IF WK-CHANGES NOT = 1
                  PERFORM WK-CONT-WRITE-ERR
@@ -3788,6 +3828,12 @@
               MOVE 1 TO WK-EFF-SYSTEM-PRESENT
            ELSE
               MOVE 0 TO WK-EFF-SYSTEMLEN WK-EFF-SYSTEM-PRESENT
+           END-IF
+           IF WK-LEAD-MODE = 1
+              PERFORM WK-CHECK-CONT-LEAD-VIEW
+              IF WK-FAIL = 1
+                 EXIT PARAGRAPH
+              END-IF
            END-IF
            IF WK-CONT-READ-COUNT = 0
               IF WK-CONT-WRITE-COUNT > 0
@@ -3971,6 +4017,67 @@
            END-IF
            MOVE WK-JSON-VAL TO WK-PV-MAXOUT
            MOVE WK-PV-TIMEOUT-S TO WK-VIEW-TIMEOUT-S
+           EXIT.
+
+       WK-CHECK-CONT-LEAD-VIEW.
+           IF WK-VIEWLEN = 4 AND WK-VIEW(1:4) = "null"
+              IF WK-CONT-READ-COUNT > 0 OR WK-CONT-WRITE-COUNT > 0
+                 PERFORM WK-CONT-VIEW-ERR
+              END-IF
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM WK-EXTRACT-POLICY-VIEW
+           IF WK-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF WK-PV-READ-COUNT NOT = WK-CR-READ-COUNT
+              PERFORM WK-CONT-VIEW-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM VARYING WK-CLV-I FROM 1 BY 1
+              UNTIL WK-CLV-I > WK-CR-READ-COUNT OR WK-FAIL = 1
+              IF WK-PV-READ-LEN(WK-CLV-I) NOT =
+                 WK-CR-READ-LEN(WK-CLV-I)
+                 PERFORM WK-CONT-VIEW-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-CR-READ-LEN(WK-CLV-I) > 0
+                 IF WK-PV-READ-TEXT(WK-CLV-I)
+                    (1:WK-PV-READ-LEN(WK-CLV-I)) NOT =
+                    WK-CR-READ-TEXT(WK-CLV-I)
+                    (1:WK-CR-READ-LEN(WK-CLV-I))
+                    PERFORM WK-CONT-VIEW-ERR
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
+           END-PERFORM
+           IF WK-PV-WRITE-COUNT NOT = WK-CR-WRITE-COUNT
+              PERFORM WK-CONT-VIEW-ERR
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM VARYING WK-CLV-I FROM 1 BY 1
+              UNTIL WK-CLV-I > WK-CR-WRITE-COUNT OR WK-FAIL = 1
+              IF WK-PV-WRITE-LEN(WK-CLV-I) NOT =
+                 WK-CR-WRITE-LEN(WK-CLV-I)
+                 PERFORM WK-CONT-VIEW-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              IF WK-CR-WRITE-LEN(WK-CLV-I) > 0
+                 IF WK-PV-WRITE-TEXT(WK-CLV-I)
+                    (1:WK-PV-WRITE-LEN(WK-CLV-I)) NOT =
+                    WK-CR-WRITE-TEXT(WK-CLV-I)
+                    (1:WK-CR-WRITE-LEN(WK-CLV-I))
+                    PERFORM WK-CONT-VIEW-ERR
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
+           END-PERFORM
+           EXIT.
+
+       WK-CONT-VIEW-ERR.
+           MOVE 1 TO WK-FAIL
+           MOVE "the recorded view does not match the role policy"
+             TO WK-ERRMSG
            EXIT.
 
        WK-CHECK-CONT-VIEW.
@@ -5781,7 +5888,7 @@
              INTO WK-OR-CONFIG WITH POINTER WK-LEAD-PTR
            END-STRING
            COMPUTE WK-OR-CONFIGLEN = WK-LEAD-PTR - 1
-           CALL "sp_write_file" USING WK-OR-CONFIG-PATH
+           CALL "sp_write_file_new" USING WK-OR-CONFIG-PATH
              WK-OR-CONFIG-PATHLEN WK-OR-CONFIG WK-OR-CONFIGLEN
              384 RETURNING WK-RC
            IF WK-RC NOT = 0
@@ -5794,20 +5901,24 @@
            MOVE 0 TO WK-OR-OUTLEN WK-OR-ERRLEN WK-OR-TOOL-DONE
            MOVE 0 TO WK-OR-EXITED WK-OR-OUT-EOF WK-OR-ERR-EOF
            MOVE 0 TO WK-OR-ASKED WK-OR-CANCELLED WK-OR-EXIT
+           MOVE 0 TO WK-OR-KILLED WK-OR-OUT-OVER
            MOVE SPACES TO WK-OR-OUT WK-OR-ERR
            MOVE -1 TO WK-OR-OUT-FD WK-OR-ERR-FD
+           MOVE -1 TO WK-OR-CHILD-IN WK-OR-CHILD-OUT WK-OR-CHILD-ERR
            MOVE 0 TO WK-ZERO
            CALL "sp_open_devnull" USING WK-ZERO WK-OR-CHILD-IN
              RETURNING WK-RC
            IF WK-RC NOT = 0
               MOVE 1 TO WK-FAIL
               MOVE "cannot open null input" TO WK-ERRMSG
+              PERFORM WK-OR-CLEANUP
               EXIT PARAGRAPH
            END-IF
            CALL "sp_pipe" USING WK-OR-PIPE-G RETURNING WK-RC
            IF WK-RC NOT = 0
               MOVE 1 TO WK-FAIL
               MOVE "cannot create pipe" TO WK-ERRMSG
+              PERFORM WK-OR-CLEANUP
               EXIT PARAGRAPH
            END-IF
            MOVE WK-OR-PIPE-FD(1) TO WK-OR-OUT-FD
@@ -5816,6 +5927,7 @@
            IF WK-RC NOT = 0
               MOVE 1 TO WK-FAIL
               MOVE "cannot create pipe" TO WK-ERRMSG
+              PERFORM WK-OR-CLEANUP
               EXIT PARAGRAPH
            END-IF
            MOVE WK-OR-PIPE-FD(1) TO WK-OR-ERR-FD
@@ -5847,16 +5959,6 @@
              WK-OR-CHILD-IN WK-OR-CHILD-OUT WK-OR-CHILD-ERR
              WK-OR-NEWPG WK-OR-PID RETURNING WK-OR-RC
            IF WK-OR-RC NOT = 0
-              MOVE WK-OR-CHILD-IN TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
-              MOVE WK-OR-CHILD-OUT TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
-              MOVE WK-OR-CHILD-ERR TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
-              MOVE WK-OR-OUT-FD TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
-              MOVE WK-OR-ERR-FD TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
               MOVE 0 TO WK-TOOL-RAN WK-TOOL-DURATION
               MOVE 0 TO WK-TOOL-USED-PRESENT
               MOVE "not_sent: cannot start orchestrator"
@@ -5865,20 +5967,19 @@
               MOVE 1 TO WK-TOOL-ERR-PRESENT
               MOVE 1 TO WK-DELEGATE-NOT-SENT
               PERFORM WK-TOOL-BUILD-REFUSAL
-              MOVE WK-OR-CONFIG-PATH(1:WK-OR-CONFIG-PATHLEN)
-                TO WK-OR-TMP-PATH(1:WK-OR-CONFIG-PATHLEN)
-              MOVE WK-OR-CONFIG-PATHLEN TO WK-OR-TMP-PATHLEN
-              CALL "sp_unlink" USING WK-OR-TMP-PATH
-                WK-OR-TMP-PATHLEN
               MOVE 1 TO WK-OR-TOOL-DONE
+              PERFORM WK-OR-CLEANUP
               EXIT PARAGRAPH
            END-IF
            MOVE WK-OR-CHILD-IN TO WK-OR-TMP-FD
            CALL "sp_close" USING WK-OR-TMP-FD
+           MOVE -1 TO WK-OR-CHILD-IN
            MOVE WK-OR-CHILD-OUT TO WK-OR-TMP-FD
            CALL "sp_close" USING WK-OR-TMP-FD
+           MOVE -1 TO WK-OR-CHILD-OUT
            MOVE WK-OR-CHILD-ERR TO WK-OR-TMP-FD
            CALL "sp_close" USING WK-OR-TMP-FD
+           MOVE -1 TO WK-OR-CHILD-ERR
            CALL "sp_now_ms" USING WK-OR-NOW RETURNING WK-RC
            MOVE WK-TOOL-WALL-RAW-MS TO WK-OR-WAIT-LIMIT
            IF WK-OR-WAIT-LIMIT < 1000
@@ -5904,12 +6005,15 @@
                  CALL "sp_kill" USING WK-OR-PID WK-OR-SIG
                  RETURNING WK-RC
               END-IF
-              IF WK-OR-ASKED = 1
+              IF WK-OR-ASKED = 1 AND WK-OR-EXITED = 0 AND
+                 WK-OR-KILLED = 0
                  COMPUTE WK-OR-ELAPSED = WK-OR-NOW - WK-OR-ASKED-AT
-                 IF WK-OR-ELAPSED >= 8000
+                 IF WK-OR-ELAPSED >= 45000
+                    MOVE 1 TO WK-OR-KILLED
+                    COMPUTE WK-OR-NEGPID = -WK-OR-PID
                     MOVE 9 TO WK-OR-SIG
-                    CALL "sp_kill" USING WK-OR-PID WK-OR-SIG
-                    RETURNING WK-RC
+                    CALL "sp_kill" USING WK-OR-NEGPID WK-OR-SIG
+                      RETURNING WK-RC
                  END-IF
               END-IF
               IF WK-OR-EXITED = 0
@@ -5957,29 +6061,49 @@
                  WK-OR-ERR-EOF = 1
                  MOVE 1 TO WK-OR-DONE
               END-IF
-              IF WK-OR-ASKED = 1 AND WK-OR-EXITED = 1
-                 PERFORM WK-OR-READ-OUT
-                 PERFORM WK-OR-READ-ERR
-                 MOVE 1 TO WK-OR-DONE
-              END-IF
            END-PERFORM
-           IF WK-OR-OUT-EOF = 0
-              MOVE WK-OR-OUT-FD TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
-           END-IF
-           IF WK-OR-ERR-EOF = 0
-              MOVE WK-OR-ERR-FD TO WK-OR-TMP-FD
-              CALL "sp_close" USING WK-OR-TMP-FD
-           END-IF
            IF WK-OR-EXITED = 0
               MOVE 0 TO WK-OR-WAIT-OPT
               CALL "sp_waitpid" USING WK-OR-PID WK-OR-WAIT-OPT
                 WK-OR-WAIT-STATUS RETURNING WK-OR-WAIT-RC
+              MOVE 0 TO WK-OR-WAIT-OPT
            END-IF
-           MOVE WK-OR-CONFIG-PATH(1:WK-OR-CONFIG-PATHLEN)
-             TO WK-OR-TMP-PATH(1:WK-OR-CONFIG-PATHLEN)
-           MOVE WK-OR-CONFIG-PATHLEN TO WK-OR-TMP-PATHLEN
-           CALL "sp_unlink" USING WK-OR-TMP-PATH WK-OR-TMP-PATHLEN
+           PERFORM WK-OR-CLEANUP
+           EXIT.
+
+       WK-OR-CLEANUP.
+           IF WK-OR-CHILD-IN >= 0
+              MOVE WK-OR-CHILD-IN TO WK-OR-TMP-FD
+              CALL "sp_close" USING WK-OR-TMP-FD
+              MOVE -1 TO WK-OR-CHILD-IN
+           END-IF
+           IF WK-OR-CHILD-OUT >= 0
+              MOVE WK-OR-CHILD-OUT TO WK-OR-TMP-FD
+              CALL "sp_close" USING WK-OR-TMP-FD
+              MOVE -1 TO WK-OR-CHILD-OUT
+           END-IF
+           IF WK-OR-CHILD-ERR >= 0
+              MOVE WK-OR-CHILD-ERR TO WK-OR-TMP-FD
+              CALL "sp_close" USING WK-OR-TMP-FD
+              MOVE -1 TO WK-OR-CHILD-ERR
+           END-IF
+           IF WK-OR-OUT-FD >= 0
+              MOVE WK-OR-OUT-FD TO WK-OR-TMP-FD
+              CALL "sp_close" USING WK-OR-TMP-FD
+              MOVE -1 TO WK-OR-OUT-FD
+           END-IF
+           IF WK-OR-ERR-FD >= 0
+              MOVE WK-OR-ERR-FD TO WK-OR-TMP-FD
+              CALL "sp_close" USING WK-OR-TMP-FD
+              MOVE -1 TO WK-OR-ERR-FD
+           END-IF
+           IF WK-OR-CONFIG-PATHLEN > 0
+              MOVE WK-OR-CONFIG-PATH(1:WK-OR-CONFIG-PATHLEN)
+                TO WK-OR-TMP-PATH(1:WK-OR-CONFIG-PATHLEN)
+              MOVE WK-OR-CONFIG-PATHLEN TO WK-OR-TMP-PATHLEN
+              CALL "sp_unlink" USING WK-OR-TMP-PATH WK-OR-TMP-PATHLEN
+              MOVE 0 TO WK-OR-CONFIG-PATHLEN
+           END-IF
            EXIT.
 
        WK-OR-READ-OUT.
@@ -5991,12 +6115,15 @@
                  MOVE WK-OR-READ-BUF(1:WK-OR-READ-RC)
                    TO WK-OR-OUT(WK-OR-OUTLEN + 1:WK-OR-READ-RC)
                  ADD WK-OR-READ-RC TO WK-OR-OUTLEN
+              ELSE
+                 MOVE 1 TO WK-OR-OUT-OVER
               END-IF
            ELSE
               IF WK-OR-READ-RC = 0 OR WK-OR-READ-RC = -1
                  MOVE 1 TO WK-OR-OUT-EOF
                  MOVE WK-OR-OUT-FD TO WK-OR-TMP-FD
                  CALL "sp_close" USING WK-OR-TMP-FD
+                 MOVE -1 TO WK-OR-OUT-FD
               END-IF
            END-IF
            EXIT.
@@ -6016,6 +6143,7 @@
                  MOVE 1 TO WK-OR-ERR-EOF
                  MOVE WK-OR-ERR-FD TO WK-OR-TMP-FD
                  CALL "sp_close" USING WK-OR-TMP-FD
+                 MOVE -1 TO WK-OR-ERR-FD
               END-IF
            END-IF
            EXIT.
@@ -6023,7 +6151,17 @@
        WK-PARSE-OR-RESULT.
            MOVE 0 TO WK-TOOL-RAN WK-TOOL-ERR-PRESENT
            MOVE 0 TO WK-TOOL-CONTENTLEN WK-TOOL-ERRORLEN
+           MOVE 0 TO WK-DELEGATE-NOT-SENT
            MOVE SPACES TO WK-TOOL-CONTENT WK-TOOL-ERROR
+           IF WK-OR-OUT-OVER = 1
+              MOVE 1 TO WK-TOOL-RAN
+              MOVE "resource_limit: subagent result too large"
+                TO WK-TOOL-ERROR
+              PERFORM WK-TOOL-TRIM-ERROR-LEN
+              MOVE 1 TO WK-TOOL-ERR-PRESENT
+              PERFORM WK-TOOL-BUILD-REFUSAL
+              EXIT PARAGRAPH
+           END-IF
            IF WK-OR-OUTLEN = 0
               MOVE 0 TO WK-TOOL-RAN
               MOVE SPACES TO WK-TOOL-CONTENT

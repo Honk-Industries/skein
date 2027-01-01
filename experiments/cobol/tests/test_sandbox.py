@@ -545,5 +545,33 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(line[2], "0", out)
 
 
+    def test_write_file_new_is_exclusive_and_no_follow(self):
+        new_path = self.base / "new.txt"
+        out = subprocess.run(
+            [str(SHIM_PROBE), "write-new", str(new_path), "data"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertEqual(out.strip(), "WRITE 0")
+        self.assertEqual(new_path.read_text(), "data")
+        self.assertEqual(new_path.stat().st_mode & 0o777, 0o600)
+        existing = self.base / "existing.txt"
+        existing.write_text("old")
+        out = subprocess.run(
+            [str(SHIM_PROBE), "write-new", str(existing), "new"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertEqual(out.strip(), f"WRITE {errno.EEXIST}")
+        self.assertEqual(existing.read_text(), "old")
+        target = self.base / "target.txt"
+        target.write_text("old")
+        link = self.base / "link.txt"
+        link.symlink_to(target)
+        out = subprocess.run(
+            [str(SHIM_PROBE), "write-new", str(link), "new"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertNotEqual(out.strip(), "WRITE 0")
+        self.assertEqual(target.read_text(), "old")
+
 if __name__ == "__main__":
     unittest.main()

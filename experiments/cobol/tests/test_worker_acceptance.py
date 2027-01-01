@@ -29,6 +29,7 @@ import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -433,6 +434,7 @@ def job(
         "accept_unknown_cost": False,
         "by_user": by_user,
         "route_explicit": route_explicit,
+        "synthetic_direct": True,
         "folder": str(folder or lead),
         "timeout_ms": timeout_ms,
         "config_dir": str(config_dir) if config_dir is not None else None,
@@ -7021,6 +7023,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         sub = content["subagents"][0]
         self.assertEqual(sub["state"], "stopped")
         self.assertEqual(sub["why"], "the user stopped it")
+        self.assertEqual(sub["requests"], 1)
         h = self.rust_read(helper_dir)
         self.assertTrue(h["ok"], h)
         self.assertEqual(h["tail"], {"kind": "clean"})
@@ -7232,6 +7235,314 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         )
         self.assertEqual(len(Handler.seen_for(task)), 8)
         self.assert_request_checks(lead, 8)
+
+
+    def test_lead_loop_requires_lead_journal(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "look",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=10),
+            },
+        )
+        task = "missing lead journal must fail closed"
+        job_obj = job(
+            lead,
+            "one",
+            task,
+            self.route(),
+            role="look",
+            lead_role="look",
+            config_dir=config,
+            by_user=False,
+        )
+        job_obj.pop("synthetic_direct", None)
+        Handler.reset({task: [final("should not run")]})
+        out = self.run_worker(job_obj)
+        self.assertEqual(out.returncode, 1, out)
+        self.assertIn(
+            "the lead has no recorded permissions",
+            json.loads(out.stderr.strip())["error"],
+        )
+        self.assertEqual(Handler.seen, [])
+        self.assertFalse(
+            (lead / "helpers" / "one" / "journal.hlog").exists()
+        )
+
+    def test_lead_loop_continuation_rejects_changed_settings(self):
+        cases = ("role", "route", "view", "corrupt")
+        for case in cases:
+            with self.subTest(case=case):
+                lead, dirs = self.new_lead(("work", "other"))
+                work = dirs["work"]
+                other = dirs["other"]
+                config = lead / "config"
+                self.write_config_route(config)
+                self.write_role(
+                    config,
+                    "lead",
+                    {
+                        "routes": ["mock"],
+                        "view": self.view(
+                            [work], [work], timeout_seconds=10
+                        ),
+                        "limits": {
+                            "max_requests": 5,
+                            "max_tool_calls": 4,
+                            "max_wall_seconds": 30,
+                        },
+                    },
+                )
+                self.write_role(
+                    config,
+                    "other",
+                    {
+                        "routes": ["mock"],
+                        "view": self.view(
+                            [work], [work], timeout_seconds=10
+                        ),
+                    },
+                )
+                task = "first turn"
+                Handler.reset(
+                    {task: [final("first answer", cost="0.000001")]}
+                )
+                out = self.run_worker(
+                    self.lead_job(lead, work, config, task)
+                )
+                self.assertEqual(out.returncode, 0, out.stderr)
+                if case == "role":
+                    out = self.run_worker(
+                        self.lead_job(
+                            lead, work, config, "second turn",
+                            role="other",
+                        )
+                    )
+                    expected = 'this thread uses role "lead"'
+                elif case == "route":
+                    self.write_config_route(config, model="changed")
+                    out = self.run_worker(
+                        self.lead_job(lead, work, config, "second turn")
+                    )
+                    expected = 'route "mock" does not match the recorded'
+                elif case == "view":
+                    self.write_role(
+                        config,
+                        "lead",
+                        {
+                            "routes": ["mock"],
+                            "view": self.view(
+                                [work, other], [work, other],
+                                timeout_seconds=10,
+                            ),
+                            "limits": {
+                                "max_requests": 5,
+                                "max_tool_calls": 4,
+                                "max_wall_seconds": 30,
+                            },
+                        },
+                    )
+                    out = self.run_worker(
+                        self.lead_job(lead, work, config, "second turn")
+                    )
+                    expected = (
+                        "the recorded view does not match the role policy"
+                    )
+                else:
+                    with open(lead / "journal.hlog", "ab") as f:
+                        f.write(b"garbage")
+                    out = self.run_worker(
+                        self.lead_job(lead, work, config, "second turn")
+                    )
+                    expected = "incomplete or corrupt"
+                self.assertEqual(out.returncode, 1, out)
+                error = json.loads(out.stderr.strip())["error"]
+                self.assertIn(expected, error)
+                r = self.rust_read(lead)
+                self.assertEqual(
+                    sum(1 for rec in r["records"]
+                        if rec["kind"] == "say"),
+                    1,
+                    r,
+                )
+                self.assert_request_checks(lead, 1)
+
+    def test_lead_loop_cancellation_drains_large_result(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        answer = "A" * 20000
+        ready = lead / "orchestrator-ready"
+        script = lead / "fake-orchestrator.py"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, signal, sys, time\n"
+            "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "open(os.path.join(os.path.dirname(sys.argv[1]),\n"
+            "                 'orchestrator-ready'), 'w').close()\n"
+            "time.sleep(0.5)\n"
+            "content = json.dumps({'subagents': [{\n"
+            "    'name': 'helper', 'state': 'finished',\n"
+            f"    'answer': {answer!r}, 'role': 'lead', 'model': 'mock',\n"
+            "    'requests': 1, 'cost': '$0.000001', 'duration_ms': 1}]})\n"
+            "print(json.dumps({'content': content, 'error': None,\n"
+            "                  'ran': True, 'requests': 1, 'searches': 0}))\n"
+        )
+        script.chmod(0o755)
+        task = "cancel while large result is produced"
+        arrived = threading.Event()
+        self.addCleanup(arrived.set)
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": "produce result",
+                                                "model": "mock",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                        on_request=lambda request, body: arrived.set(),
+                    )
+                ]
+            }
+        )
+        job_obj = self.lead_job(lead, work, config, task)
+        job_obj["orchestrator"] = str(script)
+        proc = self.start_worker(job_obj)
+        self.assertTrue(arrived.wait(5.0), "lead request not seen")
+        deadline = time.monotonic() + 5.0
+        while not ready.exists() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertTrue(ready.exists(), "fake orchestrator did not start")
+        proc.send_signal(signal.SIGTERM)
+        out, err = proc.communicate(timeout=10)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertEqual(json.loads(out), {"ok": True})
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        tool = next(
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertTrue(tool["ran"], tool)
+        self.assertIsNone(tool["error"], tool)
+        sub = json.loads(tool["content"])["subagents"][0]
+        self.assertEqual(sub["answer"], answer)
+        self.assertEqual(
+            r["ending"],
+            {
+                "state": "stopped",
+                "why": "you stopped it",
+                "by_user": True,
+            },
+        )
+        self.assert_request_checks(lead, 1)
+
+    def test_lead_loop_spawn_failure_cleans_config(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "view": self.view(
+                    [work], [work], timeout_seconds=10
+                ),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        task = "orchestrator spawn failure"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": "work",
+                                                "model": "mock",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead continued after spawn failure",
+                          cost="0.000001"),
+                ]
+            }
+        )
+        job_obj = self.lead_job(lead, work, config, task)
+        job_obj["orchestrator"] = "/nonexistent/skein-orchestrator"
+        out = self.run_worker(job_obj)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), {"ok": True})
+        self.assertEqual(list(lead.glob("delegate-*.json")), [])
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        tool = next(
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertEqual(tool["error"],
+                         "not_sent: cannot start orchestrator")
+        self.assert_request_checks(lead, 2)
 
 if __name__ == "__main__":
     unittest.main()
