@@ -7639,6 +7639,38 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             (lead / "helpers" / "one" / "journal.hlog").exists()
         )
 
+    def test_production_worker_rejects_synthetic_direct_lead_mode(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=10),
+            },
+        )
+        self.make_lead_journal(lead, work, role="lead")
+        task = "production lead rejects synthetic_direct"
+        job_obj = self.lead_job(lead, work, config, task, role="lead")
+        job_obj["synthetic_direct"] = True
+        Handler.reset({task: [final("should not run")]})
+        out = subprocess.run(
+            [str(WORKER_PROD)],
+            input=json.dumps(job_obj),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(out.returncode, 1, out)
+        self.assertEqual(
+            json.loads(out.stderr.strip())["error"],
+            "field `synthetic_direct`: not allowed",
+        )
+        self.assertEqual(Handler.seen, [])
+
     def test_lead_loop_result_failure_fails_closed(self):
         content_ok = json.dumps({"subagents": []})
         no_error = {"error": None, "ran": False, "requests": 0,

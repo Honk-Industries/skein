@@ -1067,6 +1067,19 @@
               EXIT PARAGRAPH
            END-IF
            MOVE WK-ROOT TO WK-NODE
+       >>IF SP_TEST_DIRECT = 1
+           CONTINUE
+       >>ELSE
+           MOVE "synthetic_direct" TO WK-KEY
+           MOVE 16 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              MOVE 1 TO WK-FAIL
+              MOVE "field `synthetic_direct`: not allowed"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
+       >>END-IF
       * Lead mode jobs resolve settings and run the lead loop.
            MOVE "lead_mode" TO WK-KEY
            MOVE 9 TO WK-KEYLEN
@@ -1572,16 +1585,6 @@
            END-IF
            IF WK-BOOL-PRESENT = 1
               MOVE WK-BOOL-VAL TO WK-SYNTHETIC-DIRECT
-           END-IF
-       >>ELSE
-           MOVE "synthetic_direct" TO WK-KEY
-           MOVE 16 TO WK-KEYLEN
-           PERFORM WK-LOOKUP-KEY
-           IF WK-CHILD > 0
-              MOVE 1 TO WK-FAIL
-              MOVE "field `synthetic_direct`: not allowed"
-                TO WK-ERRMSG
-              EXIT PARAGRAPH
            END-IF
        >>END-IF
            EXIT.

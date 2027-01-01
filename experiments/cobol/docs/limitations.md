@@ -99,7 +99,7 @@ wait fallback.
   Non-lead workers intersect canonical view paths with the lead's recorded
   journal terms and fail closed when the lead journal is missing/unreadable or
   no shared readable or writable directory remains. The production worker
-  explicitly rejects `synthetic_direct`; only the test worker compiled with
+  explicitly rejects `synthetic_direct` in both worker and lead-mode jobs; only the test worker compiled with
   `SP_TEST_DIRECT=1` accepts `synthetic_direct: true` for direct orchestrator
   tests. Post-spawn delegate result failures (output overflow, malformed JSON,
   empty output, missing content, or missing, negative, wrong-type, oversized,

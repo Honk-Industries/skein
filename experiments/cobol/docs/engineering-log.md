@@ -727,16 +727,16 @@ limit.
 
 State after this milestone:
 
-- **286 automated tests passing** (`python3 -B -m unittest discover -s tests
-  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 74 worker
+- **287 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 75 worker
   acceptance, 17 sandbox, 5 self-hosting, and the earlier suites.
-- Production source: 47,492 COBOL lines + 1,974 C lines = 49,466 lines
+- Production source: 47,495 COBOL lines + 1,974 C lines = 49,469 lines
   (C shims 4.0%). New COBOL modules are `role_settings.cob` (4,876),
   `delegate_prepare.cob` (3,497), and `lead_policy.cob` (796);
   `delegate_prompts.c` is 29 C lines.
-- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 19,171
+- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 19,203
   Python test lines, 2,089 benchmark lines, 1,601 Rust differential harness
-  lines; total 25,053 lines.
+  lines; total 25,085 lines.
 - Worker benchmark (five repetitions, median, mock provider): direct
   one-request 0.047 s / 207.2 MiB; direct two-request tool loop 0.083 s /
   207.5 MiB; lead + one worker 0.094 s / 207.5 MiB; lead + two read-only
@@ -753,10 +753,10 @@ State after this milestone:
   web/search and other unsupported tool surfaces still fail closed, and the
   earlier shortening/journal/provider/sandbox limitations remain. See
   `docs/limitations.md`.
-- Cumulative development-session spend snapshot at 2027-01-01T11:37:40Z:
-  previous $8.274491 + lead-loop milestone $1.791006 = **$10.065497** (includes
-  the current session and its Mistral 5 Flash review subagents; local mock
-  provider requests cost $0).
+- Cumulative development-session spend snapshot at 2027-01-01T12:18:03Z:
+  previous $8.274491 + lead-loop milestone and review rounds $3.286120 =
+  **$11.560611** (includes the current session and its Mistral 5 Flash review
+  subagents; local mock provider requests cost $0).
 
 
 ### Independent Mistral 5 Flash review and fixes
@@ -802,3 +802,13 @@ tests, and the production handling of `synthetic_direct`; all were fixed:
 | Large result `requests`/`searches` values could overflow shared `S9(9)` counters | Validate type, sign, `S9(9)` capacity and remaining configured budget before adding; treat violations as accounting-unknown and add tests for 2^32, `S9(9)` maximum, negative, wrong-type, missing, cumulative overflow and valid zero values. |
 | Failure-path tests omitted empty output, missing content, missing/oversized fields and cumulative overflow | Expanded `test_lead_loop_result_failure_fails_closed` with independent cases for every path and added zero-accounting and cumulative-overflow continuation tests; all assert the accounting-unknown `End` and no follow-up model request. |
 | Production worker ignored rather than rejected `synthetic_direct` | Production parser now explicitly rejects `synthetic_direct` with the error "field `synthetic_direct`: not allowed"; production-worker test creates a valid lead journal and verifies rejection. |
+
+
+### Final low-severity fix
+
+A third re-review found that lead-mode jobs exited before the production
+`synthetic_direct` rejection. The rejection now runs before the `lead_mode`
+branch for every production job, and a lead-mode production-worker test with a
+valid lead journal verifies the exact rejection. This mechanical move was
+verified with the full suite (287 tests) and does not change accounting or
+permission behavior.
