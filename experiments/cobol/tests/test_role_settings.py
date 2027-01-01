@@ -325,9 +325,10 @@ class RoleSettingsTests(unittest.TestCase):
                   'routes: local, luna; did you mean "luna"?')
         self.fx.role("missing", {"routes": ["gone"],
                                  "view": {"read": ["."]}})
-        c, r = self.assert_error("missing")
-        self.assertIn("there is no route \"gone\"", r["error"])
-        self.assertIn("there is no route \"gone\"", c["error"])
+        self.assert_error(
+            "missing",
+            exact='there is no route "gone": no file '
+                  '~/config/routes/gone.json')
 
     def test_view_bounds_and_keys_scan(self):
         self.fx.route("local")
@@ -474,6 +475,26 @@ class RoleSettingsTests(unittest.TestCase):
         c = self.run_probe("lead")
         self.assertFalse(c["ok"])
         self.assertIn("resource_limit: specialist purpose too large",
+                      c["error"])
+
+    def test_review_regressions_summary_overflow_fails_closed(self):
+        work = self.fx.dir("work")
+        names = [f"r{i:02d}-" + "a" * 35 for i in range(15)]
+        for name in names:
+            self.fx.route(name, model="m" * 512)
+        self.fx.role("lead", {
+            "routes": names,
+            "delegate_roles": ["spec"],
+            "auto_delegate": True,
+            "view": {"read": [str(work)]},
+        })
+        self.fx.role("spec", {
+            "routes": names,
+            "view": {"read": [str(work)]},
+        })
+        c = self.run_probe("lead")
+        self.assertFalse(c["ok"])
+        self.assertIn("resource_limit: specialist summary too large",
                       c["error"])
 
 

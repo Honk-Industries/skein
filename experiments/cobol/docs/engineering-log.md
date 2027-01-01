@@ -656,4 +656,5 @@ push with regression tests (`tests/test_role_settings.py` now 11 tests):
 | Specialist purpose/effort/route output buffer overflows | Explicit `resource_limit` failures or widened bounded buffers; route JSON copied directly with output bounds. |
 | Route-file diagnostics initialized with numeric zero and readiness lengths wrong | `SPACES` initialization and trimmed note lengths. |
 | Documentation claimed full settings parity and contradicted README/limitations | Docs narrowed to projected settings and explicit fail-closed gaps. |
+| Specialist summary/brief appends truncated silently on overflow; search existence-check errors skipped scanning | Brief/summary appends fail with `resource_limit`; search scan fails closed on any `sp_file_exists` error; regression test added. |
 

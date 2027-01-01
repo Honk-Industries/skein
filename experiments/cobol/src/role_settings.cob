@@ -1840,7 +1840,7 @@
            IF RM-NAMELEN < 1 OR RM-NAMELEN > 256
               MOVE 4 TO RM-ERRKIND
               MOVE "invalid route name" TO RM-ERRTEXT
-              MOVE 19 TO RM-ERRTEXTLEN
+              MOVE 18 TO RM-ERRTEXTLEN
               EXIT PARAGRAPH
            END-IF
            MOVE "route" TO RS-KEY2
@@ -1863,7 +1863,7 @@
            IF RS-CONFIGLEN + 8 + RM-NAMELEN + 5 > 4096
               MOVE 2 TO RM-ERRKIND
               MOVE "route path too long" TO RM-ERRTEXT
-              MOVE 20 TO RM-ERRTEXTLEN
+              MOVE 19 TO RM-ERRTEXTLEN
               EXIT PARAGRAPH
            END-IF
            MOVE RS-CONFIG(1:RS-CONFIGLEN)
@@ -2716,6 +2716,9 @@
               EXIT PARAGRAPH
            END-IF
            PERFORM RS-SPEC-SUMMARY
+           IF RS-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
            PERFORM RS-ADD-SPECIALIST.
 
        RS-BUILD-ELIGIBLE.
@@ -3655,17 +3658,31 @@
            END-PERFORM.
 
        RS-BRIEF-APPEND.
-           IF EV-BRIEFSLEN > 0
-              IF EV-BRIEFSLEN + 2 + EV-ROUTE-BRIEFLEN <= 8192
-                 MOVE ", " TO EV-BRIEFS(EV-BRIEFSLEN + 1:2)
-                 ADD 2 TO EV-BRIEFSLEN
-              END-IF
+           IF EV-ROUTE-BRIEFLEN < 0 OR EV-ROUTE-BRIEFLEN > 1024
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: specialist summary too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
            END-IF
-           IF EV-BRIEFSLEN + EV-ROUTE-BRIEFLEN <= 8192
-              MOVE EV-ROUTE-BRIEF(1:EV-ROUTE-BRIEFLEN)
-                TO EV-BRIEFS(EV-BRIEFSLEN + 1:EV-ROUTE-BRIEFLEN)
-              ADD EV-ROUTE-BRIEFLEN TO EV-BRIEFSLEN
-           END-IF.
+           IF EV-BRIEFSLEN > 0
+              IF EV-BRIEFSLEN + 2 + EV-ROUTE-BRIEFLEN > 8192
+                 MOVE 1 TO RS-FAIL
+                 MOVE "resource_limit: specialist summary too large"
+                   TO RS-ERR
+                 EXIT PARAGRAPH
+              END-IF
+              MOVE ", " TO EV-BRIEFS(EV-BRIEFSLEN + 1:2)
+              ADD 2 TO EV-BRIEFSLEN
+           END-IF
+           IF EV-BRIEFSLEN + EV-ROUTE-BRIEFLEN > 8192
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: specialist summary too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE EV-ROUTE-BRIEF(1:EV-ROUTE-BRIEFLEN)
+             TO EV-BRIEFS(EV-BRIEFSLEN + 1:EV-ROUTE-BRIEFLEN)
+           ADD EV-ROUTE-BRIEFLEN TO EV-BRIEFSLEN.
 
        RS-SPEC-SUMMARY.
            MOVE SPACES TO EV-SUMMARY
@@ -3680,6 +3697,12 @@
              DELIMITED BY SIZE INTO RS-LIT
            END-STRING
            PERFORM RS-SUMMARY-APPEND-LIT
+           IF EV-BRIEFSLEN + 8 > 8192
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: specialist summary too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
+           END-IF
            MOVE SPACES TO RS-LIT
            STRING "routes: " EV-BRIEFS(1:EV-BRIEFSLEN)
              DELIMITED BY SIZE INTO RS-LIT
@@ -3736,16 +3759,24 @@
               EXIT PARAGRAPH
            END-IF
            IF EV-SUMMARYLEN > 0
-              IF EV-SUMMARYLEN + 2 + RS-LITLEN <= 8192
-                 MOVE "; " TO EV-SUMMARY(EV-SUMMARYLEN + 1:2)
-                 ADD 2 TO EV-SUMMARYLEN
+              IF EV-SUMMARYLEN + 2 + RS-LITLEN > 8192
+                 MOVE 1 TO RS-FAIL
+                 MOVE "resource_limit: specialist summary too large"
+                   TO RS-ERR
+                 EXIT PARAGRAPH
               END-IF
+              MOVE "; " TO EV-SUMMARY(EV-SUMMARYLEN + 1:2)
+              ADD 2 TO EV-SUMMARYLEN
            END-IF
-           IF EV-SUMMARYLEN + RS-LITLEN <= 8192
-              MOVE RS-LIT(1:RS-LITLEN)
-                TO EV-SUMMARY(EV-SUMMARYLEN + 1:RS-LITLEN)
-              ADD RS-LITLEN TO EV-SUMMARYLEN
-           END-IF.
+           IF EV-SUMMARYLEN + RS-LITLEN > 8192
+              MOVE 1 TO RS-FAIL
+              MOVE "resource_limit: specialist summary too large"
+                TO RS-ERR
+              EXIT PARAGRAPH
+           END-IF
+           MOVE RS-LIT(1:RS-LITLEN)
+             TO EV-SUMMARY(EV-SUMMARYLEN + 1:RS-LITLEN)
+           ADD RS-LITLEN TO EV-SUMMARYLEN.
 
        RS-ADD-SPECIALIST.
            IF RS-SPEC-COUNT < 64
@@ -3986,8 +4017,16 @@
            COMPUTE KS-DIRLEN = RS-CONFIGLEN + 7
            CALL "sp_file_exists" USING KS-DIR KS-DIRLEN RS-EXISTS
              RETURNING KS-RC
-           IF KS-RC = 0 AND RS-EXISTS = 1
-              PERFORM RS-SCAN-KEY-DIR
+           IF KS-RC NOT = 0
+              MOVE 1 TO RS-FAIL
+              MOVE SPACES TO RS-ERR
+              STRING 'can''t determine which files contain keys: '
+                KS-DIR(1:KS-DIRLEN) DELIMITED BY SIZE INTO RS-ERR
+              END-STRING
+           ELSE
+              IF RS-EXISTS = 1
+                 PERFORM RS-SCAN-KEY-DIR
+              END-IF
            END-IF.
 
        RS-SCAN-KEY-DIR.
