@@ -727,16 +727,16 @@ limit.
 
 State after this milestone:
 
-- **284 automated tests passing** (`python3 -B -m unittest discover -s tests
-  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 72 worker
+- **286 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 12 role-settings, 19 delegate differential, 74 worker
   acceptance, 17 sandbox, 5 self-hosting, and the earlier suites.
-- Production source: 47,460 COBOL lines + 1,974 C lines = 49,434 lines
+- Production source: 47,492 COBOL lines + 1,974 C lines = 49,466 lines
   (C shims 4.0%). New COBOL modules are `role_settings.cob` (4,876),
   `delegate_prepare.cob` (3,497), and `lead_policy.cob` (796);
   `delegate_prompts.c` is 29 C lines.
-- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 18,901
+- Tests/harness: 2,056 COBOL probe lines + 136 C shim probe lines, 19,171
   Python test lines, 2,089 benchmark lines, 1,601 Rust differential harness
-  lines; total 24,783 lines.
+  lines; total 25,053 lines.
 - Worker benchmark (five repetitions, median, mock provider): direct
   one-request 0.047 s / 207.2 MiB; direct two-request tool loop 0.083 s /
   207.5 MiB; lead + one worker 0.094 s / 207.5 MiB; lead + two read-only
@@ -789,4 +789,16 @@ material findings remained, both fixed:
 | Finding | Fix |
 | --- | --- |
 | Post-spawn result overflow/malformed output bypassed shared request/search accounting and malformed output counted as not-sent | Validate requests/searches accounting fields, mark overflow/malformed/missing-content/empty output as `WK-LEAD-ACCOUNTING-FAIL`, record the tool error with `ran:true`, and stop the turn with a `subagent_accounting_unknown` limit `End` so no later delegation can exceed shared budgets; tests cover overflow and malformed output with no follow-up model request. |
-| Production worker accepted the `synthetic_direct` authorization bypass | Guard the job field and bypass with `>>IF SP_TEST_DIRECT = 1`; production `build.sh` does not define it, test builds define `SP_TEST_DIRECT=1`, benchmarks create real lead journals via Rust `make-lead`, and a test compiles a production worker and verifies it rejects `synthetic_direct` without a lead journal. |
+| Production worker accepted the `synthetic_direct` authorization bypass | Guard the job field and bypass with `>>IF SP_TEST_DIRECT = 1`; production `build.sh` does not define it, test builds define `SP_TEST_DIRECT=1`, benchmarks create real lead journals via Rust `make-lead`, and a test compiles a production worker and verifies explicit rejection of `synthetic_direct` with a valid lead journal present. |
+
+
+### Final re-review fixes
+
+A second re-review found one counter-overflow defect, incomplete failure-path
+tests, and the production handling of `synthetic_direct`; all were fixed:
+
+| Finding | Fix |
+| --- | --- |
+| Large result `requests`/`searches` values could overflow shared `S9(9)` counters | Validate type, sign, `S9(9)` capacity and remaining configured budget before adding; treat violations as accounting-unknown and add tests for 2^32, `S9(9)` maximum, negative, wrong-type, missing, cumulative overflow and valid zero values. |
+| Failure-path tests omitted empty output, missing content, missing/oversized fields and cumulative overflow | Expanded `test_lead_loop_result_failure_fails_closed` with independent cases for every path and added zero-accounting and cumulative-overflow continuation tests; all assert the accounting-unknown `End` and no follow-up model request. |
+| Production worker ignored rather than rejected `synthetic_direct` | Production parser now explicitly rejects `synthetic_direct` with the error "field `synthetic_direct`: not allowed"; production-worker test creates a valid lead journal and verifies rejection. |

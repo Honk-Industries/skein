@@ -98,13 +98,15 @@ wait fallback.
   tools; non-lead workers reject `delegate` as unsupported, matching Rust).
   Non-lead workers intersect canonical view paths with the lead's recorded
   journal terms and fail closed when the lead journal is missing/unreadable or
-  no shared readable or writable directory remains. The production worker does
-  not parse `synthetic_direct`; only the test worker compiled with
+  no shared readable or writable directory remains. The production worker
+  explicitly rejects `synthetic_direct`; only the test worker compiled with
   `SP_TEST_DIRECT=1` accepts `synthetic_direct: true` for direct orchestrator
   tests. Post-spawn delegate result failures (output overflow, malformed JSON,
-  or missing request/search accounting fields) record a tool error and stop the
-  turn with a `subagent_accounting_unknown` limit `End`, so later delegation
-  cannot exceed shared budgets. Lead continuation validates recorded role,
+  empty output, missing content, or missing, negative, wrong-type, oversized,
+  or cumulative-budget-exceeding request/search values) record a tool error and
+  stop the turn with a `subagent_accounting_unknown` limit `End`, so later
+  delegation cannot exceed shared budgets. Valid zero-valued request/search
+  results continue normally. Lead continuation validates recorded role,
   route, folder, view equality and journal tail before appending. The lead loop does not record lead-side change snapshots for
   writable subagents, does not clamp worker view timeout/output bounds to the
   lead role view, and does not enforce spending thresholds. It computes

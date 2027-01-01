@@ -1573,6 +1573,16 @@
            IF WK-BOOL-PRESENT = 1
               MOVE WK-BOOL-VAL TO WK-SYNTHETIC-DIRECT
            END-IF
+       >>ELSE
+           MOVE "synthetic_direct" TO WK-KEY
+           MOVE 16 TO WK-KEYLEN
+           PERFORM WK-LOOKUP-KEY
+           IF WK-CHILD > 0
+              MOVE 1 TO WK-FAIL
+              MOVE "field `synthetic_direct`: not allowed"
+                TO WK-ERRMSG
+              EXIT PARAGRAPH
+           END-IF
        >>END-IF
            EXIT.
 
@@ -6263,12 +6273,23 @@
            ELSE
               CALL "JSON-GET-INT" USING WK-OR-RES-CHILD
                 WK-OR-RES-VAL WK-OR-RES-OK
-              IF WK-OR-RES-OK = 1 AND WK-OR-RES-VAL >= 0
-                 IF WK-OR-RES-VAL > 0
-                    ADD WK-OR-RES-VAL TO WK-LEAD-SUBREQ-USED
-                 END-IF
-              ELSE
+              IF WK-OR-RES-OK NOT = 1 OR WK-OR-RES-VAL < 0 OR
+                 WK-OR-RES-VAL > 2147483647
                  MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
+              ELSE
+                 IF WK-LEAD-MAXSUBREQ >= WK-LEAD-SUBREQ-USED
+                    COMPUTE WK-LEAD-REMAIN-REQ =
+                       WK-LEAD-MAXSUBREQ - WK-LEAD-SUBREQ-USED
+                 ELSE
+                    MOVE -1 TO WK-LEAD-REMAIN-REQ
+                 END-IF
+                 IF WK-OR-RES-VAL > WK-LEAD-REMAIN-REQ
+                    MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
+                 ELSE
+                    IF WK-OR-RES-VAL > 0
+                       ADD WK-OR-RES-VAL TO WK-LEAD-SUBREQ-USED
+                    END-IF
+                 END-IF
               END-IF
            END-IF
            MOVE "searches" TO WK-OR-RES-KEY
@@ -6280,12 +6301,23 @@
            ELSE
               CALL "JSON-GET-INT" USING WK-OR-RES-CHILD
                 WK-OR-RES-VAL WK-OR-RES-OK
-              IF WK-OR-RES-OK = 1 AND WK-OR-RES-VAL >= 0
-                 IF WK-OR-RES-VAL > 0
-                    ADD WK-OR-RES-VAL TO WK-LEAD-SEARCH-USED
-                 END-IF
-              ELSE
+              IF WK-OR-RES-OK NOT = 1 OR WK-OR-RES-VAL < 0 OR
+                 WK-OR-RES-VAL > 2147483647
                  MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
+              ELSE
+                 IF WK-LEAD-MAXSEARCH >= WK-LEAD-SEARCH-USED
+                    COMPUTE WK-LEAD-REMAIN-SEARCH =
+                       WK-LEAD-MAXSEARCH - WK-LEAD-SEARCH-USED
+                 ELSE
+                    MOVE -1 TO WK-LEAD-REMAIN-SEARCH
+                 END-IF
+                 IF WK-OR-RES-VAL > WK-LEAD-REMAIN-SEARCH
+                    MOVE 1 TO WK-LEAD-ACCOUNTING-FAIL
+                 ELSE
+                    IF WK-OR-RES-VAL > 0
+                       ADD WK-OR-RES-VAL TO WK-LEAD-SEARCH-USED
+                    END-IF
+                 END-IF
               END-IF
            END-IF
            EXIT.

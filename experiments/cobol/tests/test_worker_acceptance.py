@@ -6154,6 +6154,32 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             "pid": 1,
         }
 
+    def make_lead_journal(self, lead, work, role="look"):
+        route = self.route()
+        canonical = str(Path(work).resolve())
+        spec = {
+            "dir": str(lead),
+            "role": role,
+            "folder": canonical,
+            "reads": [canonical],
+            "writes": [canonical],
+            "route_name": route["name"],
+            "base_url": route["base_url"],
+            "model": route["model"],
+            "billing": route["billing"],
+            "say": "lead task",
+        }
+        path = lead / "lead-spec.json"
+        path.write_text(json.dumps(spec))
+        out = subprocess.run(
+            [str(DIFF), "make-lead", str(path)],
+            env=dict(os.environ, HOME=str(lead)),
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(json.loads(out.stdout)["ok"], out.stdout)
+
     def test_lead_loop_delegates_and_continues(self):
         lead, dirs = self.new_lead(("work", "other"))
         work = dirs["work"]
@@ -7582,7 +7608,8 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "view": self.view([work], [work], timeout_seconds=10),
             },
         )
-        task = "production worker must require lead journal"
+        self.make_lead_journal(lead, work)
+        task = "production worker rejects synthetic_direct"
         job_obj = job(
             lead,
             "one",
@@ -7603,14 +7630,84 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             timeout=15,
         )
         self.assertEqual(out.returncode, 1, out)
-        self.assertIn(
-            "the lead has no recorded permissions",
+        self.assertEqual(
             json.loads(out.stderr.strip())["error"],
+            "field `synthetic_direct`: not allowed",
         )
         self.assertEqual(Handler.seen, [])
+        self.assertFalse(
+            (lead / "helpers" / "one" / "journal.hlog").exists()
+        )
 
     def test_lead_loop_result_failure_fails_closed(self):
-        for case in ("overflow", "malformed"):
+        content_ok = json.dumps({"subagents": []})
+        no_error = {"error": None, "ran": False, "requests": 0,
+                    "searches": 0}
+        cases = {
+            "overflow": (
+                "x" * 1100000,
+                "resource_limit: subagent result too large", True,
+            ),
+            "malformed": (
+                "not json",
+                "invalid_subagent_result: the orchestrator output "
+                "could not be read", True,
+            ),
+            "empty": ("", "no_answer: no subagent finished", False),
+            "missing_content": (
+                json.dumps({"error": None, "ran": True,
+                            "requests": 1, "searches": 0}),
+                "invalid_subagent_result: the orchestrator output "
+                "could not be read", True,
+            ),
+            "missing_requests": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "searches": 0}),
+                None, False,
+            ),
+            "missing_searches": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": 0}),
+                None, False,
+            ),
+            "wrong_type_requests": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": "1",
+                            "searches": 0}),
+                None, False,
+            ),
+            "wrong_type_searches": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": 0,
+                            "searches": "0"}),
+                None, False,
+            ),
+            "negative_requests": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": -1,
+                            "searches": 0}),
+                None, False,
+            ),
+            "huge_requests": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": 4294967296,
+                            "searches": 0}),
+                None, False,
+            ),
+            "near_capacity_requests": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": 2147483647,
+                            "searches": 0}),
+                None, False,
+            ),
+            "oversized_searches": (
+                json.dumps({"content": content_ok, "error": None,
+                            "ran": False, "requests": 0,
+                            "searches": 2147483647}),
+                None, False,
+            ),
+        }
+        for case, (output, expected_error, expected_ran) in cases.items():
             with self.subTest(case=case):
                 lead, dirs = self.new_lead(("work",))
                 work = dirs["work"]
@@ -7633,22 +7730,10 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     },
                 )
                 script = lead / f"fake-{case}.py"
-                if case == "overflow":
-                    payload = "x" * 1100000
-                    body = f"sys.stdout.write({payload!r})\n"
-                    expected_error = (
-                        "resource_limit: subagent result too large"
-                    )
-                else:
-                    body = "sys.stdout.write('not json')\n"
-                    expected_error = (
-                        "invalid_subagent_result: the orchestrator "
-                        "output could not be read"
-                    )
                 script.write_text(
                     f"#!{sys.executable}\n"
                     "import sys\n"
-                    + body
+                    f"sys.stdout.write({output!r})\n"
                 )
                 script.chmod(0o755)
                 task = f"post-spawn result failure {case}"
@@ -7691,11 +7776,16 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     if rec["kind"] == "receipt"
                     and rec["outcome"]["outcome"] == "tool"
                 )
-                self.assertTrue(tool["ran"], tool)
-                self.assertEqual(tool["error"], expected_error)
+                self.assertEqual(tool["ran"], expected_ran, tool)
+                self.assertEqual(tool["error"], expected_error, tool)
+                expected_content = (
+                    {"error": expected_error}
+                    if case in ("overflow", "malformed",
+                                "missing_content")
+                    else {"subagents": []}
+                )
                 self.assertEqual(
-                    json.loads(tool["content"]),
-                    {"error": expected_error},
+                    json.loads(tool["content"]), expected_content
                 )
                 end = r["records"][-1]
                 self.assertEqual(end["kind"], "end")
@@ -7713,6 +7803,186 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 )
                 self.assertEqual(len(Handler.seen_for(task)), 1)
                 self.assert_request_checks(lead, 1)
+
+    def test_lead_loop_zero_accounting_result_continues(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 5,
+                },
+            },
+        )
+        script = lead / "fake-zero.py"
+        content = json.dumps({"subagents": []})
+        output = json.dumps({
+            "content": content,
+            "error": "no_answer: no subagent finished",
+            "ran": False,
+            "requests": 0,
+            "searches": 0,
+        })
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            f"sys.stdout.write({output!r})\n"
+        )
+        script.chmod(0o755)
+        task = "zero accounting result continues"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "helper",
+                                                "task": "work",
+                                                "model": "mock",
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead continued after zero accounting",
+                          cost="0.000001"),
+                ]
+            }
+        )
+        job_obj = self.lead_job(lead, work, config, task)
+        job_obj["orchestrator"] = str(script)
+        out = self.run_worker(job_obj)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(
+            r["ending"],
+            {"state": "finished", "why": None, "by_user": False},
+        )
+        tool = next(
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertEqual(tool["error"],
+                         "no_answer: no subagent finished")
+        self.assertEqual(json.loads(tool["content"]), {"subagents": []})
+        self.assertEqual(len(Handler.seen_for(task)), 2)
+        self.assert_request_checks(lead, 2)
+
+    def test_lead_loop_cumulative_accounting_overflow_fails_closed(self):
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        config = lead / "config"
+        self.write_config_route(config)
+        self.write_role(
+            config,
+            "lead",
+            {
+                "routes": ["mock"],
+                "view": self.view([work], [work], timeout_seconds=10),
+                "limits": {
+                    "max_requests": 5,
+                    "max_tool_calls": 4,
+                    "max_wall_seconds": 30,
+                    "max_subagent_requests": 4,
+                },
+            },
+        )
+        script = lead / "fake-cumulative.py"
+        content = json.dumps({"subagents": []})
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "lead = os.path.dirname(sys.argv[1])\n"
+            "path = os.path.join(lead, 'orch-count')\n"
+            "try:\n"
+            "    n = int(open(path).read())\n"
+            "except Exception:\n"
+            "    n = 0\n"
+            "n += 1\n"
+            "open(path, 'w').write(str(n))\n"
+            "reqs = 2 if n == 1 else 3\n"
+            f"content = {content!r}\n"
+            "sys.stdout.write(json.dumps({\n"
+            "    'content': content, 'error': None, 'ran': True,\n"
+            "    'requests': reqs, 'searches': 0}))\n"
+        )
+        script.chmod(0o755)
+        task = "cumulative accounting overflow"
+        delegate_call = tool_response(
+            [
+                (
+                    "call_delegate",
+                    "delegate",
+                    json.dumps(
+                        {
+                            "subagents": [
+                                {
+                                    "name": "helper",
+                                    "task": "work",
+                                    "model": "mock",
+                                }
+                            ]
+                        }
+                    ),
+                )
+            ],
+            cost="0.000001",
+        )
+        Handler.reset(
+            {
+                task: [
+                    delegate_call,
+                    delegate_call,
+                ]
+            }
+        )
+        job_obj = self.lead_job(lead, work, config, task)
+        job_obj["orchestrator"] = str(script)
+        out = self.run_worker(job_obj)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        r = self.rust_read(lead)
+        self.assertTrue(r["ok"], r)
+        tools = [
+            rec["outcome"]
+            for rec in r["records"]
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        ]
+        self.assertEqual(len(tools), 2)
+        self.assertIsNone(tools[0]["error"], tools[0])
+        self.assertIsNone(tools[1]["error"], tools[1])
+        end = r["records"][-1]
+        self.assertEqual(end["kind"], "end")
+        self.assertEqual(end["why"], "limit")
+        self.assertEqual(
+            end["detail"],
+            "subagent_accounting_unknown: the subagent result "
+            "could not be accounted; no further delegation is allowed",
+        )
+        self.assertEqual(len(Handler.seen_for(task)), 2)
+        self.assert_request_checks(lead, 2)
 
 if __name__ == "__main__":
     unittest.main()

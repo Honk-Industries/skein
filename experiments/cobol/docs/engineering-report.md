@@ -17,7 +17,7 @@ genuine lead model loop, and a raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
 shims in C, integrated against the current production Rust `skein` crate
-(version 0.5.2). It passes 284 automated tests, including differential tests
+(version 0.5.2). It passes 286 automated tests, including differential tests
 against the real Rust crate for journal reading/writing/recovery, ending
 derivation, subagent results, orchestration concurrency/cancellation/escalation,
 command sandbox confinement/validation/termination, configuration validation,
@@ -61,7 +61,7 @@ artifacts):
 | `src/recover.cob` | 210 | Torn-tail recovery with lock, verification and durable truncate |
 | `src/result.cob` | 2,044 | Ending and subagent result derivation |
 | `src/orchestrator.cob` | 1,299 | Subprocess orchestration, cancellation, dispatch rules |
-| `src/worker.cob` | 7,510 | Multi-turn worker and lead model loop: policy, history, context shortening, tool loop, delegation, lifecycle, locks, journal records |
+| `src/worker.cob` | 7,542 | Multi-turn worker and lead model loop: policy, history, context shortening, tool loop, delegation, lifecycle, locks, journal records |
 | `src/history.cob` | 1,501 | Journal-to-chat message history rendering, `Shortened` output and omitted-images notices, `tell_last` |
 | `src/context_usage.cob` | 1,579 | `Context` accounting, `journal::newest`, V3 shortened-output construction |
 | `src/tool.cob` | 1,187 | `exec` tool schema, sandboxed result construction, pre-spawn refusal |
@@ -74,14 +74,14 @@ artifacts):
 | `src/role.cob` | 4,265 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,581 | Seatbelt profiles, view validation, confined command runner, lead-loss watch |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **47,460** | |
+| **COBOL production total** | **47,492** | |
 | `src/osshim.c` | 1,371 | POSIX syscall/spawn/poll/signal/file/role/sandbox/POSIX-record-lock/lead-watch/own-file/truncate/CommonCrypto shim |
 | `src/netshim.c` | 303 | TCP and SecureTransport TLS shim with deadline/cancellation/lead-loss polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
 | `src/delegate_prompts.c` | 29 | Delegate tool prompt/description constant fragments |
 | **C shim total** | **1,974** | 4.0% of production source lines |
-| **Production total** | **49,434** | COBOL + C shim |
+| **Production total** | **49,466** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
@@ -89,10 +89,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 2,056 |
 | `tests/osshim_probe.c` | 136 |
-| `tests/test_*.py` | 18,901 |
+| `tests/test_*.py` | 19,171 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 2,089 |
 | `diff/src/main.rs` differential harness | 1,601 |
-| **Test/harness total** | **24,783** |
+| **Test/harness total** | **25,053** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.
