@@ -834,6 +834,26 @@ class TerminalIntegrationTests(unittest.TestCase):
         self.assertIsNotNone(p.until(r"Changed role\."), p.screen())
         self.assertIsNotNone(p.until(r"Say something to clarify-now"), p.screen())
 
+        # The access of a thread can be lower than that of its role. The confirmation compares the
+        # new role with the thread, and the thread stays open after the change.
+        self.assertEqual(self.home.run("set", "clarify-now", "files=none")[0], 0)
+        Path(self.home.dir, ".config/skein/roles/scan.json").write_text(
+            '{"model": "mock", "files": "read"}', encoding="utf-8"
+        )
+        p.type("/role")
+        p.key("Enter")
+        self.assertIsNotNone(p.until_flat("changes files"), p.screen())
+        p.type("scan")
+        self.assertIsNotNone(p.until_flat("before changing the role of clarify-now"), p.screen())
+        p.key("Enter")
+        self.assertIsNotNone(
+            p.until_flat("Permission increase: commands can read this directory"), p.screen()
+        )
+        time.sleep(0.55)
+        p.key("Enter")
+        self.assertIsNotNone(p.until_flat("Changed to role scan in place"), p.screen())
+        self.assertIsNotNone(p.until(r"Say something to clarify-now"), p.screen())
+
         # 8. Real filesystem draft-storage error keeps draft intact (WORK-03), and Ctrl-X
         #    background/restore persists draft across full restart.
         drafts_dir = os.path.join(self.home.dir, ".local", "state", "skein", "drafts")

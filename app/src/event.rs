@@ -341,12 +341,11 @@ pub enum Act {
         changes: Vec<String>,
         after: Option<u64>,
     },
-    /// Continue in a copy, optionally with a different role or only with what precedes one of the
-    /// messages. The name of the copy is known once it has been created.
+    /// Continue in a copy, optionally only with what precedes one of the messages. The name of the
+    /// copy is known once it has been created.
     Fork {
         who: String,
         name: String,
-        role: Option<String>,
         before: Option<u64>,
     },
     PutAway {
@@ -954,15 +953,6 @@ pub trait World {
         _changes: &[String],
         _prune: bool,
     ) -> Result<RolePreview, String> {
-        Err("This information is not available here.".into())
-    }
-    /// What role `to` allows in addition to role `from`, as compared by the engine.
-    fn role_increases(
-        &self,
-        _from: &str,
-        _to: &str,
-        _folder: Option<&str>,
-    ) -> Result<Vec<String>, String> {
         Err("This information is not available here.".into())
     }
     /// Change settings of a role, each as `key=value`. `like`: create the role, based on this one.

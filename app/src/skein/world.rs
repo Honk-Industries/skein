@@ -229,31 +229,7 @@ impl World for Skein {
                 let _ = self.need(who, true);
                 (done.map(|_| who.clone()), who)
             }
-            Act::Fork {
-                who, role, before, ..
-            } => {
-                if let Some(role) = role {
-                    // Applying a role changes the thread in place and keeps its model.
-                    let change = format!("role={role}");
-                    let after = seen(self, who);
-                    let args = ["set", "--after", &after, who, &change];
-                    return match self.run_with_input(&args, "") {
-                        Ok(_) => {
-                            let _ = self.refresh_threads();
-                            let _ = self.need(who, true);
-                            Ok(PerformedAct {
-                                at: now(),
-                                id: String::new(),
-                                act,
-                            })
-                        }
-                        Err(f) => {
-                            let _ = self.refresh_threads();
-                            let _ = self.need(who, true);
-                            Err(f.error)
-                        }
-                    };
-                }
+            Act::Fork { who, before, .. } => {
                 let before = before.map(|n| n.to_string());
                 let end = before.iter().flat_map(|n| ["-b", n.as_str()]);
                 let args: Vec<_> = ["fork"]
@@ -443,13 +419,8 @@ impl World for Skein {
             let _ = keep(NEW_ROLE, "");
             let _ = keep(NEW_DELEGATION, "");
             Act::Start { name, text, with }
-        } else if let Act::Fork { role, before, .. } = act {
-            Act::Fork {
-                who,
-                name,
-                before,
-                role: role.clone(),
-            }
+        } else if let Act::Fork { before, .. } = act {
+            Act::Fork { who, name, before }
         } else {
             act
         };
@@ -894,16 +865,6 @@ impl World for Skein {
             .chain([name])
             .collect();
         role_preview(&self.program, folder, &args)
-    }
-
-    fn role_increases(
-        &self,
-        from: &str,
-        to: &str,
-        folder: Option<&str>,
-    ) -> Result<Vec<String>, String> {
-        let args = ["role", "--preview", "-j", "--from", from, to];
-        role_preview(&self.program, folder, &args).map(|preview| preview.adds_permissions)
     }
 
     fn set_role(

@@ -29,12 +29,11 @@ fn item(name: &str) -> Item {
 /// complete roles. The application does not compare settings itself. `folder` names the directory
 /// that the permissions refer to. Returns whether permissions increase, and the text.
 fn describe_role_transition(
-    from: Option<&Choice>,
+    from_files: Files,
     to: &Choice,
     increases: &[String],
     folder: Option<&str>,
 ) -> (bool, String) {
-    let from_files = from.and_then(|r| r.files);
     let to_files = to.files;
     if !increases.is_empty() {
         let place = folder
@@ -45,10 +44,10 @@ fn describe_role_transition(
             format!("Permission increase: {}.{place}", increases.join("; ")),
         );
     }
-    if to_files == Some(Files::None) && from_files != Some(Files::None) {
+    if to_files == Some(Files::None) && from_files != Files::None {
         return (false, "Removes file access (conversation only).".into());
     }
-    if to_files == Some(Files::Read) && from_files.is_some_and(Files::can_change) {
+    if to_files == Some(Files::Read) && from_files.can_change() {
         return (false, "Removes write access (read-only).".into());
     }
     (
@@ -1166,7 +1165,6 @@ impl App {
                 let act = Act::Fork {
                     who,
                     name: String::new(),
-                    role: None,
                     before: point.as_ref().map(|p| p.number),
                 };
                 if let Some(Act::Fork { name, .. }) = self.act(act) {
@@ -1275,7 +1273,7 @@ impl App {
         let _ = self.world.need_routes(&who);
     }
 
-    /// Use a role for the next new thread, or ask to continue the open one in a copy with it.
+    /// Use a role for the next new thread, or ask to apply it to the open one.
     /// Returns whether the role was accepted or the confirmation is shown.
     pub(super) fn use_role(&mut self, role: &str) -> bool {
         let act = match self.model_of() {
@@ -1287,8 +1285,7 @@ impl App {
                 self.note = Some(format!("{} is waiting for an answer.", a.name));
                 return false;
             }
-            // A thread keeps its role, and the copy continues with the new one. The confirmation
-            // lists the increases before the copy is created.
+            // The confirmation lists the increases before the thread is changed in place.
             Some(a) => {
                 let who = a.who.clone();
                 let Some(target) = self.world.roles().into_iter().find(|r| r.name == role) else {
@@ -1574,6 +1571,14 @@ impl App {
         self.confirm_role_switch(who, target);
     }
 
+    /// The access that thread `who` would gain from a role. The engine compares the role with the
+    /// recorded access of the thread, which can differ from the access of its current role.
+    fn role_change_increases(&self, who: &str, role: &str) -> Result<Vec<String>, String> {
+        self.world
+            .preview_set(who, &[format!("role={role}")], None)
+            .map(|preview| preview.adds_permissions)
+    }
+
     /// Ask to change the open thread `who` in place to role `target`, for `/role`.
     ///
     /// The confirmation stores a snapshot of the thread (entry count and journal records) and of
@@ -1581,12 +1586,14 @@ impl App {
     /// the engine. `role_switch_key` compares both snapshots with the current state before the
     /// change, so the user consents only to what was displayed.
     fn confirm_role_switch(&mut self, who: &str, target: Choice) {
+        // The engine compares the role with the stored thread, so the snapshot must be as recent.
+        if self.world.refreshed_at().is_some() {
+            self.update_state(Some(who));
+        }
         let Some(agent) = self.m.get(who).cloned() else {
             return;
         };
         let from_role = self.thread_role(&agent);
-        let all = self.world.roles();
-        let from_choice = all.iter().find(|r| r.name == from_role);
         let thread_folder = self.folder_of(Some(who));
         let display_folder = thread_folder.clone().or_else(|| self.world.folder());
         // Without a complete comparison, the user cannot consent to the change.
@@ -1594,22 +1601,21 @@ impl App {
             .world
             .role_page(&target.name, thread_folder.as_deref())
             .and_then(|page| {
-                self.world
-                    .role_increases(&from_role, &target.name, thread_folder.as_deref())
+                self.role_change_increases(who, &target.name)
                     .map(|increases| (page, increases))
             });
         let (to_page, increases) = match compared {
             Ok(compared) => compared,
             Err(error) => {
                 self.note = Some(format!(
-                    "The role was not changed, because role {} can't be compared with role {from_role}: {error}",
+                    "The role was not changed, because role {} can't be compared with the access of this thread: {error}",
                     target.name
                 ));
                 return;
             }
         };
         let (escalates, permission_delta) =
-            describe_role_transition(from_choice, &target, &increases, display_folder.as_deref());
+            describe_role_transition(agent.files, &target, &increases, display_folder.as_deref());
         let thread_records = self.world.fact(who).map(|f| f.records);
         self.role_switch_confirm = Some(RoleSwitchConfirm {
             who: who.to_string(),
@@ -1669,64 +1675,16 @@ impl App {
                     self.role_switch_confirm = Some(confirm);
                     return;
                 }
-                if let Some(change) = confirm.files_change.clone() {
-                    if self.world.refreshed_at().is_some() {
-                        self.update_state(Some(&confirm.who));
-                    }
-                    let Some(agent) = self.m.get(&confirm.who) else {
-                        self.note = Some(format!("{} no longer exists.", confirm.who));
-                        return;
-                    };
-                    let records_changed = confirm.thread_records.is_some()
-                        && self.world.fact(&confirm.who).map(|f| f.records)
-                            != confirm.thread_records;
-                    if agent.busy()
-                        || agent.ask.is_some()
-                        || agent.entries.len() != confirm.thread_entries
-                        || records_changed
-                    {
-                        self.note = Some(format!(
-                            "{} changed since this confirmation was shown. Press Shift-Tab again to review it.",
-                            agent.name
-                        ));
-                        return;
-                    }
-                    let act = Act::SetThread {
-                        who: confirm.who.clone(),
-                        changes: vec![change],
-                        after: confirm.thread_records,
-                    };
-                    if self.act(act).is_some() {
-                        self.note = Some("files: edit".into());
-                    }
-                    return;
-                }
-                // Re-read current thread state and target role settings from disk so consent
-                // applies strictly to the displayed thread state and role settings.
+                // Re-read the state of the thread and the settings of the role, because consent
+                // applies only to what was displayed.
                 if self.world.refreshed_at().is_some() {
                     self.update_state(Some(&confirm.who));
                 }
-                let thread_folder = self.folder_of(Some(&confirm.who));
-                // Both roles matter: a restriction of the old role also adds permissions.
-                let same_settings = self
-                    .world
-                    .role_page(&confirm.to_role, thread_folder.as_deref())
-                    .is_ok_and(|page| page.settings == confirm.to_role_snapshot);
-                let same_increases = self
-                    .world
-                    .role_increases(
-                        &confirm.from_role,
-                        &confirm.to_role,
-                        thread_folder.as_deref(),
-                    )
-                    .is_ok_and(|increases| increases == confirm.increases);
-                if !same_settings || !same_increases {
-                    self.note = Some(format!(
-                        "Role {} changed since this confirmation was shown. Select the role again to review it.",
-                        if same_settings { &confirm.from_role } else { &confirm.to_role }
-                    ));
-                    return;
-                }
+                let again = if confirm.files_change.is_some() {
+                    "Press Shift-Tab again to review it."
+                } else {
+                    "Select the role again to review it."
+                };
                 let Some(agent) = self.m.get(&confirm.who) else {
                     self.note = Some(format!("{} no longer exists.", confirm.who));
                     return;
@@ -1739,35 +1697,43 @@ impl App {
                     || records_changed
                 {
                     self.note = Some(format!(
-                        "{} changed since this confirmation was shown. Select the role again to review it.",
+                        "{} changed since this confirmation was shown. {again}",
                         agent.name
                     ));
                     return;
                 }
-                // Preserve any unsent non-command draft so the user can review and send it.
-                let carried_draft = self
-                    .drafts
-                    .get(&confirm.who)
-                    .map(|e| e.text.clone())
-                    .filter(|t| !t.trim().is_empty() && !picture::is_command(t));
-                let act = Act::Fork {
-                    who: confirm.who.clone(),
-                    name: String::new(),
-                    role: Some(confirm.to_role.clone()),
-                    before: None,
-                };
-                if let Some(Act::Fork { name, .. }) = self.act(act) {
-                    if carried_draft.is_some() {
-                        if let Some(old_editor) = self.drafts.get_mut(&confirm.who) {
-                            *old_editor = Editor::default();
+                let (change, done) = match &confirm.files_change {
+                    Some(change) => (change.clone(), "files: edit".to_string()),
+                    None => {
+                        let folder = self.folder_of(Some(&confirm.who));
+                        let same_settings = self
+                            .world
+                            .role_page(&confirm.to_role, folder.as_deref())
+                            .is_ok_and(|page| page.settings == confirm.to_role_snapshot);
+                        let same_increases = self
+                            .role_change_increases(&confirm.who, &confirm.to_role)
+                            .is_ok_and(|increases| increases == confirm.increases);
+                        if !same_settings || !same_increases {
+                            self.note = Some(format!(
+                                "Role {} changed since this confirmation was shown. {again}",
+                                confirm.to_role
+                            ));
+                            return;
                         }
+                        (
+                            format!("role={}", confirm.to_role),
+                            format!("Changed to role {} in place.", confirm.to_role),
+                        )
                     }
-                    self.go(Destination::Talk(name.clone()));
-                    if let Some(draft) = carried_draft {
-                        self.editor().set(&draft);
-                    }
-                    let _ = &name;
-                    self.note = Some(format!("Changed to role {} in place.", confirm.to_role));
+                };
+                // The thread and its draft stay in place.
+                let act = Act::SetThread {
+                    who: confirm.who.clone(),
+                    changes: vec![change],
+                    after: confirm.thread_records,
+                };
+                if self.act(act).is_some() {
+                    self.note = Some(done);
                 }
             }
             _ => {
@@ -2423,7 +2389,7 @@ mod tests {
         };
         let folder = Some("~/work");
         let change = ["commands can change this directory".to_string()];
-        let (esc, msg) = describe_role_transition(Some(&look), &edit, &change, folder);
+        let (esc, msg) = describe_role_transition(Files::Read, &edit, &change, folder);
         assert!(esc, "look -> edit must flag escalation: {msg}");
         assert!(
             msg.contains("can change") && msg.contains("~/work"),
@@ -2431,15 +2397,15 @@ mod tests {
         );
 
         let read = ["commands can read this directory".to_string()];
-        let (esc, msg) = describe_role_transition(Some(&talk), &look, &read, folder);
+        let (esc, msg) = describe_role_transition(Files::None, &look, &read, folder);
         assert!(esc, "talk -> look must flag escalation: {msg}");
         assert!(msg.contains("can read"), "{msg}");
 
-        let (esc, msg) = describe_role_transition(Some(&edit), &look, &[], folder);
+        let (esc, msg) = describe_role_transition(Files::Change, &look, &[], folder);
         assert!(!esc, "edit -> look narrows permissions: {msg}");
         assert!(msg.contains("read-only"), "{msg}");
 
-        let (esc, msg) = describe_role_transition(Some(&look), &talk, &[], folder);
+        let (esc, msg) = describe_role_transition(Files::Read, &talk, &[], folder);
         assert!(!esc, "look -> talk narrows permissions: {msg}");
         assert!(msg.contains("Removes file access"), "{msg}");
     }

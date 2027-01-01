@@ -1567,6 +1567,31 @@ fn read_only_thread_can_continue_in_a_writable_fork() {
 
 // DESIGN.md PERM-09
 #[test]
+fn preview_of_a_role_compares_it_with_the_recorded_access_of_the_thread() {
+    let (url, _) = serve(vec![says("one")]);
+    let home = Home::new(&url);
+    only_reads(&home, &["mock"]);
+    assert_eq!(home.skein(&["ask", "-n", "x", "q"]).0, 0);
+    let role = home.skein(&["set", "x", "-j"]).1;
+    let role = serde_json::from_str::<Value>(&role).unwrap()["role"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(home.skein(&["set", "x", "files=none"]).0, 0);
+    // The thread keeps the name of its role, so a comparison of role names would find nothing.
+    let change = format!("role={role}");
+    let (code, out, err) = home.skein(&["set", "--preview", "-j", "x", &change]);
+    assert_eq!(code, 0, "{err}");
+    let preview: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        preview["adds_permissions"],
+        json!(["commands can read this directory"]),
+        "{preview}"
+    );
+}
+
+// DESIGN.md PERM-09
+#[test]
 fn set_preview_lists_increases_without_recording_them() {
     let (url, _) = serve(vec![says("one")]);
     let home = Home::new(&url);

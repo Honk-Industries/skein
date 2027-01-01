@@ -11,6 +11,7 @@ use crate::event::{
 use std::cell::RefCell;
 use std::rc::Rc;
 
+#[derive(Default)]
 struct SharedState {
     events: Vec<Event>,
     actions: Vec<PerformedAct>,
@@ -22,7 +23,8 @@ struct SharedState {
     role_page: RolePage,
     role_preview: RolePreview,
     set_preview: SetPreview,
-    role_increases: Result<Vec<String>, String>,
+    /// The thread changes that were compared with the recorded access.
+    previewed: Vec<Vec<String>>,
     role_saves: Vec<(String, Vec<String>)>,
     allowed_grants: Vec<(String, String)>,
     fail_act: Option<String>,
@@ -32,33 +34,6 @@ struct SharedState {
     drafts: HashMap<String, String>,
     folder: Option<String>,
     diff: Diff,
-}
-
-impl Default for SharedState {
-    fn default() -> Self {
-        Self {
-            events: Vec::new(),
-            actions: Vec::new(),
-            acts_seen: Vec::new(),
-            routes: Vec::new(),
-            disallowed_routes: Vec::new(),
-            granting_role: String::new(),
-            roles: Vec::new(),
-            role_page: RolePage::default(),
-            role_preview: RolePreview::default(),
-            set_preview: SetPreview::default(),
-            role_increases: Ok(Vec::new()),
-            role_saves: Vec::new(),
-            allowed_grants: Vec::new(),
-            fail_act: None,
-            fail_draft: None,
-            mcp: McpPage::default(),
-            mcp_actions: Vec::new(),
-            drafts: HashMap::new(),
-            folder: None,
-            diff: Diff::default(),
-        }
-    }
 }
 
 struct MockWorld {
@@ -148,9 +123,10 @@ impl World for MockWorld {
     fn preview_set(
         &self,
         _who: &str,
-        _changes: &[String],
+        changes: &[String],
         _after: Option<u64>,
     ) -> Result<SetPreview, String> {
+        self.state.borrow_mut().previewed.push(changes.to_vec());
         Ok(self.state.borrow().set_preview.clone())
     }
 
@@ -162,15 +138,6 @@ impl World for MockWorld {
         _prune: bool,
     ) -> Result<RolePreview, String> {
         Ok(self.state.borrow().role_preview.clone())
-    }
-
-    fn role_increases(
-        &self,
-        _from: &str,
-        _to: &str,
-        _folder: Option<&str>,
-    ) -> Result<Vec<String>, String> {
-        self.state.borrow().role_increases.clone()
     }
 
     fn set_role(
@@ -807,7 +774,11 @@ fn role_escalation_and_batch_save_enforce_confirmation_and_stale_state_guards() 
             role_choice_fixture("talk", Files::None, "no files"),
         ],
         role_page: editable_role_page("20 requests"),
-        role_increases: Ok(vec!["commands can change this directory".into()]),
+        set_preview: SetPreview {
+            changed: true,
+            adds_permissions: vec!["commands can change this directory".into()],
+            ..SetPreview::default()
+        },
         role_preview: RolePreview {
             adds_permissions: vec!["commands can change this directory".into()],
             is_user_role: true,
@@ -1856,7 +1827,11 @@ fn role_menu_in_a_thread_lists_increases_before_it_changes_the_thread() {
             role_choice_fixture("review", Files::Read, "reads files"),
         ],
         role_page: editable_role_page("20 requests"),
-        role_increases: Ok(vec!["commands can change this directory".into()]),
+        set_preview: SetPreview {
+            changed: true,
+            adds_permissions: vec!["commands can change this directory".into()],
+            ..SetPreview::default()
+        },
         ..SharedState::default()
     }));
     let mut app = App::headless(
@@ -1874,6 +1849,8 @@ fn role_menu_in_a_thread_lists_increases_before_it_changes_the_thread() {
     send_text(&mut app, "Apply the fix now");
     select(&mut app, "edit");
     assert!(state.borrow().acts_seen.is_empty(), "changed at once");
+    // The access of the thread can differ from that of its role, so the thread is compared.
+    assert_eq!(state.borrow().previewed, [["role=edit".to_string()]]);
     let shown = bottom_flat(&app);
     assert!(
         shown.contains("Permission increase: commands can change this directory")
@@ -1898,11 +1875,14 @@ fn role_menu_in_a_thread_lists_increases_before_it_changes_the_thread() {
     assert!(
         matches!(
             state.borrow().acts_seen.as_slice(),
-            [Act::Fork { role: Some(r), .. }] if r == "review"
+            [Act::SetThread { who, changes, .. }]
+                if who == "look-thread" && changes == &["role=review".to_string()]
         ),
         "{:?}",
         state.borrow().acts_seen
     );
+    assert!(matches!(app.destination(), Destination::Talk(who) if who == "look-thread"));
+    assert_eq!(app.line(), "Apply the fix now");
 }
 
 // DESIGN.md PERM-09
