@@ -23,6 +23,7 @@ Relevant DESIGN.md guarantees:
     workers, final-answer return, route limits, worker termination)
 """
 
+import hashlib
 import json
 import os
 import shutil
@@ -8268,9 +8269,17 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(list(lead.glob("delegate-*.json")), [])
 
 
-    def make_changes_fixture(self, files, extra_roles=None):
+    def make_changes_fixture(self, files, extra_roles=None,
+                             write_rels=None):
         lead, dirs = self.new_lead(("work",))
         work = dirs["work"]
+        for name in files:
+            (work / name).parent.mkdir(parents=True, exist_ok=True)
+        write_roots = (
+            [work / rel for rel in write_rels]
+            if write_rels is not None
+            else [work]
+        )
         config = lead / "config"
         self.write_config_route(config)
         self.write_role(
@@ -8280,7 +8289,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 "routes": ["mock"],
                 "auto_delegate": True,
                 "delegate_roles": ["builder", "builder2"],
-                "view": self.view([work], [work], timeout_seconds=10),
+                "view": self.view([work], write_roots, timeout_seconds=10),
                 "limits": {
                     "max_requests": 8,
                     "max_tool_calls": 6,
@@ -8295,7 +8304,8 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 role,
                 {
                     "routes": ["mock"],
-                    "view": self.view([work], [work], timeout_seconds=10),
+                    "view": self.view([work], write_roots,
+                                      timeout_seconds=10),
                     "limits": {
                         "max_requests": 5,
                         "max_tool_calls": 4,
@@ -8305,6 +8315,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             )
         for name, content in files.items():
             path = work / name
+            path.parent.mkdir(parents=True, exist_ok=True)
             if isinstance(content, tuple) and content[0] == "symlink":
                 path.symlink_to(content[1])
             else:
@@ -8365,6 +8376,639 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             return {"ok": False, "error": lines[0][4:]}
         self.assertEqual(lines[0], "OK", out.stdout)
         return {"ok": True, "messages": lines[1:]}
+
+    def change_terms_record(self, work):
+        return {
+            "kind": "terms",
+            "folder": str(work),
+            "reads": [str(work)],
+            "writes": [str(work)],
+            "route": {
+                "name": "mock",
+                "base_url": "http://127.0.0.1:9/v1",
+                "model": "mock",
+                "billing": "local",
+            },
+        }
+
+    def change_saved(self, content, mode):
+        return {
+            "blob": hashlib.sha256(content).hexdigest(),
+            "len": len(content),
+            "mode": mode,
+        }
+
+    def change_entry(self, path, before, after):
+        return {
+            "path": str(path),
+            "before": before,
+            "after": after,
+            "added": 0,
+            "removed": 0,
+            "patch": "",
+        }
+
+    def change_blob(self, lead, content):
+        blobs = lead / "blobs"
+        blobs.mkdir(exist_ok=True)
+        blob = blobs / hashlib.sha256(content).hexdigest()
+        blob.write_bytes(content)
+        blob.chmod(0o600)
+
+    def write_crafted_journal(self, lead, records):
+        path = lead / "crafted-records.json"
+        path.write_text(json.dumps(records))
+        subprocess.run(
+            [str(DIFF), "make-records", str(lead), str(path)],
+            check=True,
+            stdout=subprocess.DEVNULL,
+        )
+
+    def undo_with_both(self, build):
+        results = {}
+        for name in ("cobol", "rust"):
+            lead, dirs = self.new_lead(("work",))
+            work = dirs["work"]
+            build(lead, work)
+            if name == "cobol":
+                undo = self.run_changes_probe(lead)
+            else:
+                out = subprocess.run(
+                    [str(DIFF), "changes-undo", str(lead)],
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                ).stdout
+                undo = json.loads(out)
+            journal = self.rust_read(lead)
+            undone = []
+            for rec in journal["records"]:
+                if rec["kind"] != "undone":
+                    continue
+                undone.append(
+                    {
+                        "asked": rec["asked"],
+                        "commands": rec["commands"],
+                        "files": sorted(
+                            str(Path(p).relative_to(work))
+                            for p in rec["files"]
+                        ),
+                    }
+                )
+            files = {}
+            for path in sorted(work.iterdir()):
+                if path.is_symlink():
+                    files[path.name] = ("link", str(path.readlink()))
+                elif path.is_file():
+                    files[path.name] = ("file", path.read_text())
+            results[name] = {
+                "ok": undo["ok"],
+                "error": undo.get("error", ""),
+                "undone": undone,
+                "files": files,
+            }
+        return results
+
+    def test_lead_loop_changes_crafted_turn_grouping_matches_rust(self):
+        old = b"old\n"
+        new = b"new\n"
+        other = b"other\n"
+        changed = b"changed\n"
+
+        def note_unanswered(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "original task"},
+                    {"kind": "say", "text": "steer", "note": "n1"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def note_answered(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            b = work / "b.txt"
+            b.write_bytes(changed)
+            mode_b = b.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                    {
+                        "kind": "intent",
+                        "id": "m1",
+                        "effect": {
+                            "effect": "model",
+                            "base_url": "http://127.0.0.1:9/v1",
+                            "system": None,
+                            "params": {"model": "mock"},
+                            "request_sha256": "abc",
+                            "reserved": 0,
+                        },
+                    },
+                    {
+                        "kind": "receipt",
+                        "id": "m1",
+                        "duration_ms": 1,
+                        "outcome": {
+                            "outcome": "model",
+                            "status": "completed",
+                            "http_status": 200,
+                            "response_provider": None,
+                            "response_model": None,
+                            "response_id": None,
+                            "prompt_tokens": 1,
+                            "cached_tokens": None,
+                            "completion_tokens": 1,
+                            "reasoning_tokens": None,
+                            "billing": {
+                                "status": "settled",
+                                "cost_picos": 1000000000,
+                            },
+                            "text": "done",
+                            "tool_calls": [],
+                            "raw": "{}",
+                            "error": None,
+                        },
+                    },
+                    {"kind": "say", "text": "steer", "note": "n1"},
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(other, mode_b),
+                                self.change_saved(changed, mode_b),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def empty_changed(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {"kind": "changed", "id": "c0", "files": []},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def merge_doubt(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(changed)
+            mode = a.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(other, mode),
+                                self.change_saved(changed, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def for_lead(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "lead task", "by": "lead"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def recorded_doubt(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "doubt": "changes may be incomplete",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        for case, build in (
+            ("note-unanswered", note_unanswered),
+            ("note-answered", note_answered),
+            ("empty-changed", empty_changed),
+            ("merge-doubt", merge_doubt),
+            ("recorded-doubt", recorded_doubt),
+            ("for-lead", for_lead),
+        ):
+            with self.subTest(case=case):
+                results = self.undo_with_both(build)
+                self.assertEqual(
+                    results["cobol"]["ok"], results["rust"]["ok"],
+                    results,
+                )
+                self.assertEqual(
+                    results["cobol"]["undone"], results["rust"]["undone"],
+                    results,
+                )
+                self.assertEqual(
+                    results["cobol"]["files"], results["rust"]["files"],
+                    results,
+                )
+                if case == "note-unanswered":
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["asked"],
+                        "original task",
+                    )
+                elif case == "note-answered":
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["asked"], "steer"
+                    )
+                elif case == "empty-changed":
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["commands"],
+                        ["c0", "c1"],
+                    )
+                elif case == "merge-doubt":
+                    self.assertFalse(results["cobol"]["ok"])
+                    self.assertEqual(
+                        results["cobol"]["files"]["a.txt"][1], "changed\n"
+                    )
+                elif case == "recorded-doubt":
+                    self.assertFalse(results["cobol"]["ok"])
+                    self.assertEqual(
+                        results["cobol"]["files"]["a.txt"][1], "new\n"
+                    )
+                elif case == "for-lead":
+                    self.assertFalse(results["cobol"]["ok"])
+                    self.assertIn(
+                        "only be undone in the lead's thread",
+                        results["cobol"]["error"],
+                    )
+
+    def test_lead_loop_changes_crafted_rejects_bad_paths_and_blobs(self):
+        old = b"old\n"
+        new = b"new\n"
+
+        def outside_root(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                "/etc/passwd",
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def dotdot_path(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            sneaky = work / "sub" / ".." / "a.txt"
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                sneaky,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def bad_blob(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            before = self.change_saved(old, mode)
+            before["blob"] = "../" + "a" * 61
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                before,
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def non_hex_blob(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            before = self.change_saved(old, mode)
+            before["blob"] = "g" * 64
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                before,
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        for case, build in (
+            ("outside-root", outside_root),
+            ("dotdot-path", dotdot_path),
+            ("bad-blob", bad_blob),
+            ("non-hex-blob", non_hex_blob),
+        ):
+            with self.subTest(case=case):
+                results = self.undo_with_both(build)
+                self.assertFalse(results["cobol"]["ok"], results)
+                self.assertFalse(results["rust"]["ok"], results)
+                self.assertEqual(results["cobol"]["undone"], [], results)
+                self.assertEqual(results["rust"]["undone"], [], results)
+                self.assertEqual(
+                    results["cobol"]["files"], results["rust"]["files"],
+                    results,
+                )
+
+        # A hidden path is refused even if a crafted journal names it.
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        secret = work / ".env"
+        secret.write_bytes(new)
+        mode = secret.stat().st_mode
+        self.change_blob(lead, old)
+        self.write_crafted_journal(
+            lead,
+            [
+                self.change_terms_record(work),
+                {"kind": "say", "text": "do it"},
+                {
+                    "kind": "changed",
+                    "id": "c1",
+                    "files": [
+                        self.change_entry(
+                            secret,
+                            self.change_saved(old, mode),
+                            self.change_saved(new, mode),
+                        )
+                    ],
+                },
+            ],
+        )
+        undo = self.run_changes_probe(lead)
+        self.assertFalse(undo["ok"], undo)
+        self.assertEqual(secret.read_bytes(), new)
+        self.assertFalse(
+            any(
+                rec["kind"] == "undone"
+                for rec in self.rust_read(lead)["records"]
+            )
+        )
+
+    def test_lead_loop_changes_overlapping_writable_roots(self):
+        lead, work, config = self.make_changes_fixture(
+            {"a.txt": "old-a\n", "sub/keep.txt": "keep\n"},
+            write_rels=("", "sub"),
+        )
+        task = "lead changes overlapping roots"
+        Handler.reset(
+            self.delegate_script(
+                task,
+                [("builder", "builder", "change a",
+                  "printf 'new-a\\n' > a.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        changed = [
+            rec for rec in self.rust_read(lead)["records"]
+            if rec["kind"] == "changed"
+        ]
+        self.assertEqual(len(changed), 1)
+        self.assertEqual(
+            [Path(f["path"]).relative_to(work).as_posix()
+             for f in changed[0]["files"]],
+            ["a.txt"],
+        )
+        undo = self.run_changes_probe(lead)
+        self.assertTrue(undo["ok"], undo)
+        self.assertEqual((work / "a.txt").read_text(), "old-a\n")
+        self.assertEqual((work / "sub/keep.txt").read_text(), "keep\n")
+
+    def test_lead_loop_changes_git_ancestor_fails_closed(self):
+        lead, work, config = self.make_changes_fixture(
+            {"sub/a.txt": "old\n"},
+            write_rels=("sub",),
+        )
+        (work / ".git").mkdir()
+        task = "lead changes git ancestor"
+        Handler.reset(
+            self.delegate_script(
+                task,
+                [("builder", "builder", "change a",
+                  "printf 'new\\n' > sub/a.txt")],
+            )
+        )
+        out = self.run_worker(self.lead_job(lead, work, config, task))
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(Handler.seen_for("change a"), [])
+        records = self.rust_read(lead)["records"]
+        tool = next(
+            rec["outcome"] for rec in records
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertIn(
+            "not_run: not_ported: git repository change tracking",
+            tool["error"],
+        )
+        self.assertFalse(any(rec["kind"] == "changed" for rec in records))
+
+    def test_lead_loop_changes_not_kept_appends_to_tool_error(self):
+        lead, work, config = self.make_changes_fixture({"a.txt": "old\n"})
+        task = "lead changes not kept"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "builder",
+                                                "task": "change files",
+                                                "role": "builder",
+                                                "model": "mock",
+                                                "changes": True,
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    )
+                ]
+            }
+        )
+        script = lead / "fake-orchestrator.py"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "from pathlib import Path\n"
+            f"Path({str(work / '.git')!r}).mkdir()\n"
+        )
+        script.chmod(0o755)
+        job = self.lead_job(lead, work, config, task)
+        job["orchestrator"] = str(script)
+        out = self.run_worker(job)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        records = self.rust_read(lead)["records"]
+        tool = next(
+            rec["outcome"] for rec in records
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        self.assertFalse(tool["ran"], tool)
+        self.assertIn("no_answer: no subagent finished", tool["error"])
+        self.assertIn(
+            "; changes_not_kept: not_ported: git repository change tracking",
+            tool["error"],
+        )
 
     def test_lead_loop_changes_record_and_undo(self):
         lead, work, config = self.make_changes_fixture(

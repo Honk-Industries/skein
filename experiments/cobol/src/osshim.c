@@ -886,9 +886,12 @@ int sp_lstat_exists(const char *path, int *path_len, int *exists) {
     if (!p) return ENOMEM;
     memcpy(p, path, (size_t)*path_len); p[*path_len] = 0;
     struct stat st;
-    *exists = lstat(p, &st) == 0 ? 1 : 0;
+    int rc = lstat(p, &st);
+    int e = errno;
+    *exists = rc == 0 ? 1 : 0;
     free(p);
-    return 0;
+    if (rc == 0 || e == ENOENT || e == ENOTDIR) return 0;
+    return e;
 }
 
 /*

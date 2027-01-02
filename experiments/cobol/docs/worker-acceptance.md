@@ -72,7 +72,7 @@ and kills its shared process group.
 
 ## Automated evidence
 
-`tests/test_worker_acceptance.py` contains 83 deterministic, loopback-only
+`tests/test_worker_acceptance.py` contains 89 deterministic, loopback-only
 tests:
 
 | Area | Tests |
@@ -94,7 +94,7 @@ tests:
 | Final-answer instruction | `test_answer_now_injects_final_instruction_on_last_request`, `test_answer_now_tool_refusal_and_request_limit_end`, `test_answer_now_spare_request_with_tool_choice_none`, `test_answer_now_spare_request_tool_calls_again_request_limit`, `test_answer_now_tool_refusal_wall_time_limit_detail`, `test_answer_now_by_wall_time_reserve` |
 | Context shortening | `test_automatic_context_shortening_shortens_older_tool_output`, `test_automatic_shortening_threshold_noop`, `test_automatic_shortening_saving_filter_noop`, `test_route_context_fields_validation` |
 | Genuine lead model loop | `test_lead_loop_delegates_and_continues`, `test_lead_loop_writable_specialist_intersection`, `test_lead_loop_delegate_not_offered`, `test_lead_loop_delegate_denied_and_malformed_continue`, `test_lead_loop_helper_cannot_delegate`, `test_lead_loop_shared_subagent_budget`, `test_lead_loop_continuation_restart`, `test_lead_loop_continuation_rejects_changed_settings`, `test_lead_loop_cancellation_stops_delegated_batch`, `test_lead_loop_cancellation_drains_large_result`, `test_lead_loop_lead_death_stops_helper`, `test_lead_loop_requires_lead_journal`, `test_lead_loop_spawn_failure_cleans_config`, `test_lead_loop_result_failure_fails_closed`, `test_lead_loop_zero_accounting_result_continues`, `test_lead_loop_cumulative_accounting_overflow_fails_closed`, `test_lead_loop_not_sent_round_limit`, `test_production_worker_rejects_synthetic_direct`, `test_production_worker_rejects_synthetic_direct_lead_mode`, `test_lead_loop_self_hosting_cobol_build_and_review` |
-| Change snapshots and undo | `test_lead_loop_changes_record_and_undo`, `test_lead_loop_changes_undo_matches_rust_undo`, `test_lead_loop_changes_undo_refuses_modified_since`, `test_lead_loop_changes_undo_missing_blob_fails`, `test_lead_loop_changes_undo_merges_commands_and_symlink`, `test_lead_loop_changes_undo_turn_by_turn`, `test_lead_loop_changes_exclude_secrets_and_reject_git` |
+| Change snapshots and undo | `test_lead_loop_changes_record_and_undo`, `test_lead_loop_changes_undo_matches_rust_undo`, `test_lead_loop_changes_undo_refuses_modified_since`, `test_lead_loop_changes_undo_missing_blob_fails`, `test_lead_loop_changes_undo_merges_commands_and_symlink`, `test_lead_loop_changes_undo_turn_by_turn`, `test_lead_loop_changes_exclude_secrets_and_reject_git`, `test_lead_loop_changes_undo_refusal_matches_rust`, `test_lead_loop_changes_crafted_turn_grouping_matches_rust`, `test_lead_loop_changes_crafted_rejects_bad_paths_and_blobs`, `test_lead_loop_changes_overlapping_writable_roots`, `test_lead_loop_changes_git_ancestor_fails_closed`, `test_lead_loop_changes_not_kept_appends_to_tool_error` |
 
 `tests/test_self_hosting_workloads.py` adds 5 deterministic mock self-hosting
 workloads:

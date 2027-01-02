@@ -905,3 +905,25 @@ self-hosting commits found material gaps. The fixes add:
   text, subagents, and the lead `Changed` record with content blobs; corrected
   RSS prose; and differential undo coverage for symlink restoration and refusal
   parity.
+
+
+## Change-tracking review follow-up and regression tests (2027-01-01)
+
+Follow-up review work added:
+
+- `Changed.doubt` parsing and preflight ordering matching Rust: recorded doubt
+  refuses undo only while files still need restoring.
+- Exact `.cargo/credentials*` copy-name handling using the shared copy-mark
+  rules, and fail-closed `lstat` errors in the `.git` ancestor check.
+- Correct `for_lead` and merge-doubt diagnostics, and negative saved-file
+  length/mode rejection.
+- Regression tests for crafted-journal turn grouping (`note` while unanswered,
+  `note` after an answer, empty `Changed`, merge doubt, recorded doubt,
+  `for_lead`), invalid paths/blob identifiers, overlapping writable roots,
+  `.git` ancestors, and `changes_not_kept` appended to an existing tool error.
+- **301 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 89 worker acceptance tests and the earlier suites.
+- Production source: 50,202 COBOL lines + 2,174 C lines = 52,376 lines
+  (C shims 4.2%). Tests/harness: 2,094 COBOL probe lines + 136 C shim probe
+  lines, 20,589 Python test lines, 3,079 benchmark lines, 1,639 Rust
+  differential harness lines; total 27,537 lines.

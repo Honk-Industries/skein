@@ -15,9 +15,8 @@ Each sample asserts the worker exit status, mock request counts, Rust
 lead model billing/status/final text, lead tool receipts, subagent
 states/answers/requests/costs, the lead `Changed` record with content blobs,
 tool resource usage, the updated `hello.cob` source, and the compiled binary
-output. Each
-model request reports `$0.000001`; real paid cost is `$0`. Five repetitions
-are recorded per scenario. Wall time covers the lead worker process for one
+output. Each model request reports `$0.000001`; real paid cost is `$0`. Five
+repetitions are recorded per scenario. Wall time covers the lead worker process for one
 turn; RSS is the macOS `/usr/bin/time -l` maximum resident set size across
 the process and its waited-for children.
 

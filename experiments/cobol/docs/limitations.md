@@ -96,10 +96,10 @@ wait fallback.
   writer. The Rust reader and request reconstruction validate the journals.
 - Lead-side change tracking (`src/changes.cob`) records writable delegate
   batches only, with a 512-file/1 MiB-per-file bound. It has no Git `ls-files`,
-  ignored/lost reporting, `NotCopied`, crash recovery/`doubt`, folder locks,
-  patch text or added/removed counts, or subagent-thread/`exec` change records;
-  secret/protected paths are excluded and Git repositories fail closed. See
-  `docs/change-tracking.md`.
+  ignored/lost reporting, `NotCopied`, crash recovery, folder locks, patch text
+  or added/removed counts, or subagent-thread/`exec` change records;
+  secret/protected paths are excluded, recorded/merge `doubt` is handled, and
+  Git repositories fail closed. See `docs/change-tracking.md`.
 - The COBOL worker is not the full Rust worker engine. It supports `exec` and,
   in lead mode, the `delegate` tool (no MCP, custom, web, search, or clarify
   tools; non-lead workers reject `delegate` as unsupported, matching Rust).
@@ -114,9 +114,11 @@ wait fallback.
   stop the turn with a `subagent_accounting_unknown` limit `End`, so later
   delegation cannot exceed shared budgets. Valid zero-valued request/search
   results continue normally. Lead continuation validates recorded role,
-  route, folder, view equality and journal tail before appending. The lead loop does not record lead-side change snapshots for
-  writable subagents, does not clamp worker view timeout/output bounds to the
-  lead role view, and does not enforce spending thresholds. It computes
+  route, folder, view equality and journal tail before appending. The lead loop
+  records bounded lead-side change snapshots and undo for writable delegate
+  batches (gaps in `docs/change-tracking.md`), does not clamp worker view
+  timeout/output bounds to the lead role view, and does not enforce spending
+  thresholds. It computes
   context usage and automatically appends `Shortened` records before model
   requests when route `context_tokens`/`shorten_at` thresholds are reached,
   using differential `journal::newest` selection, the `at / 10` output filter,
@@ -262,9 +264,9 @@ wait fallback.
   rather than assumed ready). Route parse diagnostics retain semantic wording
   rather than serde line/column text.
 - Still not ported: subscription/Claude Code and priced-route offer readiness,
-  credential-file validation, lead-side change snapshots for writable
-  subagents, view timeout/output clamping to the lead role view, stop-threshold
-  enforcement, and UI/editing helpers. See `docs/role-resolution-plan.md`.
+  credential-file validation, bounded change-tracking gaps, view timeout/output
+  clamping to the lead role view, stop-threshold enforcement, and UI/editing
+  helpers. See `docs/role-resolution-plan.md`.
   Lead mode loads route files by name from `config_dir`; non-lead synthetic
   jobs still accept a direct route object, and worker role policy uses supplied
   `route_name`/`billing` rather than loading route files, deriving project

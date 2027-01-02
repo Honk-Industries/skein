@@ -94,6 +94,7 @@
        01 SB-HID-PREV-KEY PIC S9(4) COMP-5.
        01 SB-HID-CUR-KEY PIC S9(4) COMP-5.
        01 SB-HID-K PIC S9(9) COMP-5.
+       01 SB-HID-CARGO-RESTLEN PIC S9(9) COMP-5.
        01 SB-C1 PIC X(4096).
        01 SB-C1LEN PIC S9(9) COMP-5.
        01 SB-C2 PIC X(4096).
@@ -579,10 +580,39 @@
                  END-IF
                  IF SB-HID-HAS-PREV = 1 AND
                     SB-HID-PREVLEN = 6 AND
-                    SB-HID-PREV(1:6) = ".cargo" AND
-                    SB-LOWERLEN >= 11
-                    IF SB-LOWER(1:11) = "credentials"
-                       MOVE 1 TO L-HIDDEN-FLAG
+                    SB-HID-PREV(1:6) = ".cargo"
+                    IF SB-LOWERLEN >= 17 AND
+                       SB-LOWER(1:17) = "credentials.toml"
+                       COMPUTE SB-HID-CARGO-RESTLEN =
+                          SB-LOWERLEN - 17
+                       MOVE 0 TO SB-RESTLEN
+                       MOVE SPACES TO SB-REST
+                       IF SB-HID-CARGO-RESTLEN > 0
+                          MOVE SB-LOWER(18:SB-HID-CARGO-RESTLEN)
+                            TO SB-REST(1:SB-HID-CARGO-RESTLEN)
+                          MOVE SB-HID-CARGO-RESTLEN TO SB-RESTLEN
+                       END-IF
+                       PERFORM SB-IS-COPY
+                       IF SB-MATCH = 1
+                          MOVE 1 TO L-HIDDEN-FLAG
+                       END-IF
+                    ELSE
+                       IF SB-LOWERLEN >= 11 AND
+                          SB-LOWER(1:11) = "credentials"
+                          COMPUTE SB-HID-CARGO-RESTLEN =
+                             SB-LOWERLEN - 11
+                          MOVE 0 TO SB-RESTLEN
+                          MOVE SPACES TO SB-REST
+                          IF SB-HID-CARGO-RESTLEN > 0
+                             MOVE SB-LOWER(12:SB-HID-CARGO-RESTLEN)
+                               TO SB-REST(1:SB-HID-CARGO-RESTLEN)
+                             MOVE SB-HID-CARGO-RESTLEN TO SB-RESTLEN
+                          END-IF
+                          PERFORM SB-IS-COPY
+                          IF SB-MATCH = 1
+                             MOVE 1 TO L-HIDDEN-FLAG
+                          END-IF
+                       END-IF
                     END-IF
                  END-IF
                  MOVE SB-LOWER TO SB-HID-PREV

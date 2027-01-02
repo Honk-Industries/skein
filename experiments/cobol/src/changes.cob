@@ -1286,9 +1286,11 @@
            END-IF
            IF CH-FOR-LEAD = 1
               MOVE 1 TO CH-FAIL
-              MOVE "changes that a subagent made for its lead can only "
-                TO CH-ERR
-              MOVE "be undone in the lead's thread" TO CH-ERR(50:32)
+              MOVE SPACES TO CH-ERR
+              STRING "changes that a subagent made for its lead "
+                "can only be undone in the lead's thread"
+                DELIMITED BY SIZE INTO CH-ERR
+              END-STRING
               EXIT PARAGRAPH
            END-IF
            PERFORM CH-READ-ASKED
@@ -1508,6 +1510,32 @@
            PERFORM CH-LOAD-RECORD
            IF CH-FAIL = 1
               EXIT PARAGRAPH
+           END-IF
+           MOVE CH-ROOT TO CH-NODE
+           MOVE "doubt" TO CH-KEY
+           MOVE 5 TO CH-KEYLEN
+           CALL "JSON-FIND" USING CH-NODE CH-KEY CH-KEYLEN CH-CHILD
+           IF CH-CHILD > 0
+              CALL "JSON-TYPE" USING CH-CHILD CH-TYPE
+              IF CH-TYPE = 3
+                 MOVE SPACES TO CH-JERR
+                 CALL "JSON-GET-STRING" USING CH-CHILD CH-STR
+                   1048576 CH-STRLEN CH-JERR
+                 IF CH-JERR NOT = SPACES
+                    MOVE 1 TO CH-FAIL
+                    MOVE "invalid changed record" TO CH-ERR
+                    EXIT PARAGRAPH
+                 END-IF
+                 IF CH-STRLEN > 0
+                    MOVE 1 TO CH-UNDO-DOUBT
+                 END-IF
+              ELSE
+                 IF CH-TYPE NOT = 7
+                    MOVE 1 TO CH-FAIL
+                    MOVE "invalid changed record" TO CH-ERR
+                    EXIT PARAGRAPH
+                 END-IF
+              END-IF
            END-IF
            MOVE CH-ROOT TO CH-NODE
            MOVE "files" TO CH-KEY
@@ -1896,7 +1924,7 @@
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-GET-INT" USING CH-CHILD CH-VAL CH-OK
-           IF CH-OK NOT = 1
+           IF CH-OK NOT = 1 OR CH-VAL < 0
               MOVE 1 TO CH-FAIL
               MOVE "invalid saved file length" TO CH-ERR
               EXIT PARAGRAPH
@@ -1911,7 +1939,7 @@
               EXIT PARAGRAPH
            END-IF
            CALL "JSON-GET-INT" USING CH-CHILD CH-VAL CH-OK
-           IF CH-OK NOT = 1
+           IF CH-OK NOT = 1 OR CH-VAL < 0
               MOVE 1 TO CH-FAIL
               MOVE "invalid saved file mode" TO CH-ERR
               EXIT PARAGRAPH
@@ -2113,13 +2141,6 @@
            EXIT.
 
        CH-UNDO-PREFLIGHT.
-           IF CH-UNDO-DOUBT = 1
-              MOVE 1 TO CH-FAIL
-              MOVE "undo is not possible: a file was modified between "
-                TO CH-ERR
-              MOVE "two commands that changed it" TO CH-ERR(51:34)
-              EXIT PARAGRAPH
-           END-IF
            MOVE 0 TO CH-UNDO-ANY
            PERFORM VARYING CH-I FROM 1 BY 1
               UNTIL CH-I > CH-CHANGE-COUNT OR CH-FAIL = 1
@@ -2174,6 +2195,17 @@
                  END-IF
               END-IF
            END-PERFORM
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           IF CH-UNDO-DOUBT = 1 AND CH-UNDO-ANY = 1
+              MOVE 1 TO CH-FAIL
+              MOVE SPACES TO CH-ERR
+              STRING "undo is not possible: a file was modified "
+                "between two commands that changed it"
+                DELIMITED BY SIZE INTO CH-ERR
+              END-STRING
+           END-IF
            EXIT.
 
        CH-CURRENT-MATCHES.
