@@ -46,6 +46,7 @@ ORCH = BUILD / "orchestrator"
 WORKER = BUILD / "worker"
 WORKER_PROD = BUILD / "worker_prod"
 CHANGES_PROBE = BUILD / "changes_probe"
+JOURNAL_WRITE_PROBE = BUILD / "journal_write_probe"
 DIFF_DIR = ROOT / "diff"
 DIFF = DIFF_DIR / "target/debug/skein-cobol-diff"
 ARGS_PREFIX = 'invalid_tool_arguments: expected {"command":"..."}: '
@@ -186,6 +187,24 @@ def build():
             str(ROOT / "tests/changes_probe.cob"),
             str(ROOT / "src/changes.cob"),
             str(ROOT / "src/sandbox.cob"),
+            str(ROOT / "src/journal_write.cob"),
+            str(ROOT / "src/journal.cob"),
+            str(ROOT / "src/json.cob"),
+            str(ROOT / "src/osshim.c"),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    subprocess.run(
+        [
+            "cobc",
+            "-x",
+            "-fixed",
+            "-Wcolumn-overflow",
+            "-o",
+            str(JOURNAL_WRITE_PROBE),
+            str(ROOT / "tests/journal_write_probe.cob"),
             str(ROOT / "src/journal_write.cob"),
             str(ROOT / "src/journal.cob"),
             str(ROOT / "src/json.cob"),
@@ -737,16 +756,22 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
 
     def wait_for_process(self, patterns, present=True, timeout=4.0):
         deadline = time.monotonic() + timeout
+        lines = []
         while time.monotonic() < deadline:
             ps = self.ps_text()
             found = [p for p in patterns if p in ps]
+            lines = [
+                line for line in ps.splitlines()
+                if any(p in line for p in found)
+            ]
             if present and len(found) == len(patterns):
                 return
             if not present and not found:
                 return
             time.sleep(0.05)
         self.fail(
-            f"process patterns present={present} not satisfied: {patterns}"
+            f"process patterns present={present} not satisfied: {patterns}; "
+            f"found={found}; lines={lines[:8]}"
         )
 
     def subagent(self, result, name):
@@ -4289,7 +4314,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         )
         task = "lead dies during tool execution"
         marker = "skeinlead-tool-" + uuid.uuid4().hex
-        command = f"sleep 1; printf x > marker.txt # {marker}"
+        command = f"sleep 1.07; printf x > marker.txt # {marker}"
         Handler.reset(
             {
                 task: [
@@ -4329,7 +4354,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         elapsed = time.monotonic() - began
         self.assertLess(elapsed, 2.0, "worker did not stop promptly")
         self.wait_for_process(
-            [marker, "sleep 1"], present=False, timeout=2.0
+            [marker, "sleep 1.07"], present=False, timeout=2.0
         )
         remaining = 1.2 - (time.monotonic() - observed)
         if remaining > 0:
@@ -4376,11 +4401,16 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         dead = subprocess.Popen(["sh", "-c", "exit 0"])
         dead.wait(timeout=5)
         marker = "skeinlead-other-" + uuid.uuid4().hex
-        other = subprocess.Popen(["sh", "-c", f"sleep 10 # {marker}"])
+        other = subprocess.Popen(
+            ["sh", "-c", f"sleep 10 # {marker}"],
+            start_new_session=True,
+        )
 
         def stop_other():
-            if other.poll() is None:
-                other.kill()
+            try:
+                os.killpg(other.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
             other.wait(timeout=5)
 
         self.addCleanup(stop_other)
@@ -8377,12 +8407,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertEqual(lines[0], "OK", out.stdout)
         return {"ok": True, "messages": lines[1:]}
 
-    def change_terms_record(self, work):
+    def change_terms_record(self, work, writes=None):
         return {
             "kind": "terms",
             "folder": str(work),
             "reads": [str(work)],
-            "writes": [str(work)],
+            "writes": writes if writes is not None else [str(work)],
             "route": {
                 "name": "mock",
                 "base_url": "http://127.0.0.1:9/v1",
@@ -8424,6 +8454,19 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             stdout=subprocess.DEVNULL,
         )
 
+    def normalize_undo_messages(self, messages):
+        normalized = []
+        for message in messages:
+            if message.startswith("already in previous state: "):
+                action = "already in previous state"
+                path = message[len("already in previous state: "):]
+            elif ": " in message:
+                action, path = message.split(": ", 1)
+            else:
+                action, path = message.split(" ", 1)
+            normalized.append((action, Path(path).name))
+        return normalized
+
     def undo_with_both(self, build):
         results = {}
         for name in ("cobol", "rust"):
@@ -8464,6 +8507,9 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             results[name] = {
                 "ok": undo["ok"],
                 "error": undo.get("error", ""),
+                "messages": self.normalize_undo_messages(
+                    undo.get("messages", [])
+                ),
                 "undone": undone,
                 "files": files,
             }
@@ -8687,12 +8733,178 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 ],
             )
 
+        def post_undone_changed(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            b = work / "b.txt"
+            b.write_bytes(changed)
+            mode_b = b.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                    {
+                        "kind": "undone",
+                        "files": [str(a)],
+                        "asked": "first",
+                        "commands": ["c1"],
+                    },
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(other, mode_b),
+                                self.change_saved(changed, mode_b),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def net_zero_merge(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            b = work / "b.txt"
+            b.write_bytes(other)
+            mode_b = b.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                    {"kind": "say", "text": "second"},
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(other, mode_b),
+                                self.change_saved(changed, mode_b),
+                            )
+                        ],
+                    },
+                    {
+                        "kind": "changed",
+                        "id": "c3",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(changed, mode_b),
+                                self.change_saved(other, mode_b),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def empty_doubt(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "doubt": "",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        def doubt_scoped(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            b = work / "b.txt"
+            b.write_bytes(changed)
+            mode_b = b.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "doubt": "earlier doubt",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                    {"kind": "say", "text": "second"},
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(other, mode_b),
+                                self.change_saved(changed, mode_b),
+                            )
+                        ],
+                    },
+                ],
+            )
+
         for case, build in (
             ("note-unanswered", note_unanswered),
             ("note-answered", note_answered),
             ("empty-changed", empty_changed),
             ("merge-doubt", merge_doubt),
             ("recorded-doubt", recorded_doubt),
+            ("post-undone-changed", post_undone_changed),
+            ("net-zero-merge", net_zero_merge),
+            ("empty-doubt", empty_doubt),
+            ("doubt-scoped", doubt_scoped),
             ("for-lead", for_lead),
         ):
             with self.subTest(case=case):
@@ -8707,6 +8919,11 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 )
                 self.assertEqual(
                     results["cobol"]["files"], results["rust"]["files"],
+                    results,
+                )
+                self.assertEqual(
+                    results["cobol"]["messages"],
+                    results["rust"]["messages"],
                     results,
                 )
                 if case == "note-unanswered":
@@ -8725,20 +8942,78 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     )
                 elif case == "merge-doubt":
                     self.assertFalse(results["cobol"]["ok"])
+                    self.assertIn("modified", results["cobol"]["error"])
+                    self.assertIn("modified", results["rust"]["error"])
                     self.assertEqual(
                         results["cobol"]["files"]["a.txt"][1], "changed\n"
                     )
                 elif case == "recorded-doubt":
                     self.assertFalse(results["cobol"]["ok"])
+                    self.assertIn(
+                        "changes may be incomplete",
+                        results["cobol"]["error"],
+                    )
+                    self.assertIn(
+                        "changes may be incomplete",
+                        results["rust"]["error"],
+                    )
                     self.assertEqual(
                         results["cobol"]["files"]["a.txt"][1], "new\n"
                     )
+                elif case == "post-undone-changed":
+                    self.assertEqual(
+                        results["cobol"]["undone"][-1]["asked"], ""
+                    )
+                    self.assertEqual(
+                        results["cobol"]["undone"][-1]["commands"], ["c2"]
+                    )
+                    self.assertEqual(
+                        results["cobol"]["undone"][-1]["files"], ["b.txt"]
+                    )
+                    self.assertEqual(
+                        results["cobol"]["files"]["a.txt"][1], "new\n"
+                    )
+                elif case == "net-zero-merge":
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["asked"], "first"
+                    )
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["commands"], ["c1"]
+                    )
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["files"], ["a.txt"]
+                    )
+                    self.assertEqual(
+                        results["cobol"]["files"]["b.txt"][1], "other\n"
+                    )
+                elif case == "empty-doubt":
+                    self.assertFalse(results["cobol"]["ok"])
+                    self.assertEqual(
+                        results["cobol"]["files"]["a.txt"][1], "new\n"
+                    )
+                elif case == "doubt-scoped":
+                    self.assertTrue(results["cobol"]["ok"])
+                    self.assertEqual(
+                        results["cobol"]["undone"][0]["asked"], "second"
+                    )
+                    self.assertEqual(
+                        results["cobol"]["files"]["a.txt"][1], "new\n"
+                    )
+                    self.assertEqual(
+                        results["cobol"]["files"]["b.txt"][1], "other\n"
+                    )
                 elif case == "for-lead":
                     self.assertFalse(results["cobol"]["ok"])
+                    self.assertEqual(
+                        results["cobol"]["error"], results["rust"]["error"]
+                    )
                     self.assertIn(
                         "only be undone in the lead's thread",
                         results["cobol"]["error"],
                     )
+                else:
+                    self.assertEqual(results["cobol"]["error"], "")
+                    self.assertEqual(results["rust"]["error"], "")
 
     def test_lead_loop_changes_crafted_rejects_bad_paths_and_blobs(self):
         old = b"old\n"
@@ -8859,6 +9134,20 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     results["cobol"]["files"], results["rust"]["files"],
                     results,
                 )
+                self.assertTrue(results["cobol"]["error"], results)
+                self.assertTrue(results["rust"]["error"], results)
+                if case in ("bad-blob", "non-hex-blob"):
+                    self.assertIn("blob", results["cobol"]["error"])
+                    self.assertIn("blob", results["rust"]["error"])
+                elif case == "outside-root":
+                    self.assertIn(
+                        "outside recorded writable roots",
+                        results["cobol"]["error"],
+                    )
+                elif case == "dotdot-path":
+                    self.assertIn(
+                        "invalid change path", results["cobol"]["error"]
+                    )
 
         # A hidden path is refused even if a crafted journal names it.
         lead, dirs = self.new_lead(("work",))
@@ -8887,6 +9176,7 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         )
         undo = self.run_changes_probe(lead)
         self.assertFalse(undo["ok"], undo)
+        self.assertIn("invalid change path", undo["error"])
         self.assertEqual(secret.read_bytes(), new)
         self.assertFalse(
             any(
@@ -8894,6 +9184,361 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 for rec in self.rust_read(lead)["records"]
             )
         )
+
+    def test_lead_loop_changes_crafted_turn_roots_matches_rust(self):
+        old = b"old\n"
+        new = b"new\n"
+        other = b"other\n"
+        changed = b"changed\n"
+
+        def snapshot_files(work):
+            files = {}
+            for path in sorted(work.rglob("*")):
+                if path.is_symlink():
+                    files[str(path.relative_to(work))] = (
+                        "link", str(path.readlink())
+                    )
+                elif path.is_file():
+                    files[str(path.relative_to(work))] = (
+                        "file", path.read_text()
+                    )
+            return files
+
+        def run_undos(build, count):
+            results = {}
+            for name in ("cobol", "rust"):
+                lead, dirs = self.new_lead(("work",))
+                work = dirs["work"]
+                build(lead, work)
+                undos = []
+                for _ in range(count):
+                    if name == "cobol":
+                        undo = self.run_changes_probe(lead)
+                    else:
+                        out = subprocess.run(
+                            [str(DIFF), "changes-undo", str(lead)],
+                            capture_output=True,
+                            text=True,
+                            check=True,
+                        ).stdout
+                        undo = json.loads(out)
+                    undos.append(undo)
+                journal = self.rust_read(lead)
+                undone = []
+                for rec in journal["records"]:
+                    if rec["kind"] != "undone":
+                        continue
+                    undone.append(
+                        {
+                            "asked": rec["asked"],
+                            "commands": rec["commands"],
+                            "files": sorted(
+                                str(Path(p).relative_to(work))
+                                for p in rec["files"]
+                            ),
+                        }
+                    )
+                results[name] = {
+                    "ok": [undo["ok"] for undo in undos],
+                    "errors": [undo.get("error", "") for undo in undos],
+                    "messages": [
+                        self.normalize_undo_messages(
+                            undo.get("messages", [])
+                        )
+                        for undo in undos
+                    ],
+                    "undone": undone,
+                    "files": snapshot_files(work),
+                }
+            return results
+
+        def roots_cleared_later(lead, work):
+            one = work / "one"
+            one.mkdir()
+            a = one / "a.txt"
+            a.write_bytes(new)
+            mode = a.stat().st_mode
+            self.change_blob(lead, old)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work, writes=[str(one)]),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode),
+                                self.change_saved(new, mode),
+                            )
+                        ],
+                    },
+                    self.change_terms_record(work, writes=[]),
+                ],
+            )
+
+        def roots_change_turns(lead, work):
+            one = work / "one"
+            two = work / "two"
+            one.mkdir()
+            two.mkdir()
+            a = one / "a.txt"
+            a.write_bytes(new)
+            mode_a = a.stat().st_mode
+            b = two / "b.txt"
+            b.write_bytes(changed)
+            mode_b = b.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work, writes=[str(one)]),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode_a),
+                                self.change_saved(new, mode_a),
+                            )
+                        ],
+                    },
+                    self.change_terms_record(work, writes=[str(two)]),
+                    {"kind": "say", "text": "second"},
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(other, mode_b),
+                                self.change_saved(changed, mode_b),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        with self.subTest(case="roots-cleared-later"):
+            results = run_undos(roots_cleared_later, 1)
+            self.assertEqual(results["cobol"]["ok"], [True], results)
+            self.assertEqual(results["rust"]["ok"], [True], results)
+            self.assertEqual(
+                results["cobol"]["undone"], results["rust"]["undone"],
+                results,
+            )
+            self.assertEqual(
+                results["cobol"]["files"], results["rust"]["files"],
+                results,
+            )
+            self.assertEqual(
+                results["cobol"]["messages"],
+                results["rust"]["messages"],
+                results,
+            )
+            self.assertEqual(
+                results["cobol"]["files"]["one/a.txt"][1], "old\n"
+            )
+
+        with self.subTest(case="roots-change-turns"):
+            results = run_undos(roots_change_turns, 2)
+            self.assertEqual(results["cobol"]["ok"], [True, True], results)
+            self.assertEqual(results["rust"]["ok"], [True, True], results)
+            self.assertEqual(
+                results["cobol"]["undone"], results["rust"]["undone"],
+                results,
+            )
+            self.assertEqual(
+                results["cobol"]["files"], results["rust"]["files"],
+                results,
+            )
+            self.assertEqual(
+                results["cobol"]["messages"],
+                results["rust"]["messages"],
+                results,
+            )
+            self.assertEqual(
+                results["cobol"]["files"]["one/a.txt"][1], "old\n"
+            )
+            self.assertEqual(
+                results["cobol"]["files"]["two/b.txt"][1], "other\n"
+            )
+
+    def test_lead_loop_changes_rejects_malformed_change_records(self):
+        old = b"old\n"
+        new = b"new\n"
+
+        def malformed_cases(a, mode):
+            before = self.change_saved(old, mode)
+            after = self.change_saved(new, mode)
+            base = {
+                "path": str(a),
+                "before": before,
+                "after": after,
+                "added": 0,
+                "removed": 0,
+                "patch": "",
+            }
+            cases = {}
+            for name in ("before", "after"):
+                item = dict(base)
+                del item[name]
+                cases[f"missing-{name}"] = item
+            cases["before-string"] = dict(base, before="not a file")
+            cases["added-string"] = dict(base, added="0")
+            cases["removed-string"] = dict(base, removed="0")
+            cases["patch-number"] = dict(base, patch=0)
+            return cases
+
+        for case in (
+            "missing-before",
+            "missing-after",
+            "before-string",
+            "added-string",
+            "removed-string",
+            "patch-number",
+        ):
+            with self.subTest(case=case):
+                lead, dirs = self.new_lead(("work",))
+                work = dirs["work"]
+                a = work / "a.txt"
+                a.write_bytes(new)
+                mode = a.stat().st_mode
+                self.write_crafted_journal(
+                    lead,
+                    [
+                        self.change_terms_record(work),
+                        {"kind": "say", "text": "do it"},
+                    ],
+                )
+                payload = {
+                    "kind": "changed",
+                    "id": "c1",
+                    "files": [malformed_cases(a, mode)[case]],
+                }
+                payload_path = lead / "malformed.json"
+                payload_path.write_text(json.dumps(payload))
+                out = subprocess.run(
+                    [str(JOURNAL_WRITE_PROBE)],
+                    capture_output=True,
+                    text=True,
+                    env=dict(
+                        os.environ,
+                        JOURNAL_DIR=str(lead),
+                        JOURNAL_PAYLOAD=str(payload_path),
+                    ),
+                )
+                self.assertEqual(out.returncode, 0, out.stderr)
+                self.assertTrue(
+                    out.stdout.startswith("SHA "), out.stdout
+                )
+                undo = self.run_changes_probe(lead)
+                self.assertFalse(undo["ok"], undo)
+                self.assertIn("invalid", undo["error"])
+                self.assertEqual(a.read_bytes(), new)
+                again = self.run_changes_probe(lead)
+                self.assertFalse(again["ok"], again)
+                self.assertEqual(again["error"], undo["error"])
+
+        with self.subTest(case="files-non-object"):
+            lead, dirs = self.new_lead(("work",))
+            work = dirs["work"]
+            a = work / "a.txt"
+            a.write_bytes(new)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "do it"},
+                ],
+            )
+            payload = {"kind": "changed", "id": "c1", "files": [1]}
+            payload_path = lead / "malformed.json"
+            payload_path.write_text(json.dumps(payload))
+            out = subprocess.run(
+                [str(JOURNAL_WRITE_PROBE)],
+                capture_output=True,
+                text=True,
+                env=dict(
+                    os.environ,
+                    JOURNAL_DIR=str(lead),
+                    JOURNAL_PAYLOAD=str(payload_path),
+                ),
+            )
+            self.assertEqual(out.returncode, 0, out.stderr)
+            self.assertTrue(out.stdout.startswith("SHA "), out.stdout)
+            undo = self.run_changes_probe(lead)
+            self.assertFalse(undo["ok"], undo)
+            self.assertIn("invalid", undo["error"])
+            self.assertEqual(a.read_bytes(), new)
+
+    def test_lead_loop_changes_not_kept_truncates_utf8_boundary(self):
+        lead, work, config = self.make_changes_fixture({"a.txt": "old\n"})
+        task = "lead changes long utf8 error"
+        Handler.reset(
+            {
+                task: [
+                    tool_response(
+                        [
+                            (
+                                "call_delegate",
+                                "delegate",
+                                json.dumps(
+                                    {
+                                        "subagents": [
+                                            {
+                                                "name": "builder",
+                                                "task": "change files",
+                                                "role": "builder",
+                                                "model": "mock",
+                                                "changes": True,
+                                            }
+                                        ]
+                                    }
+                                ),
+                            )
+                        ],
+                        cost="0.000001",
+                    ),
+                    final("lead after error", cost="0.000001"),
+                ]
+            }
+        )
+        script = lead / "fake-utf8.py"
+        script.write_text(
+            f"#!{sys.executable}\n"
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            f"Path({str(work / '.git')!r}).mkdir()\n"
+            "error = 'a' * 7399 + chr(0xE9) + 'b' * 100\n"
+            "payload = {'content': json.dumps({'subagents': []}), "
+            "'error': error, 'ran': False, 'requests': 0, "
+            "'searches': 0}\n"
+            "sys.stdout.write(json.dumps(payload, ensure_ascii=False))\n"
+        )
+        script.chmod(0o755)
+        job = self.lead_job(lead, work, config, task)
+        job["orchestrator"] = str(script)
+        out = self.run_worker(job)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        records = self.rust_read(lead)["records"]
+        tool = next(
+            rec["outcome"] for rec in records
+            if rec["kind"] == "receipt"
+            and rec["outcome"]["outcome"] == "tool"
+        )
+        expected = (
+            "a" * 7399
+            + "; changes_not_kept: not_ported: "
+            "git repository change tracking"
+        )
+        self.assertEqual(tool["error"], expected, tool)
+        self.assertFalse(tool["ran"], tool)
 
     def test_lead_loop_changes_overlapping_writable_roots(self):
         lead, work, config = self.make_changes_fixture(
@@ -9135,6 +9780,9 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             state["file_names"] = sorted(
                 Path(p).name for p in undone[0]["files"]
             )
+            state["messages"] = self.normalize_undo_messages(
+                undo.get("messages", [])
+            )
             results[name] = state
         self.assertEqual(results["cobol"], results["rust"])
 
@@ -9278,8 +9926,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         (work / ".env").write_text("verysecret\n")
         (work / ".cargo").mkdir()
         (work / ".cargo" / "credentials.toml").write_text("cargosecret\n")
+        (work / ".cargo" / "keep.txt").write_text("cargokeep\n")
+        (work / ".cargo" / "credentials_helper").write_text("helperkeep\n")
         (work / "id_rsa.pub").mkdir()
         (work / "id_rsa.pub" / "note.txt").write_text("keysecret\n")
+        (work / "id_ecdsa.pub").mkdir()
+        (work / "id_ecdsa.pub" / "note.txt").write_text("ecdsasecret\n")
         task = "lead changes secret exclusion"
         Handler.reset(
             self.delegate_script(
@@ -9297,11 +9949,16 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             {Path(f["path"]).name for f in changed["files"]},
             {"a.txt"},
         )
+        blob_texts = []
         for blob in (lead / "blobs").iterdir():
             text = blob.read_text()
+            blob_texts.append(text)
             self.assertNotIn("verysecret", text)
             self.assertNotIn("cargosecret", text)
             self.assertNotIn("keysecret", text)
+            self.assertNotIn("ecdsasecret", text)
+        self.assertIn("cargokeep\n", blob_texts)
+        self.assertIn("helperkeep\n", blob_texts)
         undo = self.run_changes_probe(lead)
         self.assertTrue(undo["ok"], undo)
         self.assertEqual((work / "a.txt").read_text(), "old\n")
@@ -9396,9 +10053,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             results[name] = {
                 "a": (work / "a.txt").read_text(),
                 "undone": False,
-                "error_mentions_modified": "modified" in undo["error"],
+                "error_mentions_modified": "modified since" in undo["error"],
+                "error_mentions_file": "a.txt" in undo["error"],
             }
         self.assertEqual(results["cobol"], results["rust"])
+        self.assertTrue(results["cobol"]["error_mentions_modified"])
+        self.assertTrue(results["cobol"]["error_mentions_file"])
 
 if __name__ == "__main__":
     unittest.main()

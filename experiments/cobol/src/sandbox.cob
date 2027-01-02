@@ -568,8 +568,8 @@
                     MOVE FUNCTION LOWER-CASE(SB-NAME(1:SB-NAMELEN))
                       TO SB-LOWER(1:SB-NAMELEN)
                  END-IF
-                 PERFORM SB-IS-PROTECTED
-                 IF SB-PROTECTED = 1
+                 PERFORM SB-IS-SECRET
+                 IF SB-SECRET-FLAG = 1
                     MOVE 1 TO L-HIDDEN-FLAG
                  END-IF
                  PERFORM SB-HIDDEN-IS-KEY
@@ -581,14 +581,14 @@
                  IF SB-HID-HAS-PREV = 1 AND
                     SB-HID-PREVLEN = 6 AND
                     SB-HID-PREV(1:6) = ".cargo"
-                    IF SB-LOWERLEN >= 17 AND
-                       SB-LOWER(1:17) = "credentials.toml"
+                    IF SB-LOWERLEN >= 16 AND
+                       SB-LOWER(1:16) = "credentials.toml"
                        COMPUTE SB-HID-CARGO-RESTLEN =
-                          SB-LOWERLEN - 17
+                          SB-LOWERLEN - 16
                        MOVE 0 TO SB-RESTLEN
                        MOVE SPACES TO SB-REST
                        IF SB-HID-CARGO-RESTLEN > 0
-                          MOVE SB-LOWER(18:SB-HID-CARGO-RESTLEN)
+                          MOVE SB-LOWER(17:SB-HID-CARGO-RESTLEN)
                             TO SB-REST(1:SB-HID-CARGO-RESTLEN)
                           MOVE SB-HID-CARGO-RESTLEN TO SB-RESTLEN
                        END-IF
@@ -652,9 +652,9 @@
                  END-IF
                  EXIT PARAGRAPH
               END-IF
-              IF SB-HID-K + 6 <= SB-LOWERLEN AND
-                 SB-LOWER(SB-HID-K:6) = "ecdsa"
-                 ADD 6 TO SB-HID-K
+              IF SB-HID-K + 5 <= SB-LOWERLEN AND
+                 SB-LOWER(SB-HID-K:5) = "ecdsa"
+                 ADD 5 TO SB-HID-K
                  IF SB-HID-K > SB-LOWERLEN OR
                     SB-LOWER(SB-HID-K:1) NOT >= "a" OR
                     SB-LOWER(SB-HID-K:1) NOT <= "z"

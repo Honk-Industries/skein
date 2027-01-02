@@ -301,6 +301,8 @@
        01 WK-TOOL-ERR-PRESENT PIC S9(4) COMP-5.
        01 WK-TOOL-ERROR PIC X(8192).
        01 WK-TOOL-ERRORLEN PIC S9(9) COMP-5.
+       01 WK-TOOL-BYTE PIC X.
+       01 WK-TOOL-ORD PIC S9(9) COMP-5.
        01 WK-TOOL-CONTENT PIC X(2097152).
        01 WK-TOOL-CONTENTMAX PIC S9(9) COMP-5 VALUE 2097152.
        01 WK-TOOL-CONTENTLEN PIC S9(9) COMP-5.
@@ -5908,6 +5910,19 @@
                  ELSE
                     IF WK-TOOL-ERRORLEN > 7400
                        MOVE 7400 TO WK-TOOL-ERRORLEN
+                       PERFORM UNTIL WK-TOOL-ERRORLEN = 0
+                          MOVE WK-TOOL-ERROR(
+                            WK-TOOL-ERRORLEN + 1:1)
+                            TO WK-TOOL-BYTE
+                          MOVE FUNCTION ORD(WK-TOOL-BYTE)
+                            TO WK-TOOL-ORD
+                          IF WK-TOOL-ORD >= 128 AND
+                             WK-TOOL-ORD <= 191
+                             SUBTRACT 1 FROM WK-TOOL-ERRORLEN
+                          ELSE
+                             EXIT PERFORM
+                          END-IF
+                       END-PERFORM
                     END-IF
                     COMPUTE WK-STRPTR = WK-TOOL-ERRORLEN + 1
                     IF WK-STRPTR + 520 <= 8192

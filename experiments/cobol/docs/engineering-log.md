@@ -927,3 +927,35 @@ Follow-up review work added:
   (C shims 4.2%). Tests/harness: 2,094 COBOL probe lines + 136 C shim probe
   lines, 20,589 Python test lines, 3,079 benchmark lines, 1,639 Rust
   differential harness lines; total 27,537 lines.
+
+
+## Change-tracking re-review fixes (2027-01-01)
+
+A second independent review of `7960faf..00c490f` found remaining defects;
+all were fixed with regression coverage:
+
+- Fixed the five-byte `ecdsa` SSH key name length, the sixteen-byte
+  `credentials.toml` length, and made `SANDBOX-PATH-HIDDEN` use the secret
+  rules rather than protected directory names so the `.cargo` adjacent rule is
+  reached. Tests now cover `id_ecdsa.pub` parents and confirm `.cargo` keeps
+  non-secret files while excluding credential files.
+- Post-`Undone` `Changed` records without a new `Say` now start at the record
+  after `Undone` instead of reloading earlier turns; target ranges and asked
+  text use separate markers.
+- Net-zero merged changes (`before == after` and restorable) are removed and
+  empty turns are skipped in favor of earlier turns or a no-changes error.
+- Recorded doubt, including an empty string, is parsed per selected turn and
+  used in diagnostics; doubt from earlier turns no longer blocks clean turns.
+- Writable roots are accumulated from the `Terms` records in effect for the
+  selected turn, so later permission changes do not break undo.
+- `changes_not_kept` truncates a long existing tool error at a UTF-8 character
+  boundary before appending.
+- Tests now compare normalized undo messages, error reasons, malformed
+  `Changed` schema cases, and turn-scoped roots; the refusal parity test checks
+  the modified-since reason and file name.
+- **304 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 92 worker acceptance tests and the earlier suites.
+- Production source: 50,372 COBOL lines + 2,174 C lines = 52,546 lines
+  (C shims 4.1%). Tests/harness: 2,094 COBOL probe lines + 136 C shim probe
+  lines, 21,249 Python test lines, 3,079 benchmark lines, 1,639 Rust
+  differential harness lines; total 28,197 lines.

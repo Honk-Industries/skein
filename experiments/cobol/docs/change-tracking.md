@@ -20,8 +20,8 @@ production Rust shape and is accepted by Rust `journal-read`.
   `mode`, with `blob` omitted when unavailable), `added: 0`, `removed: 0`,
   and an empty `patch`. Rust can recompute unified patches from stored blobs.
 - `Changed` records contain the worker tool-call `id` and sorted file entries.
-  Secret and protected path components are excluded through the existing
-  sandbox rules plus contextual rules matching Rust (`SANDBOX-PATH-HIDDEN`):
+  Secret path components are excluded through the sandbox secret rules plus
+  contextual rules matching Rust (`SANDBOX-PATH-HIDDEN`):
   `.cargo/credentials*` copy names and files below SSH-key parent directories
   without the `.pub` leaf exemption. Secret contents never enter blobs or
   records. Git repositories (`.git` entries or ancestors of a writable root)
@@ -40,13 +40,17 @@ production Rust shape and is accepted by Rust `journal-read`.
 thread is unanswered; empty `Changed` records do not create an undo target;
 `Undone` pops the latest turn with changes; and `by: lead` turns refuse undo
 with the Rust `for_lead` message. It merges multiple `Changed` records in one
-turn, takes the first `before` and last `after` per path, detects an
-intermediate external edit between commands, and preserves any recorded
-`Changed.doubt`; doubt refuses undo while files still need restoring. It also:
+turn, takes the first `before` and last `after` per path, removes entries whose
+net `before` and `after` are equal and restorable, detects an intermediate
+external edit between commands, and preserves any recorded `Changed.doubt`
+(including an empty string); doubt refuses undo while files still need
+restoring. Writable roots and doubt are scoped to the selected turn, so later
+`Terms` or unrelated turn doubt does not block an earlier target. It also:
 
 1. Validates every journal path as absolute, normalized (no `.`/`..`, empty
-   segments, or trailing slash), inside the recorded writable roots, and not
-   hidden; validates `Change` fields and lowercase-hex blob identifiers.
+   segments, or trailing slash), inside the writable roots recorded for that
+   turn, and not hidden; validates `Change` fields and lowercase-hex blob
+   identifiers.
 2. Verifies every current file still matches the recorded `after` state
    (presence, length, mode, and SHA-256). Missing blobs or modified files refuse
    the whole undo before changing anything.
@@ -66,8 +70,8 @@ intermediate external edit between commands, and preserves any recorded
 - No `NotCopied` records, `before/list.json` crash recovery, kill-recovery
   `doubt`, folder locks, or concurrent-thread protection. Recorded and
   merge-conflict `doubt` is handled during undo.
-- No retention of unchanged net entries or patches/counts; stored
-  `added`/`removed` values are zero and `patch` is empty.
+- No patch text or added/removed counts; stored `added`/`removed` values are
+  zero and `patch` is empty.
 - Only lead delegate batches are recorded. Writable `exec` commands and
   subagent-thread journals do not record `Changed` records.
 - `first_words` uses ASCII whitespace and byte truncation rather than Unicode
