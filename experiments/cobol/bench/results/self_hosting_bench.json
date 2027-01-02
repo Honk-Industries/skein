@@ -1,0 +1,1269 @@
+{
+  "note": "Deterministic loopback mock; mock cost is $0.000001 per request; real network/model cost is $0. Wall time covers the orchestrator batches of each sample; max RSS is macOS /usr/bin/time -l maximum resident set size (max across the process and waited-for children, taking the per-batch maximum for multi-batch samples).",
+  "repetitions": 5,
+  "scenarios": {
+    "single_builder_edit_compile_run": {
+      "description": "COBOL lead delegates to one writable COBOL builder that edits hello.cob, compiles it with cobc in the sandbox and runs it (2 model requests, 1 tool call).",
+      "repetitions": 5,
+      "requests_per_sample": 2,
+      "tool_calls_per_sample": 1,
+      "mock_cost_per_sample_usd": "0.000002",
+      "real_paid_cost_per_sample_usd": "0",
+      "samples": [
+        {
+          "wall_s": 0.8157746250217315,
+          "time_real_s": 0.81,
+          "max_rss_bytes": 217907200,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.8153235840145499,
+              "time_real_s": 0.81,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            }
+          ],
+          "requests": 2,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000002",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 61108,
+              "system_us": 205850,
+              "peak_rss_bytes": 41615360
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 2,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.26843391699367203,
+          "time_real_s": 0.26,
+          "max_rss_bytes": 217907200,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.26818254200043157,
+              "time_real_s": 0.26,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            }
+          ],
+          "requests": 2,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000002",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 60165,
+              "system_us": 62100,
+              "peak_rss_bytes": 41664512
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 2,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.28707670798758045,
+          "time_real_s": 0.28,
+          "max_rss_bytes": 217907200,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.2868465420033317,
+              "time_real_s": 0.28,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            }
+          ],
+          "requests": 2,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000002",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 62812,
+              "system_us": 59745,
+              "peak_rss_bytes": 41746432
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 2,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.2650773329951335,
+          "time_real_s": 0.26,
+          "max_rss_bytes": 217972736,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.26484337498550303,
+              "time_real_s": 0.26,
+              "max_rss_bytes": 217972736,
+              "requests": 2
+            }
+          ],
+          "requests": 2,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000002",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 56212,
+              "system_us": 62124,
+              "peak_rss_bytes": 41762816
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 2,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.2833028330060188,
+          "time_real_s": 0.28,
+          "max_rss_bytes": 217956352,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.28294816697598435,
+              "time_real_s": 0.28,
+              "max_rss_bytes": 217956352,
+              "requests": 2
+            }
+          ],
+          "requests": 2,
+          "tool_calls": 1,
+          "mock_cost_usd": "0.000002",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 57951,
+              "system_us": 63904,
+              "peak_rss_bytes": 41746432
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 2,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        }
+      ],
+      "median_wall_s": 0.2833028330060188,
+      "median_rss_bytes": 217907200
+    },
+    "builder_then_reviewer": {
+      "description": "Writable builder edits, compiles and runs hello.cob (2 requests), then a separate read-only reviewer verifies the source in a second batch (2 requests, 1 tool call).",
+      "repetitions": 5,
+      "requests_per_sample": 4,
+      "tool_calls_per_sample": 2,
+      "mock_cost_per_sample_usd": "0.000004",
+      "real_paid_cost_per_sample_usd": "0",
+      "samples": [
+        {
+          "wall_s": 0.41542058301274665,
+          "time_real_s": 0.4,
+          "max_rss_bytes": 217923584,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3096737499872688,
+              "time_real_s": 0.3,
+              "max_rss_bytes": 217923584,
+              "requests": 2
+            },
+            {
+              "name": "reviewer",
+              "wall_s": 0.10510720801539719,
+              "time_real_s": 0.1,
+              "max_rss_bytes": 217923584,
+              "requests": 2
+            }
+          ],
+          "requests": 4,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer": "reviewer: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 59288,
+              "system_us": 68650,
+              "peak_rss_bytes": 41828352
+            },
+            {
+              "worker": "reviewer",
+              "exit_code": 0,
+              "user_us": 10026,
+              "system_us": 6184,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.39251799997873604,
+          "time_real_s": 0.38,
+          "max_rss_bytes": 217907200,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.2883019170258194,
+              "time_real_s": 0.28,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewer",
+              "wall_s": 0.10345558301196434,
+              "time_real_s": 0.1,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            }
+          ],
+          "requests": 4,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer": "reviewer: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 64968,
+              "system_us": 72249,
+              "peak_rss_bytes": 41877504
+            },
+            {
+              "worker": "reviewer",
+              "exit_code": 0,
+              "user_us": 9730,
+              "system_us": 5620,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.3911114999791607,
+          "time_real_s": 0.37,
+          "max_rss_bytes": 217907200,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.28133158400305547,
+              "time_real_s": 0.27,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewer",
+              "wall_s": 0.10913170900312252,
+              "time_real_s": 0.1,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            }
+          ],
+          "requests": 4,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer": "reviewer: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 57748,
+              "system_us": 64633,
+              "peak_rss_bytes": 41615360
+            },
+            {
+              "worker": "reviewer",
+              "exit_code": 0,
+              "user_us": 10542,
+              "system_us": 6799,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.4178571660013404,
+          "time_real_s": 0.41000000000000003,
+          "max_rss_bytes": 217907200,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3139210419903975,
+              "time_real_s": 0.31,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewer",
+              "wall_s": 0.10305483298725449,
+              "time_real_s": 0.1,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            }
+          ],
+          "requests": 4,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer": "reviewer: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 58947,
+              "system_us": 71089,
+              "peak_rss_bytes": 41680896
+            },
+            {
+              "worker": "reviewer",
+              "exit_code": 0,
+              "user_us": 9582,
+              "system_us": 5900,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.3745607500022743,
+          "time_real_s": 0.36,
+          "max_rss_bytes": 217939968,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.273558040993521,
+              "time_real_s": 0.27,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewer",
+              "wall_s": 0.10022420799941756,
+              "time_real_s": 0.09,
+              "max_rss_bytes": 217939968,
+              "requests": 2
+            }
+          ],
+          "requests": 4,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000004",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer": "reviewer: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 64455,
+              "system_us": 69921,
+              "peak_rss_bytes": 41746432
+            },
+            {
+              "worker": "reviewer",
+              "exit_code": 0,
+              "user_us": 9661,
+              "system_us": 5881,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 2,
+          "request_checks_ok": 4,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        }
+      ],
+      "median_wall_s": 0.39251799997873604,
+      "median_rss_bytes": 217907200
+    },
+    "builder_failure_and_repair": {
+      "description": "Writable builder's first compile fails nonzero; its second tool call repairs the source, compiles and runs it (3 model requests, 2 tool calls).",
+      "repetitions": 5,
+      "requests_per_sample": 3,
+      "tool_calls_per_sample": 2,
+      "mock_cost_per_sample_usd": "0.000003",
+      "real_paid_cost_per_sample_usd": "0",
+      "samples": [
+        {
+          "wall_s": 0.3703260830079671,
+          "time_real_s": 0.36,
+          "max_rss_bytes": 218021888,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.37007495801663026,
+              "time_real_s": 0.36,
+              "max_rss_bytes": 218021888,
+              "requests": 3
+            }
+          ],
+          "requests": 3,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000003",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000003"
+          },
+          "answers": {
+            "builder": "builder: hello.cob repaired and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            1,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 1,
+              "user_us": 16596,
+              "system_us": 9657,
+              "peak_rss_bytes": 3784704
+            },
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 61673,
+              "system_us": 65722,
+              "peak_rss_bytes": 41861120
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 3,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.3264355839928612,
+          "time_real_s": 0.32,
+          "max_rss_bytes": 218005504,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3261767080111895,
+              "time_real_s": 0.32,
+              "max_rss_bytes": 218005504,
+              "requests": 3
+            }
+          ],
+          "requests": 3,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000003",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000003"
+          },
+          "answers": {
+            "builder": "builder: hello.cob repaired and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            1,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 1,
+              "user_us": 16677,
+              "system_us": 9578,
+              "peak_rss_bytes": 3768320
+            },
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 61093,
+              "system_us": 64834,
+              "peak_rss_bytes": 41795584
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 3,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.35577654201188125,
+          "time_real_s": 0.35,
+          "max_rss_bytes": 218005504,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3554327909951098,
+              "time_real_s": 0.35,
+              "max_rss_bytes": 218005504,
+              "requests": 3
+            }
+          ],
+          "requests": 3,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000003",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000003"
+          },
+          "answers": {
+            "builder": "builder: hello.cob repaired and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            1,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 1,
+              "user_us": 16306,
+              "system_us": 9707,
+              "peak_rss_bytes": 3784704
+            },
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 61122,
+              "system_us": 63664,
+              "peak_rss_bytes": 41746432
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 3,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.344123958988348,
+          "time_real_s": 0.34,
+          "max_rss_bytes": 218005504,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.34379150002496317,
+              "time_real_s": 0.34,
+              "max_rss_bytes": 218005504,
+              "requests": 3
+            }
+          ],
+          "requests": 3,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000003",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000003"
+          },
+          "answers": {
+            "builder": "builder: hello.cob repaired and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            1,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 1,
+              "user_us": 16772,
+              "system_us": 9696,
+              "peak_rss_bytes": 3768320
+            },
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 64892,
+              "system_us": 68706,
+              "peak_rss_bytes": 41680896
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 3,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.3306676249776501,
+          "time_real_s": 0.32,
+          "max_rss_bytes": 217989120,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3303425000049174,
+              "time_real_s": 0.32,
+              "max_rss_bytes": 217989120,
+              "requests": 3
+            }
+          ],
+          "requests": 3,
+          "tool_calls": 2,
+          "mock_cost_usd": "0.000003",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000003"
+          },
+          "answers": {
+            "builder": "builder: hello.cob repaired and compiled; ./hello printed hello-cobol-developed"
+          },
+          "states": {
+            "builder": "finished"
+          },
+          "tool_exit_codes": [
+            1,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 1,
+              "user_us": 16848,
+              "system_us": 10414,
+              "peak_rss_bytes": 3784704
+            },
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 60070,
+              "system_us": 63125,
+              "peak_rss_bytes": 41746432
+            }
+          ],
+          "journal_reads_ok": 1,
+          "request_checks_ok": 3,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        }
+      ],
+      "median_wall_s": 0.344123958988348,
+      "median_rss_bytes": 218005504
+    },
+    "builder_then_two_readonly_reviewers": {
+      "description": "Writable builder edits, compiles and runs hello.cob (2 requests), then two concurrent read-only reviewers verify the source in one second batch (4 requests, 2 tool calls).",
+      "repetitions": 5,
+      "requests_per_sample": 6,
+      "tool_calls_per_sample": 3,
+      "mock_cost_per_sample_usd": "0.000006",
+      "real_paid_cost_per_sample_usd": "0",
+      "samples": [
+        {
+          "wall_s": 0.4314675839850679,
+          "time_real_s": 0.42,
+          "max_rss_bytes": 217956352,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.30345429098815657,
+              "time_real_s": 0.3,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewers",
+              "wall_s": 0.1273759999894537,
+              "time_real_s": 0.12,
+              "max_rss_bytes": 217956352,
+              "requests": 4
+            }
+          ],
+          "requests": 6,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000006",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer_a": "$0.000002",
+            "reviewer_b": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer_a": "reviewer-a: verified hello-cobol-developed in hello.cob",
+            "reviewer_b": "reviewer-b: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer_a": "finished",
+            "reviewer_b": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 56252,
+              "system_us": 62278,
+              "peak_rss_bytes": 41730048
+            },
+            {
+              "worker": "reviewer_a",
+              "exit_code": 0,
+              "user_us": 12074,
+              "system_us": 8317,
+              "peak_rss_bytes": 2654208
+            },
+            {
+              "worker": "reviewer_b",
+              "exit_code": 0,
+              "user_us": 11071,
+              "system_us": 7814,
+              "peak_rss_bytes": 2637824
+            }
+          ],
+          "journal_reads_ok": 3,
+          "request_checks_ok": 6,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.40750658299657516,
+          "time_real_s": 0.39,
+          "max_rss_bytes": 217923584,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.28526566599612124,
+              "time_real_s": 0.28,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewers",
+              "wall_s": 0.12155999999959022,
+              "time_real_s": 0.11,
+              "max_rss_bytes": 217923584,
+              "requests": 4
+            }
+          ],
+          "requests": 6,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000006",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer_a": "$0.000002",
+            "reviewer_b": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer_a": "reviewer-a: verified hello-cobol-developed in hello.cob",
+            "reviewer_b": "reviewer-b: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer_a": "finished",
+            "reviewer_b": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 63456,
+              "system_us": 70126,
+              "peak_rss_bytes": 41664512
+            },
+            {
+              "worker": "reviewer_a",
+              "exit_code": 0,
+              "user_us": 9746,
+              "system_us": 6702,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "reviewer_b",
+              "exit_code": 0,
+              "user_us": 9790,
+              "system_us": 6197,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 3,
+          "request_checks_ok": 6,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.42831245900015347,
+          "time_real_s": 0.42,
+          "max_rss_bytes": 217923584,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3126631249906495,
+              "time_real_s": 0.31,
+              "max_rss_bytes": 217923584,
+              "requests": 2
+            },
+            {
+              "name": "reviewers",
+              "wall_s": 0.11503687500953674,
+              "time_real_s": 0.11,
+              "max_rss_bytes": 217923584,
+              "requests": 4
+            }
+          ],
+          "requests": 6,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000006",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer_a": "$0.000002",
+            "reviewer_b": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer_a": "reviewer-a: verified hello-cobol-developed in hello.cob",
+            "reviewer_b": "reviewer-b: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer_a": "finished",
+            "reviewer_b": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 62322,
+              "system_us": 68735,
+              "peak_rss_bytes": 41861120
+            },
+            {
+              "worker": "reviewer_a",
+              "exit_code": 0,
+              "user_us": 9411,
+              "system_us": 5701,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "reviewer_b",
+              "exit_code": 0,
+              "user_us": 9463,
+              "system_us": 5582,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 3,
+          "request_checks_ok": 6,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.4022940830036532,
+          "time_real_s": 0.39,
+          "max_rss_bytes": 217923584,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.28579291599453427,
+              "time_real_s": 0.28,
+              "max_rss_bytes": 217907200,
+              "requests": 2
+            },
+            {
+              "name": "reviewers",
+              "wall_s": 0.1158842500008177,
+              "time_real_s": 0.11,
+              "max_rss_bytes": 217923584,
+              "requests": 4
+            }
+          ],
+          "requests": 6,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000006",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer_a": "$0.000002",
+            "reviewer_b": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer_a": "reviewer-a: verified hello-cobol-developed in hello.cob",
+            "reviewer_b": "reviewer-b: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer_a": "finished",
+            "reviewer_b": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 64305,
+              "system_us": 68321,
+              "peak_rss_bytes": 41746432
+            },
+            {
+              "worker": "reviewer_a",
+              "exit_code": 0,
+              "user_us": 9546,
+              "system_us": 5432,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "reviewer_b",
+              "exit_code": 0,
+              "user_us": 9607,
+              "system_us": 6062,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 3,
+          "request_checks_ok": 6,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        },
+        {
+          "wall_s": 0.41692354099359363,
+          "time_real_s": 0.39999999999999997,
+          "max_rss_bytes": 217939968,
+          "rc": 0,
+          "batches": [
+            {
+              "name": "builder",
+              "wall_s": 0.3020537919946946,
+              "time_real_s": 0.29,
+              "max_rss_bytes": 217923584,
+              "requests": 2
+            },
+            {
+              "name": "reviewers",
+              "wall_s": 0.11418395800865255,
+              "time_real_s": 0.11,
+              "max_rss_bytes": 217939968,
+              "requests": 4
+            }
+          ],
+          "requests": 6,
+          "tool_calls": 3,
+          "mock_cost_usd": "0.000006",
+          "real_paid_cost_usd": "0",
+          "costs": {
+            "builder": "$0.000002",
+            "reviewer_a": "$0.000002",
+            "reviewer_b": "$0.000002"
+          },
+          "answers": {
+            "builder": "builder: hello.cob updated and compiled; ./hello printed hello-cobol-developed",
+            "reviewer_a": "reviewer-a: verified hello-cobol-developed in hello.cob",
+            "reviewer_b": "reviewer-b: verified hello-cobol-developed in hello.cob"
+          },
+          "states": {
+            "builder": "finished",
+            "reviewer_a": "finished",
+            "reviewer_b": "finished"
+          },
+          "tool_exit_codes": [
+            0,
+            0,
+            0
+          ],
+          "tool_used": [
+            {
+              "worker": "builder",
+              "exit_code": 0,
+              "user_us": 59221,
+              "system_us": 65519,
+              "peak_rss_bytes": 41828352
+            },
+            {
+              "worker": "reviewer_a",
+              "exit_code": 0,
+              "user_us": 9167,
+              "system_us": 4925,
+              "peak_rss_bytes": 2621440
+            },
+            {
+              "worker": "reviewer_b",
+              "exit_code": 0,
+              "user_us": 9385,
+              "system_us": 5228,
+              "peak_rss_bytes": 2621440
+            }
+          ],
+          "journal_reads_ok": 3,
+          "request_checks_ok": 6,
+          "binary_stdout": "hello-cobol-developed",
+          "files": [
+            "hello",
+            "hello.cob"
+          ]
+        }
+      ],
+      "median_wall_s": 0.41692354099359363,
+      "median_rss_bytes": 217923584
+    }
+  }
+}

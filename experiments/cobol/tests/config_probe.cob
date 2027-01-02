@@ -1,0 +1,60 @@
+       IDENTIFICATION DIVISION.
+       PROGRAM-ID. CONFIG-PROBE.
+       DATA DIVISION.
+       WORKING-STORAGE SECTION.
+       01 PMODE PIC X(16).
+       01 PMODE-LEN PIC S9(9) COMP-5.
+       01 FILEBUF PIC X(4096).
+       01 FILELEN PIC S9(9) COMP-5.
+       01 INPUTBUF PIC X(4194304).
+       01 INPUTLEN PIC S9(9) COMP-5.
+       01 INPUTMAX PIC S9(9) COMP-5 VALUE 4194304.
+       01 OUTBUF PIC X(4194304).
+       01 OUTMAX PIC S9(9) COMP-5 VALUE 4194304.
+       01 OUTLEN PIC S9(9) COMP-5.
+       01 ERRBUF PIC X(512).
+       01 RC PIC S9(9) COMP-5.
+       01 I PIC S9(9) COMP-5.
+       PROCEDURE DIVISION.
+           ACCEPT PMODE FROM ENVIRONMENT "CONFIG_MODE"
+           MOVE 0 TO PMODE-LEN
+           PERFORM VARYING I FROM 16 BY -1 UNTIL I < 1 OR
+              PMODE(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO PMODE-LEN
+           IF PMODE-LEN = 0
+              MOVE "CONFIG" TO PMODE
+              MOVE 6 TO PMODE-LEN
+           END-IF
+           ACCEPT FILEBUF FROM ENVIRONMENT "CONFIG_FILE"
+           MOVE 0 TO FILELEN
+           PERFORM VARYING I FROM 4096 BY -1 UNTIL I < 1 OR
+              FILEBUF(I:1) NOT = SPACE
+              CONTINUE
+           END-PERFORM
+           MOVE I TO FILELEN
+           IF FILELEN = 0
+              DISPLAY "ERR missing CONFIG_FILE"
+              STOP RUN
+           END-IF
+           CALL "sp_read_file" USING FILEBUF FILELEN INPUTBUF INPUTMAX
+             INPUTLEN RETURNING RC
+           IF RC NOT = 0
+              DISPLAY "ERR cannot read input"
+              STOP RUN
+           END-IF
+           IF PMODE(1:PMODE-LEN) = "ROUTE"
+              CALL "CONFIG-ROUTE-PARSE" USING INPUTBUF INPUTLEN OUTBUF
+                OUTMAX OUTLEN ERRBUF
+           ELSE
+              CALL "CONFIG-PARSE" USING INPUTBUF INPUTLEN OUTBUF OUTMAX
+                OUTLEN ERRBUF
+           END-IF
+           IF ERRBUF NOT = SPACES
+              DISPLAY "ERR " FUNCTION TRIM(ERRBUF)
+              STOP RUN
+           END-IF
+           DISPLAY "OK"
+           DISPLAY OUTBUF(1:OUTLEN)
+           STOP RUN.
