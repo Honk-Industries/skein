@@ -959,3 +959,26 @@ all were fixed with regression coverage:
   (C shims 4.1%). Tests/harness: 2,094 COBOL probe lines + 136 C shim probe
   lines, 21,249 Python test lines, 3,079 benchmark lines, 1,639 Rust
   differential harness lines; total 28,197 lines.
+
+
+## Third change-tracking review fixes (2027-01-01)
+
+A third independent review of `00c490f..cb832e0` found four remaining
+issues; all were fixed with regression coverage:
+
+- Turn scanning now merges and retains changes as each `Changed` record is
+  read, so net-empty turns are removed before `Undone` popping and no longer
+  cause earlier turns to be undone twice.
+- Undo path validation independently rejects `.git` components (and `.git`
+  suffixes) in addition to secret/hidden paths.
+- UTF-8 boundary truncation uses the one-based GnuCOBOL `ORD` range
+  129..192; tests cover both `0xE9` and the `0x7FF` (`DF BF`) boundary.
+- Empty recorded doubt preserves its empty diagnostic instead of substituting
+  the merge-conflict message; tests assert complete diagnostics for empty,
+  recorded, merge-doubt, modified-since, and `for_lead` refusals.
+- **306 automated tests passing** (`python3 -B -m unittest discover -s tests
+  -p 'test_*.py' -q`): 94 worker acceptance tests and the earlier suites.
+- Production source: 50,432 COBOL lines + 2,174 C lines = 52,606 lines
+  (C shims 4.1%). Tests/harness: 2,094 COBOL probe lines + 136 C shim probe
+  lines, 21,434 Python test lines, 3,079 benchmark lines, 1,639 Rust
+  differential harness lines; total 28,382 lines.

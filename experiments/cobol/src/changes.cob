@@ -173,7 +173,9 @@
        01 CH-FOR-LEAD PIC S9(4) COMP-5.
        01 CH-ANSWERED PIC S9(4) COMP-5.
        01 CH-UNDO-DOUBT PIC S9(4) COMP-5.
+       01 CH-UNDO-DOUBT-RECORDED PIC S9(4) COMP-5.
        01 CH-UNDO-DOUBT-MSG PIC X(512).
+       01 CH-CLOSE-END PIC S9(9) COMP-5.
        01 CH-WRITES-COUNT PIC S9(9) COMP-5.
        01 CH-WRITES-ROOTS.
           05 CH-WR OCCURS 32.
@@ -1313,6 +1315,7 @@
        CH-UNDO.
            MOVE 0 TO CH-TARGET-FOUND CH-COMMAND-COUNT
            MOVE 0 TO CH-CHANGE-COUNT CH-UNDO-DOUBT
+           MOVE 0 TO CH-UNDO-DOUBT-RECORDED
            MOVE 0 TO CH-FOR-LEAD CH-ANSWERED
            MOVE SPACES TO CH-UNDO-DOUBT-MSG
            MOVE 1 TO CH-RESULT-PTR
@@ -1337,17 +1340,13 @@
               MOVE CH-TST-END(CH-TST-TOP) TO CH-TARGET-END
               MOVE CH-TST-FORLEAD(CH-TST-TOP) TO CH-FOR-LEAD
               MOVE 0 TO CH-UNDO-DOUBT CH-COMMAND-COUNT
-              MOVE 0 TO CH-CHANGE-COUNT
+              MOVE 0 TO CH-CHANGE-COUNT CH-UNDO-DOUBT-RECORDED
               MOVE SPACES TO CH-UNDO-DOUBT-MSG
               PERFORM CH-READ-ASKED
               IF CH-FAIL = 1
                  EXIT PARAGRAPH
               END-IF
               PERFORM CH-LOAD-UNDO-CHANGES
-              IF CH-FAIL = 1
-                 EXIT PARAGRAPH
-              END-IF
-              PERFORM CH-RETAIN-NET-CHANGES
               IF CH-FAIL = 1
                  EXIT PARAGRAPH
               END-IF
@@ -1680,14 +1679,13 @@
                        EXIT PARAGRAPH
                     END-IF
                     IF CH-SAY-NOTE = 0 OR CH-ANSWERED = 1
-                       IF CH-CUR-PUSHED = 1 AND CH-TST-TOP > 0
-                          COMPUTE CH-TST-END(CH-TST-TOP) =
-                             CH-REC-I - 1
+                       IF CH-CUR-PUSHED = 1
+                          COMPUTE CH-CLOSE-END = CH-REC-I - 1
+                          PERFORM CH-CLOSE-CURRENT-TURN
                        END-IF
                        MOVE CH-REC-I TO CH-SAY-START
                        MOVE CH-REC-I TO CH-SAY-ASKED
                        MOVE CH-SAY-FORLEAD TO CH-CUR-FORLEAD
-                       MOVE 0 TO CH-CUR-PUSHED
                     END-IF
                  ELSE
                     IF CH-REC-KIND = 7
@@ -1695,24 +1693,37 @@
                        IF CH-FAIL = 1
                           EXIT PARAGRAPH
                        END-IF
-                       IF CH-VALID-FLAG = 1 AND
-                          CH-CUR-PUSHED = 0
-                          IF CH-TST-TOP >= 64
-                             MOVE 1 TO CH-FAIL
-                             MOVE "resource_limit: too many turns"
-                               TO CH-ERR
-                             EXIT PARAGRAPH
+                       IF CH-VALID-FLAG = 1
+                          IF CH-CUR-PUSHED = 0
+                             IF CH-TST-TOP >= 64
+                                MOVE 1 TO CH-FAIL
+                                MOVE "resource_limit: too many turns"
+                                  TO CH-ERR
+                                EXIT PARAGRAPH
+                             END-IF
+                             ADD 1 TO CH-TST-TOP
+                             MOVE CH-SAY-START
+                               TO CH-TST-START(CH-TST-TOP)
+                             MOVE CH-SAY-ASKED
+                               TO CH-TST-ASKED(CH-TST-TOP)
+                             MOVE 0 TO CH-TST-END(CH-TST-TOP)
+                             MOVE CH-CUR-FORLEAD
+                               TO CH-TST-FORLEAD(CH-TST-TOP)
+                             MOVE 0 TO CH-CHANGE-COUNT
+                             MOVE 0 TO CH-COMMAND-COUNT
+                             MOVE 0 TO CH-UNDO-DOUBT
+                             MOVE 0 TO CH-UNDO-DOUBT-RECORDED
+                             MOVE SPACES TO CH-UNDO-DOUBT-MSG
+                             MOVE 1 TO CH-CUR-PUSHED
                           END-IF
-                          ADD 1 TO CH-TST-TOP
-                          MOVE CH-SAY-START TO CH-TST-START(CH-TST-TOP)
-                          MOVE CH-SAY-ASKED TO CH-TST-ASKED(CH-TST-TOP)
-                          MOVE 0 TO CH-TST-END(CH-TST-TOP)
-                          MOVE CH-CUR-FORLEAD
-                            TO CH-TST-FORLEAD(CH-TST-TOP)
-                          MOVE 1 TO CH-CUR-PUSHED
+                          PERFORM CH-LOAD-UNDO-CHANGED
                        END-IF
                     ELSE
                        IF CH-REC-KIND = 10
+                          IF CH-CUR-PUSHED = 1
+                             COMPUTE CH-CLOSE-END = CH-REC-I - 1
+                             PERFORM CH-CLOSE-CURRENT-TURN
+                          END-IF
                           IF CH-TST-TOP > 0
                              SUBTRACT 1 FROM CH-TST-TOP
                           END-IF
@@ -1727,8 +1738,9 @@
            IF CH-FAIL = 1
               EXIT PARAGRAPH
            END-IF
-           IF CH-CUR-PUSHED = 1 AND CH-TST-TOP > 0
-              MOVE CH-REC-COUNT TO CH-TST-END(CH-TST-TOP)
+           IF CH-CUR-PUSHED = 1
+              MOVE CH-REC-COUNT TO CH-CLOSE-END
+              PERFORM CH-CLOSE-CURRENT-TURN
            END-IF
            IF CH-TST-TOP > 0
               MOVE CH-TST-START(CH-TST-TOP) TO CH-TARGET-START
@@ -1737,6 +1749,17 @@
               MOVE CH-TST-FORLEAD(CH-TST-TOP) TO CH-FOR-LEAD
               MOVE 1 TO CH-TARGET-FOUND
            END-IF
+           EXIT.
+
+       CH-CLOSE-CURRENT-TURN.
+           IF CH-CHANGE-COUNT = 0
+              IF CH-TST-TOP > 0
+                 SUBTRACT 1 FROM CH-TST-TOP
+              END-IF
+           ELSE
+              MOVE CH-CLOSE-END TO CH-TST-END(CH-TST-TOP)
+           END-IF
+           MOVE 0 TO CH-CUR-PUSHED
            EXIT.
 
        CH-READ-ASKED.
@@ -1883,15 +1906,18 @@
                     MOVE "invalid changed record" TO CH-ERR
                     EXIT PARAGRAPH
                  END-IF
-                 IF CH-STRLEN > 0 AND CH-UNDO-DOUBT-MSG = SPACES
-                    IF CH-STRLEN > 512
-                       MOVE CH-STR(1:512) TO CH-UNDO-DOUBT-MSG
-                    ELSE
-                       MOVE CH-STR(1:CH-STRLEN)
-                         TO CH-UNDO-DOUBT-MSG
+                 IF CH-UNDO-DOUBT = 0
+                    IF CH-STRLEN > 0
+                       IF CH-STRLEN > 512
+                          MOVE CH-STR(1:512) TO CH-UNDO-DOUBT-MSG
+                       ELSE
+                          MOVE CH-STR(1:CH-STRLEN)
+                            TO CH-UNDO-DOUBT-MSG
+                       END-IF
                     END-IF
+                    MOVE 1 TO CH-UNDO-DOUBT-RECORDED
+                    MOVE 1 TO CH-UNDO-DOUBT
                  END-IF
-                 MOVE 1 TO CH-UNDO-DOUBT
               ELSE
                  IF CH-TYPE NOT = 7
                     MOVE 1 TO CH-FAIL
@@ -1922,6 +1948,10 @@
               CALL "JSON-ARRAY-AT" USING CH-CHILD2 CH-I CH-ITEM
               PERFORM CH-LOAD-UNDO-CHANGE-ITEM
            END-PERFORM
+           IF CH-FAIL = 1
+              EXIT PARAGRAPH
+           END-IF
+           PERFORM CH-RETAIN-NET-CHANGES
            EXIT.
 
        CH-LOAD-UNDO-CHANGE-ITEM.
@@ -2136,19 +2166,22 @@
               IF CH-CH-PATH(CH-J)(1:CH-CH-LEN(CH-J)) =
                  CH-PATH(1:CH-PATHLEN)
                  MOVE 1 TO CH-DIFF-FOUND
+                 MOVE 0 TO CH-VALID-FLAG
                  IF CH-CH-A-EXISTS(CH-J) NOT = CH-UB-EXISTS
-                    MOVE 1 TO CH-UNDO-DOUBT
+                    MOVE 1 TO CH-VALID-FLAG
                  ELSE
                     IF CH-CH-A-EXISTS(CH-J) = 1
                        IF CH-CH-A-SIZE(CH-J) NOT = CH-UB-LEN OR
                           CH-CH-A-MODE(CH-J) NOT = CH-UB-MODE OR
                           CH-CH-A-SHA(CH-J) NOT = CH-UB-SHA
-                          MOVE 1 TO CH-UNDO-DOUBT
+                          MOVE 1 TO CH-VALID-FLAG
                        END-IF
                     END-IF
                  END-IF
-                 IF CH-UNDO-DOUBT = 1 AND
-                    CH-UNDO-DOUBT-MSG = SPACES
+                 IF CH-VALID-FLAG = 1 AND CH-UNDO-DOUBT = 0
+                    MOVE 1 TO CH-UNDO-DOUBT
+                    MOVE 0 TO CH-UNDO-DOUBT-RECORDED
+                    MOVE SPACES TO CH-UNDO-DOUBT-MSG
                     MOVE "a file was modified between two commands"
                       TO CH-UNDO-DOUBT-MSG
                     MOVE " that changed it"
@@ -2219,6 +2252,12 @@
               MOVE "invalid change path in journal" TO CH-ERR
               EXIT PARAGRAPH
            END-IF
+           PERFORM CH-PATH-HAS-GIT
+           IF CH-VALID-FLAG = 1
+              MOVE 1 TO CH-FAIL
+              MOVE "invalid change path in journal" TO CH-ERR
+              EXIT PARAGRAPH
+           END-IF
            MOVE 2 TO CH-UP-I
            PERFORM UNTIL CH-UP-I > CH-PATHLEN
               IF CH-PATH(CH-UP-I:1) = "/" AND
@@ -2263,6 +2302,33 @@
               MOVE "change path is outside recorded writable roots"
                 TO CH-ERR
            END-IF
+           EXIT.
+
+       CH-PATH-HAS-GIT.
+           MOVE 0 TO CH-VALID-FLAG
+           MOVE 1 TO CH-UP-I
+           PERFORM UNTIL CH-UP-I > CH-PATHLEN
+              IF CH-PATH(CH-UP-I:1) = "/"
+                 ADD 1 TO CH-UP-I
+              ELSE
+                 MOVE CH-UP-I TO CH-UP-J
+                 PERFORM UNTIL CH-UP-I > CH-PATHLEN OR
+                    CH-PATH(CH-UP-I:1) = "/"
+                    ADD 1 TO CH-UP-I
+                 END-PERFORM
+                 COMPUTE CH-UP-K = CH-UP-I - CH-UP-J
+                 IF CH-UP-K >= 4
+                    MOVE CH-PATH(CH-UP-J:CH-UP-K) TO CH-STR
+                    MOVE CH-UP-K TO CH-STRLEN
+                    MOVE FUNCTION LOWER-CASE(CH-STR(1:CH-STRLEN))
+                      TO CH-STR(1:CH-STRLEN)
+                    IF CH-STR(CH-STRLEN - 3:4) = ".git"
+                       MOVE 1 TO CH-VALID-FLAG
+                       EXIT PARAGRAPH
+                    END-IF
+                 END-IF
+              END-IF
+           END-PERFORM
            EXIT.
 
        CH-PATH-HAS-DOTDOT.
@@ -2350,12 +2416,6 @@
            IF CH-UNDO-DOUBT = 1 AND CH-UNDO-ANY = 1
               MOVE 1 TO CH-FAIL
               MOVE SPACES TO CH-ERR
-              IF CH-UNDO-DOUBT-MSG = SPACES
-                 MOVE "a file was modified between two commands"
-                   TO CH-UNDO-DOUBT-MSG
-                 MOVE " that changed it"
-                   TO CH-UNDO-DOUBT-MSG(41:16)
-              END-IF
               STRING "undo is not possible: "
                 FUNCTION TRIM(CH-UNDO-DOUBT-MSG)
                 DELIMITED BY SIZE INTO CH-ERR

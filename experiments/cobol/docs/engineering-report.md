@@ -18,7 +18,7 @@ raw-mode terminal prototype.
 
 The implementation is in fixed-format GnuCOBOL 3.2.0 with small POSIX/system
 shims in C, integrated against the current production Rust `skein` crate
-(version 0.5.2). It passes 304 automated tests, including differential tests
+(version 0.5.2). It passes 306 automated tests, including differential tests
 against the real Rust crate for journal reading/writing/recovery, ending
 derivation, subagent results, orchestration concurrency/cancellation/escalation,
 command sandbox confinement/validation/termination, configuration validation,
@@ -74,16 +74,16 @@ artifacts):
 | `src/config.cob` | 4,579 | Strict config/route parsing, validation, canonicalized JSON |
 | `src/role.cob` | 4,265 | Role precedence, discovery, parsing, inheritance and listing |
 | `src/sandbox.cob` | 3,727 | Seatbelt profiles, view validation, confined command runner, lead-loss watch, hidden-path check |
-| `src/changes.cob` | 2,620 | Bounded change snapshots, content blobs, `Changed`/`Undone` records and undo |
+| `src/changes.cob` | 2,680 | Bounded change snapshots, content blobs, `Changed`/`Undone` records and undo |
 | `src/terminal.cob` | 259 | Raw-mode terminal prototype |
-| **COBOL production total** | **50,372** | |
+| **COBOL production total** | **50,432** | |
 | `src/osshim.c` | 1,571 | POSIX syscall/spawn/poll/signal/file/role/sandbox/POSIX-record-lock/lead-watch/own-file/truncate/change-metadata/CommonCrypto shim |
 | `src/netshim.c` | 303 | TCP and SecureTransport TLS shim with deadline/cancellation/lead-loss polling |
 | `src/termshim.c` | 99 | Termios raw-mode and key-read shim |
 | `src/role_prompts.c` | 172 | Byte-exact built-in role prompt table |
 | `src/delegate_prompts.c` | 29 | Delegate tool prompt/description constant fragments |
 | **C shim total** | **2,174** | 4.1% of production source lines |
-| **Production total** | **52,546** | COBOL + C shim |
+| **Production total** | **52,606** | COBOL + C shim |
 
 Test and harness code is reported separately:
 
@@ -91,10 +91,10 @@ Test and harness code is reported separately:
 | --- | ---: |
 | `tests/*.cob` probes | 2,094 |
 | `tests/osshim_probe.c` | 136 |
-| `tests/test_*.py` | 21,249 |
+| `tests/test_*.py` | 21,434 |
 | `bench/*.py` + `bench/sha_baseline.cob` | 3,079 |
 | `diff/src/main.rs` differential harness | 1,639 |
-| **Test/harness total** | **28,197** |
+| **Test/harness total** | **28,382** |
 
 The C code contains no orchestration, JSON, protocol, journal, result,
 sandbox-rule, history, tool, role-policy, worker-loop, or terminal state logic.

@@ -5916,8 +5916,8 @@
                             TO WK-TOOL-BYTE
                           MOVE FUNCTION ORD(WK-TOOL-BYTE)
                             TO WK-TOOL-ORD
-                          IF WK-TOOL-ORD >= 128 AND
-                             WK-TOOL-ORD <= 191
+                          IF WK-TOOL-ORD >= 129 AND
+                             WK-TOOL-ORD <= 192
                              SUBTRACT 1 FROM WK-TOOL-ERRORLEN
                           ELSE
                              EXIT PERFORM

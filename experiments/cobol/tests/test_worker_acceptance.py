@@ -8942,20 +8942,28 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     )
                 elif case == "merge-doubt":
                     self.assertFalse(results["cobol"]["ok"])
-                    self.assertIn("modified", results["cobol"]["error"])
-                    self.assertIn("modified", results["rust"]["error"])
+                    self.assertEqual(
+                        results["cobol"]["error"],
+                        "undo is not possible: a file was modified "
+                        "between two commands that changed it",
+                    )
+                    self.assertEqual(
+                        results["rust"]["error"],
+                        "nothing was undone: a.txt was also modified "
+                        "by something else in the meantime",
+                    )
                     self.assertEqual(
                         results["cobol"]["files"]["a.txt"][1], "changed\n"
                     )
                 elif case == "recorded-doubt":
                     self.assertFalse(results["cobol"]["ok"])
-                    self.assertIn(
-                        "changes may be incomplete",
+                    self.assertEqual(
                         results["cobol"]["error"],
+                        "undo is not possible: changes may be incomplete",
                     )
-                    self.assertIn(
-                        "changes may be incomplete",
+                    self.assertEqual(
                         results["rust"]["error"],
+                        "nothing was undone: changes may be incomplete",
                     )
                     self.assertEqual(
                         results["cobol"]["files"]["a.txt"][1], "new\n"
@@ -8988,6 +8996,12 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                     )
                 elif case == "empty-doubt":
                     self.assertFalse(results["cobol"]["ok"])
+                    self.assertEqual(
+                        results["cobol"]["error"], "undo is not possible:"
+                    )
+                    self.assertEqual(
+                        results["rust"]["error"], "nothing was undone: "
+                    )
                     self.assertEqual(
                         results["cobol"]["files"]["a.txt"][1], "new\n"
                     )
@@ -9178,6 +9192,45 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
         self.assertFalse(undo["ok"], undo)
         self.assertIn("invalid change path", undo["error"])
         self.assertEqual(secret.read_bytes(), new)
+        self.assertFalse(
+            any(
+                rec["kind"] == "undone"
+                for rec in self.rust_read(lead)["records"]
+            )
+        )
+
+    def test_lead_loop_changes_crafted_rejects_git_undo_path(self):
+        old = b"old\n"
+        new = b"new\n"
+        lead, dirs = self.new_lead(("work",))
+        work = dirs["work"]
+        hook = work / ".git" / "hooks" / "pre-commit"
+        hook.parent.mkdir(parents=True)
+        hook.write_bytes(new)
+        mode = hook.stat().st_mode
+        self.change_blob(lead, old)
+        self.write_crafted_journal(
+            lead,
+            [
+                self.change_terms_record(work),
+                {"kind": "say", "text": "do it"},
+                {
+                    "kind": "changed",
+                    "id": "c1",
+                    "files": [
+                        self.change_entry(
+                            hook,
+                            self.change_saved(old, mode),
+                            self.change_saved(new, mode),
+                        )
+                    ],
+                },
+            ],
+        )
+        undo = self.run_changes_probe(lead)
+        self.assertFalse(undo["ok"], undo)
+        self.assertIn("invalid change path", undo["error"])
+        self.assertEqual(hook.read_bytes(), new)
         self.assertFalse(
             any(
                 rec["kind"] == "undone"
@@ -9478,67 +9531,192 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             self.assertEqual(a.read_bytes(), new)
 
     def test_lead_loop_changes_not_kept_truncates_utf8_boundary(self):
-        lead, work, config = self.make_changes_fixture({"a.txt": "old\n"})
-        task = "lead changes long utf8 error"
-        Handler.reset(
-            {
-                task: [
-                    tool_response(
-                        [
-                            (
-                                "call_delegate",
-                                "delegate",
-                                json.dumps(
-                                    {
-                                        "subagents": [
+        for codepoint in (0xE9, 0x7FF):
+            with self.subTest(codepoint=codepoint):
+                lead, work, config = self.make_changes_fixture(
+                    {"a.txt": "old\n"}
+                )
+                task = f"lead changes long utf8 error {codepoint}"
+                Handler.reset(
+                    {
+                        task: [
+                            tool_response(
+                                [
+                                    (
+                                        "call_delegate",
+                                        "delegate",
+                                        json.dumps(
                                             {
-                                                "name": "builder",
-                                                "task": "change files",
-                                                "role": "builder",
-                                                "model": "mock",
-                                                "changes": True,
+                                                "subagents": [
+                                                    {
+                                                        "name": "builder",
+                                                        "task": "change files",
+                                                        "role": "builder",
+                                                        "model": "mock",
+                                                        "changes": True,
+                                                    }
+                                                ]
                                             }
-                                        ]
-                                    }
-                                ),
+                                        ),
+                                    )
+                                ],
+                                cost="0.000001",
+                            ),
+                            final("lead after error", cost="0.000001"),
+                        ]
+                    }
+                )
+                script = lead / "fake-utf8.py"
+                script.write_text(
+                    f"#!{sys.executable}\n"
+                    "import json, sys\n"
+                    "from pathlib import Path\n"
+                    f"Path({str(work / '.git')!r}).mkdir()\n"
+                    "error = 'a' * 7399 + "
+                    f"chr({codepoint}) + 'b' * 100\n"
+                    "payload = {'content': json.dumps({'subagents': []}), "
+                    "'error': error, 'ran': False, 'requests': 0, "
+                    "'searches': 0}\n"
+                    "sys.stdout.write("
+                    "json.dumps(payload, ensure_ascii=False))\n"
+                )
+                script.chmod(0o755)
+                job = self.lead_job(lead, work, config, task)
+                job["orchestrator"] = str(script)
+                out = self.run_worker(job)
+                self.assertEqual(out.returncode, 0, out.stderr)
+                records = self.rust_read(lead)["records"]
+                tool = next(
+                    rec["outcome"] for rec in records
+                    if rec["kind"] == "receipt"
+                    and rec["outcome"]["outcome"] == "tool"
+                )
+                expected = (
+                    "a" * 7399
+                    + "; changes_not_kept: not_ported: "
+                    "git repository change tracking"
+                )
+                self.assertEqual(tool["error"], expected, tool)
+                self.assertFalse(tool["ran"], tool)
+
+    def test_lead_loop_changes_crafted_net_zero_then_undone(self):
+        old = b"old\n"
+        new = b"new\n"
+        other = b"other\n"
+        changed = b"changed\n"
+
+        def build(lead, work):
+            a = work / "a.txt"
+            a.write_bytes(new)
+            mode_a = a.stat().st_mode
+            b = work / "b.txt"
+            b.write_bytes(other)
+            mode_b = b.stat().st_mode
+            for content in (old, new, other, changed):
+                self.change_blob(lead, content)
+            self.write_crafted_journal(
+                lead,
+                [
+                    self.change_terms_record(work),
+                    {"kind": "say", "text": "first"},
+                    {
+                        "kind": "changed",
+                        "id": "c1",
+                        "files": [
+                            self.change_entry(
+                                a,
+                                self.change_saved(old, mode_a),
+                                self.change_saved(new, mode_a),
                             )
                         ],
-                        cost="0.000001",
-                    ),
-                    final("lead after error", cost="0.000001"),
-                ]
+                    },
+                    {"kind": "say", "text": "second"},
+                    {
+                        "kind": "changed",
+                        "id": "c2",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(other, mode_b),
+                                self.change_saved(changed, mode_b),
+                            )
+                        ],
+                    },
+                    {
+                        "kind": "changed",
+                        "id": "c3",
+                        "files": [
+                            self.change_entry(
+                                b,
+                                self.change_saved(changed, mode_b),
+                                self.change_saved(other, mode_b),
+                            )
+                        ],
+                    },
+                ],
+            )
+
+        results = {}
+        for name in ("cobol", "rust"):
+            lead, dirs = self.new_lead(("work",))
+            work = dirs["work"]
+            build(lead, work)
+            undos = []
+            for _ in range(2):
+                if name == "cobol":
+                    undo = self.run_changes_probe(lead)
+                else:
+                    out = subprocess.run(
+                        [str(DIFF), "changes-undo", str(lead)],
+                        capture_output=True,
+                        text=True,
+                        check=True,
+                    ).stdout
+                    undo = json.loads(out)
+                undos.append(undo)
+            journal = self.rust_read(lead)
+            undone = []
+            for rec in journal["records"]:
+                if rec["kind"] != "undone":
+                    continue
+                undone.append(
+                    {
+                        "asked": rec["asked"],
+                        "commands": rec["commands"],
+                        "files": sorted(
+                            str(Path(p).relative_to(work))
+                            for p in rec["files"]
+                        ),
+                    }
+                )
+            results[name] = {
+                "ok": [undo["ok"] for undo in undos],
+                "errors": [undo.get("error", "") for undo in undos],
+                "undone": undone,
+                "files": {
+                    path.name: path.read_text()
+                    for path in sorted(work.iterdir())
+                    if path.is_file() and not path.is_symlink()
+                },
             }
+        self.assertEqual(results["cobol"]["ok"], [True, False], results)
+        self.assertEqual(results["rust"]["ok"], [True, False], results)
+        self.assertEqual(
+            results["cobol"]["undone"], results["rust"]["undone"], results
         )
-        script = lead / "fake-utf8.py"
-        script.write_text(
-            f"#!{sys.executable}\n"
-            "import json, sys\n"
-            "from pathlib import Path\n"
-            f"Path({str(work / '.git')!r}).mkdir()\n"
-            "error = 'a' * 7399 + chr(0xE9) + 'b' * 100\n"
-            "payload = {'content': json.dumps({'subagents': []}), "
-            "'error': error, 'ran': False, 'requests': 0, "
-            "'searches': 0}\n"
-            "sys.stdout.write(json.dumps(payload, ensure_ascii=False))\n"
+        self.assertEqual(
+            results["cobol"]["files"], results["rust"]["files"], results
         )
-        script.chmod(0o755)
-        job = self.lead_job(lead, work, config, task)
-        job["orchestrator"] = str(script)
-        out = self.run_worker(job)
-        self.assertEqual(out.returncode, 0, out.stderr)
-        records = self.rust_read(lead)["records"]
-        tool = next(
-            rec["outcome"] for rec in records
-            if rec["kind"] == "receipt"
-            and rec["outcome"]["outcome"] == "tool"
+        self.assertEqual(results["cobol"]["files"]["a.txt"], "old\n")
+        self.assertEqual(results["cobol"]["files"]["b.txt"], "other\n")
+        self.assertEqual(
+            results["cobol"]["errors"][1],
+            "there are no changes left to undo in this thread",
         )
-        expected = (
-            "a" * 7399
-            + "; changes_not_kept: not_ported: "
-            "git repository change tracking"
+        self.assertEqual(
+            results["rust"]["errors"][1],
+            "there are no changes left to undo in this thread",
         )
-        self.assertEqual(tool["error"], expected, tool)
-        self.assertFalse(tool["ran"], tool)
 
     def test_lead_loop_changes_overlapping_writable_roots(self):
         lead, work, config = self.make_changes_fixture(
@@ -10046,6 +10224,17 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
                 ).stdout
                 undo = json.loads(result)
             self.assertFalse(undo["ok"], undo)
+            if name == "cobol":
+                self.assertEqual(
+                    undo["error"],
+                    "undo is not possible, because these files have been "
+                    f"modified since: {work / 'a.txt'}",
+                )
+            else:
+                self.assertEqual(
+                    undo["error"],
+                    "nothing was undone: a.txt has been modified since",
+                )
             journal = self.rust_read(lead)
             self.assertFalse(
                 any(rec["kind"] == "undone" for rec in journal["records"])
@@ -10053,12 +10242,8 @@ class CobolWorkerAcceptanceTests(unittest.TestCase):
             results[name] = {
                 "a": (work / "a.txt").read_text(),
                 "undone": False,
-                "error_mentions_modified": "modified since" in undo["error"],
-                "error_mentions_file": "a.txt" in undo["error"],
             }
         self.assertEqual(results["cobol"], results["rust"])
-        self.assertTrue(results["cobol"]["error_mentions_modified"])
-        self.assertTrue(results["cobol"]["error_mentions_file"])
 
 if __name__ == "__main__":
     unittest.main()

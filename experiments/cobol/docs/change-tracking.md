@@ -38,19 +38,21 @@ production Rust shape and is accepted by Rust `journal-read`.
 `tests/changes_probe.cob` exposes `CHANGES-UNDO` for tests. It follows Rust
 `last_changes`: a `Say` starts a new turn unless it is a `note` sent while the
 thread is unanswered; empty `Changed` records do not create an undo target;
-`Undone` pops the latest turn with changes; and `by: lead` turns refuse undo
-with the Rust `for_lead` message. It merges multiple `Changed` records in one
-turn, takes the first `before` and last `after` per path, removes entries whose
-net `before` and `after` are equal and restorable, detects an intermediate
-external edit between commands, and preserves any recorded `Changed.doubt`
-(including an empty string); doubt refuses undo while files still need
-restoring. Writable roots and doubt are scoped to the selected turn, so later
-`Terms` or unrelated turn doubt does not block an earlier target. It also:
+`Undone` pops the latest turn with changes, skipping net-empty turns; and
+`by: lead` turns refuse undo with the Rust `for_lead` message. It merges
+multiple `Changed` records in one turn, takes the first `before` and last
+`after` per path, removes entries whose net `before` and `after` are equal and
+restorable (so net-empty turns are not undo targets and do not consume an
+`Undone`), detects an intermediate external edit between commands, and
+preserves any recorded `Changed.doubt` (including an empty string) as the
+diagnostic; doubt refuses undo while files still need restoring. Writable roots
+and doubt are scoped to the selected turn, so later `Terms` or unrelated turn
+doubt does not block an earlier target. It also:
 
 1. Validates every journal path as absolute, normalized (no `.`/`..`, empty
    segments, or trailing slash), inside the writable roots recorded for that
-   turn, and not hidden; validates `Change` fields and lowercase-hex blob
-   identifiers.
+   turn, not hidden, and not inside a `.git` path; validates `Change` fields
+   and lowercase-hex blob identifiers.
 2. Verifies every current file still matches the recorded `after` state
    (presence, length, mode, and SHA-256). Missing blobs or modified files refuse
    the whole undo before changing anything.
